@@ -506,3 +506,20 @@ a.btn-ver, a.btn-sec, a.btn-pri { text-decoration: none; }
   .grade-add { grid-template-columns: 1fr; }
   .grafico-caixa { padding: 12px 8px 4px; }
 }
+
+/* ---------- Impressão (comanda) ---------- */
+#impressao { display: none; }
+.check-linha { display: flex; gap: 8px; align-items: center; font-size: 12.5px; color: var(--tinta-2); margin-top: 12px; }
+.check-linha input { width: 16px; height: 16px; accent-color: var(--verde); }
+@media print {
+  @page { margin: 4mm; }
+  body { background: #fff !important; }
+  .app, .janela, .aviso, .dica, .fundo-menu { display: none !important; }
+  #impressao { display: block; }
+  .comanda { width: 72mm; font: 12px/1.35 "Courier New", monospace; color: #000; }
+  .comanda hr { border: 0; border-top: 1px dashed #000; margin: 6px 0; }
+  .comanda .c { text-align: center; }
+  .comanda .grande { font-size: 16px; font-weight: 700; margin: 4px 0; }
+  .comanda .l { display: flex; justify-content: space-between; gap: 8px; }
+  .comanda .item { margin-bottom: 4px; font-size: 13px; }
+}

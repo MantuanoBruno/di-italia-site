@@ -122,7 +122,8 @@ const CONFIG_PADRAO = {
   tempoEntrega: 45,   // minutos prometidos para o delivery chegar
   tempoRetirada: 15,  // minutos para o pedido de balcão ficar pronto
   proximoNumero: 1,   // número do próximo pedido (volta a 1 todo dia)
-  dataNumero: ''
+  dataNumero: '',
+  imprimirAoConfirmar: false // imprime a comanda da cozinha assim que o pedido é confirmado
 };
 
 /* ---------- 4. Banco de dados no navegador ---------- */
@@ -1226,6 +1227,33 @@ function entregaPedidoHTML(p) {
   if (linkCli) html += `<a class="btn-sec" ${larg} href="${linkCli}" target="_blank" rel="noopener">${ico('zap')} Avisar o cliente no WhatsApp</a>`;
   return html;
 }
+// Impressão: monta a comanda numa área escondida e chama a impressão do navegador.
+function comandaHTML(p, via) {
+  const c = p.clienteId && buscarPor('clientes', p.clienteId), e = p.endereco || {};
+  const L = (a, b = '') => `<div class="l"><span>${a}</span><span>${b}</span></div>`;
+  const cab = `<div class="c"><b>DI ITÁLIA</b><br>${via === 'cozinha' ? 'COMANDA DA COZINHA' : p.tipo === 'Delivery' ? 'VIA DO ENTREGADOR' : 'VIA DO CLIENTE'}</div>
+    <div class="grande">PEDIDO Nº ${p.numero}</div>
+    ${L(esc(p.tipo.toUpperCase()), `${dataCurta(p.data)} ${horaDe(p.criadoEm)}`)}${pedidoAberto(p) ? L('Previsto', horaDe(p.prometidoPara)) : ''}<hr>`;
+  if (via === 'cozinha') {
+    return cab + (p.itens || []).map(i => `<div class="item"><b>${num(i.qtd)}x ${esc(i.nome)}</b>${i.obs ? `<br>&nbsp;&nbsp;» ${esc(i.obs)}` : ''}</div>`).join('') +
+      (p.obs ? `<hr><b>OBS:</b> ${esc(p.obs)}` : '') + `<hr><div class="c">${esc(nomeDoPedido(p))}</div>`;
+  }
+  const dinheiro = soma((p.pagamentos || []).filter(x => x.forma === 'Dinheiro'), x => x.valor);
+  return cab + `<b>${esc(nomeDoPedido(p))}</b><br>${esc((c && c.telefone) || p.telefoneAvulso || '')}` +
+    (p.tipo === 'Delivery' ? `<br>${esc(enderecoTexto(e))}${e.referencia ? `<br>Ref.: ${esc(e.referencia)}` : ''}` : '') + '<hr>' +
+    (p.itens || []).map(i => L(`${num(i.qtd)}x ${esc(i.nome)}${i.obs ? ` (${esc(i.obs)})` : ''}`, brl(i.preco * i.qtd))).join('') + '<hr>' +
+    L('Itens', brl(p.subtotal)) + (Number(p.taxaEntrega) ? L('Entrega', brl(p.taxaEntrega)) : '') +
+    (Number(p.acrescimo) ? L('Acréscimo', brl(p.acrescimo)) : '') + (Number(p.desconto) ? L('Desconto', '- ' + brl(p.desconto)) : '') +
+    `<div class="l grande"><span>TOTAL</span><span>${brl(p.total)}</span></div>` +
+    (p.pagamentos || []).map(x => L(esc(x.forma), brl(x.valor))).join('') +
+    (Number(p.trocoPara) > dinheiro && dinheiro ? L('Troco para ' + brl(p.trocoPara), 'levar ' + brl(p.trocoPara - dinheiro)) : '') +
+    (p.obs ? `<hr><b>OBS:</b> ${esc(p.obs)}` : '') + (p.entregadorId ? `<hr>Entregador: ${esc(nomePessoa(p.entregadorId))}` : '') +
+    '<hr><div class="c">Grazie e buon appetito!</div>';
+}
+function imprimir(html) {
+  document.getElementById('impressao').innerHTML = `<div class="comanda">${html}</div>`;
+  window.print();
+}
 function botoesPedidoHTML(p) {
   const prox = proximaEtapa(p), ant = etapaAnterior(p);
   const larg = 'style="width:100%;justify-content:center;margin-top:8px"';
@@ -1234,6 +1262,10 @@ function botoesPedidoHTML(p) {
     ${prox ? `<button class="btn-pri" data-acao="avancarPedido" data-id="${p.id}">${rotuloAvancar(prox)} →</button>` : ''}
     ${p.status === 'Cancelado' ? `<button class="btn-sec" ${larg} data-acao="voltarPedido" data-id="${p.id}">Reabrir pedido</button>` : ant ? `<button class="btn-sec" ${larg} data-acao="voltarPedido" data-id="${p.id}">← Voltar para "${ant}"</button>` : ''}
     ${pedidoAberto(p) ? `<button class="btn-sec" ${larg} data-acao="editarPedido" data-id="${p.id}">Editar itens e pagamento</button>` : ''}
+    <div class="grade-2" style="margin-top:8px">
+      <button class="btn-sec" style="justify-content:center" data-acao="imprimirPedido" data-via="cozinha" data-id="${p.id}">🖨 Cozinha</button>
+      <button class="btn-sec" style="justify-content:center" data-acao="imprimirPedido" data-via="conta" data-id="${p.id}">🖨 ${p.tipo === 'Delivery' ? 'Entregador' : 'Cliente'}</button>
+    </div>
     ${podeCancelar(p) ? `<button class="btn-sec" ${larg} style="width:100%;justify-content:center;margin-top:8px;color:var(--vermelho)" data-acao="cancelarPedido" data-id="${p.id}">✕ Cancelar pedido</button>` : ''}
   </div>`;
 }
@@ -1312,6 +1344,7 @@ function carrinhoHTML(r) {
         ${campo('Observação do pedido', `<textarea data-rasc="obs" rows="2" placeholder="Ex.: entregar no portão de trás">${esc(r.obs)}</textarea>`, 'largo')}
       </div>
       <div class="resumo-linhas" id="carrinhoTotais">${totaisCarrinhoHTML(r)}</div>
+      ${r.editandoId ? '' : `<label class="check-linha"><input type="checkbox" data-config-check="imprimirAoConfirmar" ${db.config.imprimirAoConfirmar ? 'checked' : ''}> Imprimir a comanda da cozinha ao confirmar</label>`}
       <button class="btn-pri" data-acao="confirmarPedido">${r.editandoId ? 'Salvar alterações' : 'Confirmar pedido'}</button>
     </div>`;
 }
@@ -1417,6 +1450,7 @@ function confirmarRascunho() {
   aposConfirmarRascunho(r, p);
   salvar();
   const editou = !!r.editandoId;
+  if (!editou && db.config.imprimirAoConfirmar) setTimeout(() => imprimir(comandaHTML(p, 'cozinha')), 50);
   estado.rascunho = novoRascunho(r.tipo);
   estado.selecionado = { tipo: 'pedidos', id: p.id };
   irPara('pedidos');
@@ -1764,6 +1798,7 @@ const ACOES = {
     });
   },
   confirmarPedido: () => { const erro = confirmarRascunho(); if (erro) avisar(erro, true); },
+  imprimirPedido: el => { const p = buscarPor('pedidos', el.dataset.id); if (p) imprimir(comandaHTML(p, el.dataset.via)); },
   verCarrinho: () => document.getElementById('detalhes').scrollIntoView({ behavior: 'smooth' }),
   fecharJanela: () => { aoConfirmarJanela = null; janela.close(); },
   exportar: () => {
@@ -1816,6 +1851,7 @@ document.addEventListener('input', e => {
 });
 document.addEventListener('change', e => {
   const el = e.target;
+  if (el.dataset.configCheck) { db.config[el.dataset.configCheck] = el.checked; salvar(); return; }
   if (el.dataset.rascEnd === 'bairroId') {
     const r = rasc(); r.endereco.bairroId = el.value; aplicarBairro(r); renderizar(); return;
   }
