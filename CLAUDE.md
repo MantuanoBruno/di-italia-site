@@ -32,6 +32,11 @@ se um assunto crescer muito, crie um arquivo em `docs/` e apenas aponte para ele
 ```
 di-italia-site/
 ├── index.html   # o site inteiro: HTML + CSS (<style>) + JavaScript (<script>)
+├── crm/         # CRM interno do restaurante (ver seção "CRM" abaixo)
+│   ├── index.html  # estrutura da tela (menu, área central, painel de detalhes)
+│   ├── style.css   # visual (mesmas cores do site)
+│   ├── app.js      # toda a lógica, comentada por seções numeradas
+│   └── img/        # imagens do CRM
 ├── CLAUDE.md    # este arquivo: regras e instruções do projeto
 └── README.md    # apresentação do projeto para quem visita o repositório
 ```
@@ -62,6 +67,23 @@ di-italia-site/
 
 - WhatsApp: `wa.me/5521989924294` (os links já levam mensagens prontas no parâmetro `?text=`).
 - Instagram: `instagram.com/ditaliaitaipuacu`.
+
+## CRM (pasta `crm/`)
+
+App interno de gestão: clientes, reservas, cardápio, estoque, funcionários e prestadores,
+faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood, 99Food).
+
+- **Sem servidor**: os dados ficam no `localStorage` do navegador, chave `diitalia-crm-v1`.
+  Cada navegador/computador tem seus próprios dados. Backup: Configurações > "Baixar cópia (.json)".
+- Na primeira abertura o app cria **dados de exemplo** (Configurações > "Apagar todos os dados" limpa).
+- Layout em 3 colunas como a referência do Bruno: menu verde, centro, painel "Detalhes" à direita.
+- `app.js`: cada cadastro é descrito no objeto `ENT` (campos + validações); cada página é uma função
+  em `PAGINAS`; botões usam `data-acao` e as ações ficam em `ACOES`. Para um campo novo, edite `ENT`.
+- Regra dos recebíveis: venda em Crédito, Débito, Repasse iFood ou Repasse 99Food cria um
+  pagamento a receber com data = venda + prazo e valor líquido = bruto − taxa (prazos/taxas em Configurações).
+- Testar: abrir `crm/index.html` no navegador (computador e celular, onde as tabelas viram cartões).
+- No Netlify, o CRM fica em `/crm/` (marcado `noindex`). Não há login: quem tiver o link vê a tela,
+  mas os dados de cada navegador não saem dele.
 
 ## Como publicar (deploy)
 
