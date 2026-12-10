@@ -400,6 +400,7 @@ td small { color: var(--tinta-3); display: block; }
 .tag-tipo.tipo-ifood { background: var(--vermelho-claro); color: var(--vermelho); }
 .tag-tipo.tipo-99food { background: #f6ecd3; color: #7a5a12; }
 .abas-colunas { display: none; }
+.ponto-atraso { color: var(--vermelho); font-size: 10px; vertical-align: 1px; }
 .btn-avancar { margin-top: 6px; border: 0; border-radius: 9px; background: var(--verde); color: var(--creme); font-size: 12px; font-weight: 600; padding: 7px 8px; }
 .btn-avancar:hover { background: var(--verde-2); }
 .acoes-pedido { margin-top: 18px; }

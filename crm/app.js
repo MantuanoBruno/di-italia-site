@@ -141,6 +141,7 @@ function carregar() {
       db.config.taxas = Object.assign({}, CONFIG_PADRAO.taxas, (salvo.config || {}).taxas);
       // Dados de antes dos pedidos (versão 1): ganham os bairros do Saipos como ponto de partida.
       if (!Array.isArray(salvo.bairros)) db.bairros = bairrosIniciais();
+      if (!Number.isInteger(db.config.proximoNumero) || db.config.proximoNumero < 1) { db.config.proximoNumero = 1; db.config.dataNumero = ''; }
       db.versao = 2;
       return;
     }
@@ -285,7 +286,10 @@ const ENT = {
       if (tel && db.clientes.some(c => c.id !== item?.id && String(c.telefone || '').replace(/\D/g, '') === tel)) return 'Já existe um cliente com esse telefone.';
     },
     aoExcluir(item) { db.reservas = db.reservas.filter(r => r.clienteId !== item.id); },
-    avisoExcluir(item) { const n = db.reservas.filter(r => r.clienteId === item.id).length; return n ? `As ${n} reserva(s) desse cliente também serão apagadas.` : ''; },
+    avisoExcluir(item) {
+      const n = db.reservas.filter(r => r.clienteId === item.id).length, p = db.pedidos.filter(x => x.clienteId === item.id).length;
+      return [n ? `As ${n} reserva(s) desse cliente também serão apagadas.` : '', p ? `Os ${p} pedido(s) dele continuam no histórico como "(cliente removido)".` : ''].filter(Boolean).join(' ');
+    },
     texto: c => [c.nome, c.telefone, c.email, c.preferencias, c.origem, c.rua, nomeBairro(c.bairroId)].join(' ')
   },
   reservas: {
@@ -389,7 +393,11 @@ const ENT = {
       if (d.telefone && (tel.length < 10 || tel.length > 13)) return 'Telefone inválido: use DDD + número.';
     },
     aoExcluir(item) { db.faltas = db.faltas.filter(f => f.funcionarioId !== item.id); },
-    avisoExcluir(item) { const n = db.faltas.filter(f => f.funcionarioId === item.id).length; return n ? `As ${n} falta(s) registradas dessa pessoa também serão apagadas. Dica: em vez de excluir, você pode desmarcar "Ativo".` : ''; },
+    avisoExcluir(item) {
+      const n = db.faltas.filter(f => f.funcionarioId === item.id).length;
+      const ent = db.pedidos.filter(p => p.entregadorId === item.id && !p.acertoId && (p.status === 'Entregue' || p.status === 'Finalizado')).length;
+      return [n ? `As ${n} falta(s) registradas dessa pessoa também serão apagadas.` : '', ent ? `Ela tem ${ent} entrega(s) ainda não acertada(s); elas continuam no Acerto como "(pessoa removida)".` : '', n || ent ? 'Dica: em vez de excluir, você pode desmarcar "Ativo".' : ''].filter(Boolean).join(' ');
+    },
     texto: p => [p.nome, p.cargo, p.vinculo, p.telefone, p.documento].join(' ')
   },
   faltas: {
@@ -443,8 +451,15 @@ const ENT = {
       { k: 'ativo', label: 'Atendemos este bairro', tipo: 'checkbox', padrao: () => true }
     ],
     validar(d, item) {
-      if (Number(d.taxa) < 0 || Number(d.valorEntregador) < 0) return 'Os valores não podem ser negativos.';
+      d.valorEntregador = Number(d.valorEntregador) || 0;
+      if (Number(d.taxa) < 0 || d.valorEntregador < 0) return 'Os valores não podem ser negativos.';
+      if (Number(d.taxa) > 500 || d.valorEntregador > 500) return 'Valor muito alto para uma entrega. Confira.';
       if (db.bairros.some(b => b.id !== item?.id && semAcento(b.nome).trim() === semAcento(d.nome).trim())) return 'Já existe um bairro com esse nome.';
+    },
+    aoExcluir() {},
+    avisoExcluir(item) {
+      const c = db.clientes.filter(x => x.bairroId === item.id).length, p = db.pedidos.filter(x => x.endereco && x.endereco.bairroId === item.id).length;
+      return c || p ? `${c} cliente(s) e ${p} pedido(s) usam este bairro e vão ficar sem bairro. Dica: edite e desmarque "Atendemos este bairro" para só pausar.` : '';
     },
     texto: b => b.nome
   },
@@ -948,7 +963,7 @@ const PAGINAS = {
     const sel = estado.selecionado && estado.selecionado.tipo === 'pedidos' ? estado.selecionado.id : '';
     const cartao = p => {
       const min = minutosDesde(p.criadoEm);
-      return `<article class="cartao-pedido ${pedidoAtrasado(p) ? 'atrasado' : ''} ${sel === p.id ? 'sel' : ''}" data-acao="detalhe" data-tipo="pedidos" data-id="${p.id}" tabindex="0">
+      return `<article class="cartao-pedido ${pedidoAtrasado(p) ? 'atrasado' : ''} ${sel === p.id ? 'sel' : ''}" data-acao="detalhe" data-tipo="pedidos" data-id="${p.id}" tabindex="0" role="button" aria-label="Pedido nº ${p.numero}, ${esc(nomeDoPedido(p))}">
         <header><b>nº ${p.numero}</b><span class="tag-tipo ${classeTipo(p.tipo)}">${esc(p.tipo)}</span><span class="tempo" title="Feito às ${horaDe(p.criadoEm)}">${min < 60 ? min + ' min' : Math.floor(min / 60) + 'h' + String(min % 60).padStart(2, '0')}</span></header>
         <strong>${esc(nomeDoPedido(p))}</strong>
         <small>${p.tipo === 'Delivery' ? esc(nomeBairro(p.endereco && p.endereco.bairroId) || 'sem bairro') : `${qtdItens(p)} item(ns)`}${p.entregadorId ? ' · 🛵 ' + esc(nomePessoa(p.entregadorId).split(' ')[0]) : ''}</small>
@@ -980,7 +995,7 @@ const PAGINAS = {
         <label>Entrega em <input type="number" min="0" step="1" data-config="tempoEntrega" value="${db.config.tempoEntrega}" style="width:70px"> min</label>
         <label>Retirada em <input type="number" min="0" step="1" data-config="tempoRetirada" value="${db.config.tempoRetirada}" style="width:70px"> min</label>
       </div>
-      <div class="abas abas-colunas">${COLUNAS_PEDIDO.map(c => `<button class="${colAtiva === c ? 'ativo' : ''}" data-acao="filtro" data-chave="pedColuna" data-valor="${c}">${c} (${abertos.filter(p => p.status === c).length})</button>`).join('')}</div>
+      <div class="abas abas-colunas">${COLUNAS_PEDIDO.map(c => `<button class="${colAtiva === c ? 'ativo' : ''}" data-acao="filtro" data-chave="pedColuna" data-valor="${c}">${c} (${abertos.filter(p => p.status === c).length})${abertos.some(p => p.status === c && pedidoAtrasado(p)) ? ' <span class="ponto-atraso" title="Tem pedido atrasado">●</span>' : ''}</button>`).join('')}</div>
       <div class="quadro">${colunas}</div>
       <div class="secao-titulo"><h2>Finalizados e cancelados</h2><div class="filtros" style="margin:0"><label>Dia <input type="date" data-filtro="pedDia" value="${diaFim}"></label></div></div>` +
       tabela(['Pedido', 'Cliente', 'Pagamento', '#Total', 'Situação'], linhasFim, 'Nenhum pedido encerrado nesse dia.');
@@ -1017,7 +1032,7 @@ const PAGINAS = {
       <td class="num">${a.dias.length}<small>${brl(a.diarias)}</small></td>
       <td class="num">${a.dinheiro ? '− ' + brl(a.dinheiro) : brl(0)}</td>
       <td class="num"><b style="color:${a.total < 0 ? 'var(--vermelho)' : 'inherit'}">${brl(a.total)}</b><small>${a.total < 0 ? 'ele devolve ao caixa' : ''}</small></td>
-      <td class="acoes">${a.entregas ? `<button class="btn-mini" data-acao="registrarAcerto" data-id="${a.pessoa.id}">${ico('ok')} Registrar pagamento</button>` : ''}</td></tr>`);
+      <td class="acoes">${a.entregas ? `<button class="btn-mini" data-acao="registrarAcerto" data-id="${a.pessoa.id}" title="Registrar pagamento">${ico('ok')} Pagar</button>` : ''}</td></tr>`);
     const feitos = [...db.acertos].sort((a, b) => b.criadoEm.localeCompare(a.criadoEm)).slice(0, 50);
     const linhasFeitos = feitos.map(a => `<tr>
       <td><b>${esc(nomePessoa(a.entregadorId))}</b><small>pago em ${dataBR(a.criadoEm.slice(0, 10))}</small></td>
@@ -1269,7 +1284,7 @@ function linkWhatsTexto(tel, texto) {
   return `https://wa.me/${n.startsWith('55') ? n : '55' + n}?text=${encodeURIComponent(texto)}`;
 }
 function mensagemEntregador(p) {
-  const c = p.clienteId && buscarPor('clientes', p.clienteId), e = p.endereco || {};
+  const c = p.clienteId && buscarPor('clientes', p.clienteId), e = p.endereco || (c && c.rua ? c : {});
   const dinheiro = soma((p.pagamentos || []).filter(x => x.forma === 'Dinheiro'), x => x.valor);
   return [`*Pedido nº ${p.numero} · Di Itália*`, `Cliente: ${nomeDoPedido(p)}${c && c.telefone ? ' · ' + c.telefone : p.telefoneAvulso ? ' · ' + p.telefoneAvulso : ''}`,
     e.rua ? `Endereço: ${enderecoTexto(e)}` : '', e.referencia ? `Referência: ${e.referencia}` : '', e.rua ? `Mapa: ${linkMapa(e)}` : '',
@@ -1296,7 +1311,7 @@ function entregaPedidoHTML(p) {
   let html = '<h3>Entrega</h3>';
   if (pedidoAberto(p)) {
     html += lista.length || pessoa
-      ? `<div class="campo"><label for="entregadorPedido">Entregador</label><select id="entregadorPedido" data-acao-mudar="entregadorPedido" data-id="${p.id}" ${p.status === 'Saiu para entrega' && p.tipo !== 'Delivery' ? 'disabled' : ''}>
+      ? `<div class="campo"><label for="entregadorPedido">Entregador</label><select id="entregadorPedido" data-acao-mudar="entregadorPedido" data-id="${p.id}">
           <option value="">${p.tipo === 'Delivery' ? 'Escolha o entregador...' : 'Entrega do aplicativo'}</option>
           ${[...lista, ...(pessoa && !lista.includes(pessoa) ? [pessoa] : [])].map(x => `<option value="${x.id}" ${x.id === p.entregadorId ? 'selected' : ''}>${esc(x.nome)}</option>`).join('')}</select>
           ${p.entregadorId && Number(p.valorEntregador) ? `<span class="ajuda">Ganha ${brl(p.valorEntregador)} por esta entrega.</span>` : ''}</div>`
@@ -1416,7 +1431,7 @@ function carrinhoHTML(r) {
       <div class="grade-2">
         ${campo('Desconto (R$)', inp('desconto', 'number'))}
         ${campo('Acréscimo (R$)', inp('acrescimo', 'number'))}
-        ${Number(r.desconto) || Number(r.acrescimo) ? campo('Motivo do desconto/acréscimo', inp('motivoAjuste', 'text', 'placeholder="Obrigatório"'), 'largo') : ''}
+        ${campo('Motivo do desconto ou acréscimo', inp('motivoAjuste', 'text', 'placeholder="Obrigatório se houver desconto ou acréscimo"'), 'largo')}
         ${campo(r.forma2 ? 'Forma 1' : 'Forma de pagamento', `<select data-rasc="forma">${formas.map(x => `<option ${x === r.forma ? 'selected' : ''}>${x}</option>`).join('')}</select>`)}
         ${r.forma === 'Dinheiro' || r.forma2 === 'Dinheiro' ? campo('Troco para (R$)', inp('trocoPara', 'number', 'placeholder="Ex.: 100"')) : ''}
         ${r.forma2 ? campo('Forma 2', `<select data-rasc="forma2">${['', ...formas].map(x => `<option value="${x}" ${x === r.forma2 ? 'selected' : ''}>${x || '(não dividir)'}</option>`).join('')}</select>`) + campo('Valor na forma 2 (R$)', inp('valor2', 'number')) : ''}
@@ -1469,7 +1484,8 @@ function aplicarBairro(r) {
 }
 function escolherClienteRasc(r, c) {
   r.clienteId = c.id; r.buscaCliente = ''; r.nomeAvulso = '';
-  if (r.tipo === 'Delivery' && c.rua) {
+  if (r.tipo === 'Delivery') {
+    // Sempre troca o endereço pelo do cliente escolhido (vazio se ele não tiver), para não herdar o do anterior.
     r.endereco = { rua: c.rua || '', numeroCasa: c.numeroCasa || '', complemento: c.complemento || '', referencia: c.referencia || '', bairroId: c.bairroId || '' };
     aplicarBairro(r);
   }
@@ -1490,11 +1506,19 @@ function totaisCarrinhoHTML(r) {
 function confirmarRascunho() {
   const r = rasc();
   calcularTotais(r);
+  if (r.editandoId) {
+    const original = buscarPor('pedidos', r.editandoId);
+    if (!original || !pedidoAberto(original)) {
+      estado.rascunho = null; renderizar();
+      return 'Esse pedido não pode mais ser editado (foi finalizado, cancelado ou apagado). A edição foi descartada.';
+    }
+  }
   if (!r.itens.length) return 'Coloque pelo menos um item no pedido.';
   if (r.itens.some(i => !(Number(i.qtd) > 0))) return 'Há item com quantidade inválida.';
   for (const k of ['desconto', 'acrescimo', 'trocoPara', 'valor2', 'taxaEntrega']) if (!(Number(r[k] || 0) >= 0)) return 'Os valores não podem ser negativos.';
   if (Number(r.desconto) > r.subtotal + Number(r.taxaEntrega || 0) + Number(r.acrescimo || 0)) return 'O desconto é maior que o valor do pedido.';
   if ((Number(r.desconto) || Number(r.acrescimo)) && !String(r.motivoAjuste).trim()) return 'Escreva o motivo do desconto ou do acréscimo.';
+  if (!Number(r.desconto) && !Number(r.acrescimo)) r.motivoAjuste = '';
   if (!(r.total > 0)) return 'O total do pedido precisa ser maior que zero.';
   const erroCliente = validarClienteDoRascunho(r);
   if (erroCliente) return erroCliente;
@@ -1519,6 +1543,8 @@ function confirmarRascunho() {
   };
   calcularTotais(dados);
   let p = r.editandoId && buscarPor('pedidos', r.editandoId);
+  // Na edição, o valor do entregador só é recalculado em delivery ainda não acertado.
+  if (p && (p.acertoId || dados.tipo !== 'Delivery')) dados.valorEntregador = p.valorEntregador || 0;
   if (p) Object.assign(p, dados);
   else {
     const min = r.tipo === 'Balcão' ? db.config.tempoRetirada : db.config.tempoEntrega;
@@ -1718,6 +1744,8 @@ function avisar(msg, erro = false) {
 /* ---------- 15. Ações dos botões ---------- */
 function irPara(pagina) {
   if (!PAGINAS[pagina]) pagina = 'painel';
+  // Saiu da tela de edição sem salvar: a edição é descartada (o próximo "Novo pedido" começa limpo).
+  if (pagina !== 'novoPedido' && estado.rascunho && estado.rascunho.editandoId) estado.rascunho = null;
   estado.pagina = pagina;
   estado.busca = '';
   document.getElementById('busca').value = '';
@@ -1742,10 +1770,13 @@ function baixarJSON(dados, nome) {
 function calcularAcertos(de, ate) {
   if (de > ate) [de, ate] = [ate, de];
   const doPeriodo = db.pedidos.filter(p => p.entregadorId && !p.acertoId && (p.status === 'Entregue' || p.status === 'Finalizado') && p.data >= de && p.data <= ate);
-  const pessoas = [...new Set([...entregadoresAtivos().map(x => x.id), ...doPeriodo.map(p => p.entregadorId)])].map(id => buscarPor('equipe', id)).filter(Boolean);
+  const pessoas = [...new Set([...entregadoresAtivos().map(x => x.id), ...doPeriodo.map(p => p.entregadorId)])]
+    .map(id => buscarPor('equipe', id) || { id, nome: '(pessoa removida)', vinculo: '', valor: 0 }); // excluída: as entregas continuam aparecendo
   return pessoas.map(pessoa => {
     const ps = doPeriodo.filter(p => p.entregadorId === pessoa.id);
-    const dias = [...new Set(ps.map(p => p.data))].sort();
+    // Dias cuja diária já foi paga num acerto anterior não contam de novo.
+    const pagos = new Set(db.acertos.filter(a => a.entregadorId === pessoa.id).flatMap(a => a.diasPagos || []));
+    const dias = [...new Set(ps.map(p => p.data))].filter(d => !pagos.has(d)).sort();
     const porEntrega = arred(soma(ps, p => p.valorEntregador));
     const diarias = pessoa.vinculo === 'Prestador de serviço' ? arred(dias.length * (Number(pessoa.valor) || 0)) : 0;
     // Dinheiro que o cliente do delivery pagou na mão do entregador.
@@ -1806,7 +1837,7 @@ const ACOES = {
     localStorage.setItem(CHAVE_OCULTAR, valoresOcultos ? '1' : '0');
     desenharDetalhes();
   },
-  fecharDetalhe: () => { estado.selecionado = null; desenharDetalhes(); },
+  fecharDetalhe: () => { estado.selecionado = null; desenharDetalhes(); if (window.innerWidth <= 1240) document.getElementById('conteudo').scrollIntoView({ behavior: 'smooth' }); },
   novaReservaPara: el => abrirFormulario('reservas', null, { clienteId: el.dataset.id }),
   faltaPara: el => abrirFormulario('faltas', null, { funcionarioId: el.dataset.id }),
   irReservasHoje: () => { estado.filtros.resQuando = 'dia'; estado.filtros.resDia = hoje(); irPara('reservas'); },
@@ -1889,7 +1920,7 @@ const ACOES = {
     irPara('novoPedido');
   },
   escolherCliente: el => { const c = buscarPor('clientes', el.dataset.id); if (c) { escolherClienteRasc(rasc(), c); renderizar(); } },
-  trocarCliente: () => { const r = rasc(); r.clienteId = ''; renderizar(); setTimeout(() => { const i = document.getElementById('buscaClienteRasc'); if (i) i.focus(); }, 0); },
+  trocarCliente: () => { const r = rasc(); r.clienteId = ''; r.endereco = novoRascunho().endereco; if (r.tipo === 'Delivery') aplicarBairro(r); renderizar(); setTimeout(() => { const i = document.getElementById('buscaClienteRasc'); if (i) i.focus(); }, 0); },
   cadastrarClienteRasc: () => {
     const r = rasc(), termo = (r.buscaCliente || '').trim(), dig = termo.replace(/\D/g, '');
     const iniciais = dig.length >= 8 ? { telefone: termo } : termo ? { nome: termo } : {};
@@ -1910,7 +1941,7 @@ const ACOES = {
     if (!a || !a.entregas) return;
     const msg = `${a.entregas} entrega(s): ${brl(a.porEntrega)} + ${a.dias.length} diária(s) ${brl(a.diarias)}${a.dinheiro ? ` − ${brl(a.dinheiro)} em dinheiro que ficou com ele` : ''} = <b>${brl(a.total)}</b>.<br><br>${a.total < 0 ? `${esc(a.pessoa.nome)} deve devolver <b>${brl(-a.total)}</b> ao caixa.` : `Confirme depois de pagar ${esc(a.pessoa.nome)}.`} Essas entregas não entram mais nos próximos acertos.`;
     confirmar(`Acerto de ${a.pessoa.nome}`, msg, 'Registrar pagamento', () => {
-      const reg = { id: novoId(), criadoEm: new Date().toISOString(), entregadorId: a.pessoa.id, de: a.de, ate: a.ate, entregas: a.entregas, porEntrega: a.porEntrega, dias: a.dias.length, diarias: a.diarias, dinheiroEmMaos: a.dinheiro, total: a.total, pedidoIds: a.pedidos.map(p => p.id) };
+      const reg = { id: novoId(), criadoEm: new Date().toISOString(), entregadorId: a.pessoa.id, de: a.de, ate: a.ate, entregas: a.entregas, porEntrega: a.porEntrega, dias: a.dias.length, diasPagos: a.pessoa.vinculo === 'Prestador de serviço' ? a.dias : [], diarias: a.diarias, dinheiroEmMaos: a.dinheiro, total: a.total, pedidoIds: a.pedidos.map(p => p.id) };
       db.acertos.push(reg);
       a.pedidos.forEach(p => { p.acertoId = reg.id; });
       salvar(); renderizar(); avisar(`Acerto de ${a.pessoa.nome} registrado.`);
@@ -1942,7 +1973,8 @@ const ACOES = {
     db = dadosDeExemplo(); salvar(); irPara('painel'); avisar('Dados de exemplo carregados.');
   }),
   apagarTudo: () => confirmar('Apagar tudo?', 'Todos os clientes, reservas, pedidos, estoque, equipe e lançamentos serão apagados <b>deste navegador</b>. As configurações e os bairros são mantidos.', 'Apagar tudo', () => {
-    const cfg = db.config, bairros = db.bairros; db = bancoVazio(); db.config = cfg; db.bairros = bairros; salvar(); irPara('painel'); avisar('Dados apagados.');
+    const cfg = db.config, bairros = db.bairros; db = bancoVazio(); db.config = cfg; db.bairros = bairros;
+    db.config.proximoNumero = 1; db.config.dataNumero = ''; estado.rascunho = null; estado.selecionado = null; salvar(); irPara('painel'); avisar('Dados apagados.');
   })
 };
 
@@ -1985,7 +2017,7 @@ document.addEventListener('change', e => {
   if (el.dataset.rasc) {
     rasc()[el.dataset.rasc] = valorRasc(el);
     // Campos que mudam o que aparece no carrinho: redesenha o painel.
-    if (el.tagName === 'SELECT' || ['desconto', 'acrescimo'].includes(el.dataset.rasc)) {
+    if (el.tagName === 'SELECT') {
       if (el.dataset.rasc === 'forma2' && !el.value) rasc().valor2 = 0;
       aoMudarCampoRascunho(el.dataset.rasc);
       renderizar();
@@ -2014,6 +2046,7 @@ document.addEventListener('change', e => {
     salvar(); avisar('Configuração salva.');
   } else if (el.dataset.acaoMudar === 'entregadorPedido') {
     const p = buscarPor('pedidos', el.dataset.id); if (!p) return;
+    if (!el.value && p.status === 'Saiu para entrega') { renderizar(); return avisar('O pedido já saiu para entrega. Para tirar o entregador, volte o pedido para "Pronto" antes.', true); }
     p.entregadorId = el.value;
     if (p.tipo !== 'Delivery') p.valorEntregador = el.value ? valorEntregadorApp(p) : 0;
     salvar(); renderizar();
@@ -2046,7 +2079,9 @@ function validarCopia(d) {
     vendas: x => ehData(x.data) && ehNum(x.valor),
     recebiveis: x => ehData(x.dataPrevista) && ehNum(x.valor),
     bairros: x => typeof x.nome === 'string' && x.nome && ehNum(x.taxa),
-    pedidos: x => ehData(x.data) && ehNum(x.total) && Array.isArray(x.itens) && STATUS_PEDIDO.includes(x.status),
+    pedidos: x => ehData(x.data) && ehNum(x.total) && ehNum(x.numero) && typeof x.criadoEm === 'string' && TIPOS_PEDIDO.includes(x.tipo) && STATUS_PEDIDO.includes(x.status) &&
+      Array.isArray(x.itens) && x.itens.every(i => i && typeof i === 'object' && typeof i.nome === 'string' && ehNum(i.preco) && ehNum(i.qtd)) &&
+      Array.isArray(x.pagamentos || []) && (x.pagamentos || []).every(pg => pg && typeof pg.forma === 'string' && ehNum(pg.valor)),
     acertos: x => x.entregadorId && ehNum(x.total)
   };
   for (const [lista, ok] of Object.entries(regras)) {
@@ -2088,6 +2123,8 @@ document.addEventListener('mousemove', e => {
 
 // Atalho: tecla "/" foca a busca.
 document.addEventListener('keydown', e => {
+  // Enter ou espaço num cartão focado (ex.: pedido no quadro) funciona como clique.
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('[data-acao][tabindex]')) { e.preventDefault(); e.target.click(); return; }
   if (e.key === '/' && !janela.open && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); document.getElementById('busca').focus(); }
 });
 // A cada minuto, atualiza o tempo dos pedidos no quadro (se ninguém estiver digitando).
@@ -2308,7 +2345,7 @@ function pedidosDeExemplo(d) {
     const dias = new Set(ps.map(p => p.data)).size;
     const porEntrega = arred(soma(ps, p => p.valorEntregador)), diarias = dias * pe.valor;
     const dinheiro = arred(soma(ps.filter(p => p.tipo === 'Delivery'), p => soma(p.pagamentos.filter(x => x.forma === 'Dinheiro'), x => x.valor)));
-    const a = { id: novoId(), criadoEm: new Date(Date.now() - 7 * 86400000).toISOString(), entregadorId: pe.id, de: ps[0].data, ate: ps[ps.length - 1].data, entregas: ps.length, porEntrega, dias, diarias, dinheiroEmMaos: dinheiro, total: arred(porEntrega + diarias - dinheiro), pedidoIds: ps.map(p => p.id) };
+    const a = { id: novoId(), criadoEm: new Date(Date.now() - 7 * 86400000).toISOString(), entregadorId: pe.id, de: ps[0].data, ate: ps[ps.length - 1].data, entregas: ps.length, porEntrega, dias, diasPagos: [...new Set(ps.map(p => p.data))], diarias, dinheiroEmMaos: dinheiro, total: arred(porEntrega + diarias - dinheiro), pedidoIds: ps.map(p => p.id) };
     d.acertos.push(a);
     ps.forEach(p => { p.acertoId = a.id; });
   });
