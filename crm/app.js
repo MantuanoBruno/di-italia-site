@@ -931,7 +931,8 @@ const PAGINAS = {
   pedidos() {
     const h = hoje();
     const tipo = f('pedTipo', '');
-    const doTipo = p => !tipo || (tipo === 'Apps' ? (p.tipo === 'iFood' || p.tipo === '99Food') : p.tipo === tipo);
+    const entF = f('pedEnt', '');
+    const doTipo = p => (!tipo || (tipo === 'Apps' ? (p.tipo === 'iFood' || p.tipo === '99Food') : p.tipo === tipo)) && (!entF || p.entregadorId === entF);
     const abertos = filtrarBusca('pedidos', db.pedidos.filter(p => pedidoAberto(p) && doTipo(p))).sort((a, b) => a.criadoEm.localeCompare(b.criadoEm));
     const deHoje = db.pedidos.filter(p => p.data === h && p.status !== 'Cancelado');
     const atrasados = db.pedidos.filter(pedidoAtrasado);
@@ -947,7 +948,7 @@ const PAGINAS = {
         <small>${p.tipo === 'Delivery' ? esc(nomeBairro(p.endereco && p.endereco.bairroId) || 'sem bairro') : `${qtdItens(p)} item(ns)`}${p.entregadorId ? ' · 🛵 ' + esc(nomePessoa(p.entregadorId).split(' ')[0]) : ''}</small>
         <footer><span>${brl(p.total)}</span><small>${esc(formasDoPedido(p))}</small></footer>
         ${pedidoAtrasado(p) ? `<em>Passou do horário (${horaDe(p.prometidoPara)})</em>` : `<em class="ok">Previsto ${horaDe(p.prometidoPara)}</em>`}
-        ${proximaEtapa(p) ? `<button class="btn-avancar" data-acao="avancarPedido" data-id="${p.id}">${rotuloAvancar(proximaEtapa(p))} →</button>` : ''}
+        ${proximaEtapa(p) ? `<button class="btn-avancar" data-acao="avancarPedido" data-id="${p.id}" title="${rotuloAvancar(proximaEtapa(p))}">${{ Pronto: 'Pronto', 'Saiu para entrega': 'Saiu', Entregue: 'Entregue', Finalizado: 'Finalizar' }[proximaEtapa(p)]} →</button>` : ''}
       </article>`;
     };
     const colunas = COLUNAS_PEDIDO.map(c => {
@@ -969,6 +970,7 @@ const PAGINAS = {
       </div>
       <div class="filtros">
         <div class="abas">${[['', 'Todos'], ['Delivery', 'Delivery'], ['Balcão', 'Balcão'], ['Apps', 'iFood e 99']].map(([k, t]) => `<button class="${tipo === k ? 'ativo' : ''}" data-acao="filtro" data-chave="pedTipo" data-valor="${k}">${t}</button>`).join('')}</div>
+        <label>Entregador <select data-filtro="pedEnt"><option value="">Todos</option>${entregadoresAtivos().map(x => `<option value="${x.id}" ${x.id === entF ? 'selected' : ''}>${esc(x.nome)}</option>`).join('')}</select></label>
         <label>Entrega em <input type="number" min="0" step="1" data-config="tempoEntrega" value="${db.config.tempoEntrega}" style="width:70px"> min</label>
         <label>Retirada em <input type="number" min="0" step="1" data-config="tempoRetirada" value="${db.config.tempoRetirada}" style="width:70px"> min</label>
       </div>
@@ -1171,9 +1173,56 @@ function detalhePedido(p) {
       ${(p.pagamentos || []).map(x => linhaTotal(esc(x.forma), brl(x.valor))).join('')}
       ${Number(p.trocoPara) ? linhaTotal('Troco para ' + brl(p.trocoPara), 'levar ' + brl(Number(p.trocoPara) - soma((p.pagamentos || []).filter(x => x.forma === 'Dinheiro'), x => x.valor))) : ''}
     </div>
+    ${entregaPedidoHTML(p)}
     <h3>Linha do tempo</h3>
     <div class="resumo-linhas" style="border:0;margin:0;padding:0">${STATUS_PEDIDO.filter(st => p.horarios && p.horarios[st]).map(st => linhaTotal(st, horaDe(p.horarios[st]))).join('')}</div>
     ${botoesPedidoHTML(p)}`;
+}
+const entregadoresAtivos = () => db.equipe.filter(x => x.ativo && x.cargo === 'Entregador').sort((a, b) => a.nome.localeCompare(b.nome));
+// Link do WhatsApp com a mensagem já escrita.
+function linkWhatsTexto(tel, texto) {
+  const n = String(tel || '').replace(/\D/g, '');
+  if (n.length < 10) return '';
+  return `https://wa.me/${n.startsWith('55') ? n : '55' + n}?text=${encodeURIComponent(texto)}`;
+}
+function mensagemEntregador(p) {
+  const c = p.clienteId && buscarPor('clientes', p.clienteId), e = p.endereco || {};
+  const dinheiro = soma((p.pagamentos || []).filter(x => x.forma === 'Dinheiro'), x => x.valor);
+  return [`*Pedido nº ${p.numero} · Di Itália*`, `Cliente: ${nomeDoPedido(p)}${c && c.telefone ? ' · ' + c.telefone : p.telefoneAvulso ? ' · ' + p.telefoneAvulso : ''}`,
+    e.rua ? `Endereço: ${enderecoTexto(e)}` : '', e.referencia ? `Referência: ${e.referencia}` : '', e.rua ? `Mapa: ${linkMapa(e)}` : '',
+    `Itens: ${(p.itens || []).map(i => `${num(i.qtd)}x ${i.nome}${i.obs ? ' (' + i.obs + ')' : ''}`).join(', ')}`,
+    `*Total: ${brl(p.total)}* · ${formasDoPedido(p)}`,
+    dinheiro ? `Receber em dinheiro: ${brl(dinheiro)}${Number(p.trocoPara) > dinheiro ? ` · troco para ${brl(p.trocoPara)} (levar ${brl(p.trocoPara - dinheiro)})` : ''}` : '',
+    p.obs ? `Obs.: ${p.obs}` : ''].filter(Boolean).join('\n');
+}
+function mensagemCliente(p) {
+  const nome = nomeDoPedido(p).split(' ')[0];
+  if (p.status === 'Saiu para entrega') return `Olá, ${nome}! Seu pedido nº ${p.numero} do Di Itália saiu para entrega${p.entregadorId ? ' com ' + nomePessoa(p.entregadorId).split(' ')[0] : ''}. Total: ${brl(p.total)}. Buon appetito! 🇮🇹`;
+  if (p.status === 'Pronto' && !vaiComEntregador(p)) return `Olá, ${nome}! Seu pedido nº ${p.numero} do Di Itália está pronto para retirada. 🍝`;
+  if (p.status === 'Entregue' || p.status === 'Finalizado') return `Olá, ${nome}! Obrigado pelo pedido nº ${p.numero} no Di Itália. Esperamos que tenha gostado! 🇮🇹`;
+  return `Olá, ${nome}! Recebemos seu pedido nº ${p.numero} no Di Itália (${brl(p.total)}). Previsão: ${horaDe(p.prometidoPara)}. Grazie!`;
+}
+function entregaPedidoHTML(p) {
+  if (p.tipo === 'Balcão') return '';
+  const lista = entregadoresAtivos();
+  const pessoa = p.entregadorId && buscarPor('equipe', p.entregadorId);
+  const cli = p.clienteId && buscarPor('clientes', p.clienteId);
+  const linkEnt = pessoa && linkWhatsTexto(pessoa.telefone, mensagemEntregador(p));
+  const linkCli = linkWhatsTexto(cli ? cli.telefone : p.telefoneAvulso, mensagemCliente(p));
+  const larg = 'style="width:100%;justify-content:center;margin-top:8px"';
+  let html = '<h3>Entrega</h3>';
+  if (pedidoAberto(p)) {
+    html += lista.length || pessoa
+      ? `<div class="campo"><label for="entregadorPedido">Entregador</label><select id="entregadorPedido" data-acao-mudar="entregadorPedido" data-id="${p.id}" ${p.status === 'Saiu para entrega' && p.tipo !== 'Delivery' ? 'disabled' : ''}>
+          <option value="">${p.tipo === 'Delivery' ? 'Escolha o entregador...' : 'Entrega do aplicativo'}</option>
+          ${[...lista, ...(pessoa && !lista.includes(pessoa) ? [pessoa] : [])].map(x => `<option value="${x.id}" ${x.id === p.entregadorId ? 'selected' : ''}>${esc(x.nome)}</option>`).join('')}</select>
+          ${p.entregadorId && Number(p.valorEntregador) ? `<span class="ajuda">Ganha ${brl(p.valorEntregador)} por esta entrega.</span>` : ''}</div>`
+      : `<p class="nota">Nenhum entregador cadastrado. Cadastre em <button class="link" style="color:inherit;text-decoration:underline" data-acao="ir" data-pagina="equipe">Funcionários</button> com a função "Entregador".</p>`;
+  } else if (pessoa) html += `<p style="margin:0 0 4px;font-size:13px">Entregue por <b>${esc(pessoa.nome)}</b>${Number(p.valorEntregador) ? ` · ganha ${brl(p.valorEntregador)}` : ''}.</p>`;
+  if (linkEnt && pedidoAberto(p)) html += `<a class="btn-ver" ${larg} href="${linkEnt}" target="_blank" rel="noopener">${ico('zap')} Enviar pedido ao entregador</a>`;
+  else if (pessoa && pedidoAberto(p)) html += '<p class="ajuda">O entregador não tem telefone no cadastro.</p>';
+  if (linkCli) html += `<a class="btn-sec" ${larg} href="${linkCli}" target="_blank" rel="noopener">${ico('zap')} Avisar o cliente no WhatsApp</a>`;
+  return html;
 }
 function botoesPedidoHTML(p) {
   const prox = proximaEtapa(p), ant = etapaAnterior(p);
@@ -1544,7 +1593,16 @@ function irPara(pagina) {
   document.getElementById('conteudo').scrollTop = 0;
   window.scrollTo(0, 0);
 }
-function antesDeAvancar() { return ''; }
+function antesDeAvancar(p, prox) {
+  if (prox === 'Saiu para entrega' && !p.entregadorId) return `Escolha o entregador do pedido nº ${p.numero} no painel ao lado.`;
+  return '';
+}
+// Valor do entregador num pedido de aplicativo entregue por nós: usa o bairro do cliente.
+function valorEntregadorApp(p) {
+  const c = p.clienteId && buscarPor('clientes', p.clienteId);
+  const b = c && c.bairroId && buscarPor('bairros', c.bairroId);
+  return b ? (Number(b.valorEntregador) > 0 ? Number(b.valorEntregador) : Number(b.taxa) || 0) : 0;
+}
 function aoMudarTipoRascunho(r) {
   if (r.tipo === 'Delivery') {
     const c = r.clienteId && buscarPor('clientes', r.clienteId);
@@ -1771,6 +1829,12 @@ document.addEventListener('change', e => {
     if (erro) { avisar(erro, true); renderizar(); return; }
     if (k) db.config[g][k] = v; else db.config[g] = v;
     salvar(); avisar('Configuração salva.');
+  } else if (el.dataset.acaoMudar === 'entregadorPedido') {
+    const p = buscarPor('pedidos', el.dataset.id); if (!p) return;
+    p.entregadorId = el.value;
+    if (p.tipo !== 'Delivery') p.valorEntregador = el.value ? valorEntregadorApp(p) : 0;
+    salvar(); renderizar();
+    avisar(el.value ? `Pedido nº ${p.numero}: entregador ${nomePessoa(el.value)}.` : `Pedido nº ${p.numero}: sem entregador.`);
   } else if (el.dataset.acaoMudar === 'statusReserva') {
     const r = buscarPor('reservas', el.dataset.id);
     if (!r) return;
