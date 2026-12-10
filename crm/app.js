@@ -236,7 +236,7 @@ function proximoNumeroPedido() {
 // Formas de pagamento que cada tipo de pedido aceita.
 const formasDoTipo = t => (t === 'iFood' ? ['Repasse iFood'] : t === '99Food' ? ['Repasse 99Food'] : ['Dinheiro', 'Pix', 'Débito', 'Crédito']);
 // Tipos que a tela "Novo pedido" oferece.
-const TIPOS_NOVO_PEDIDO = ['Balcão'];
+const TIPOS_NOVO_PEDIDO = TIPOS_PEDIDO;
 // Rascunho = o pedido sendo montado, antes de confirmar. Fica só na memória da tela.
 function novoRascunho(tipo = 'Balcão') {
   return {
@@ -676,6 +676,7 @@ const PAGINAS = {
         <td>${linkWhats(c.telefone)}</td>
         <td>${c.aniversario ? dataCurta(c.aniversario) : '—'}</td>
         <td class="num">${res.length}</td>
+        <td class="num">${db.pedidos.filter(p => p.clienteId === c.id && p.status !== 'Cancelado').length}</td>
         <td>${ultima ? dataBR(ultima) : '—'}</td>
         <td class="acoes">${botoesLinha('clientes', c.id)}</td></tr>`;
     });
@@ -685,7 +686,7 @@ const PAGINAS = {
         ${kpi('Aniversariantes do mês', aniversariantes.length, aniversariantes.slice(0, 3).map(c => esc(c.nome.split(' ')[0])).join(', '))}
         ${kpi('Com reserva futura', new Set(db.reservas.filter(r => r.data >= h && r.status !== 'Cancelada').map(r => r.clienteId)).size)}
       </div>` +
-      tabela(['Cliente', 'WhatsApp', 'Aniversário', '#Reservas', 'Última visita', ''], linhas, 'Cadastre o primeiro cliente no botão acima.');
+      tabela(['Cliente', 'WhatsApp', 'Aniversário', '#Reservas', '#Pedidos', 'Última visita', ''], linhas, 'Cadastre o primeiro cliente no botão acima.');
   },
 
   reservas() {
@@ -1114,6 +1115,7 @@ function detalheCliente(c) {
         <dt>Preferências</dt><dd>${esc(c.preferencias || '—')}</dd>
       </dl>
     </div>
+    ${pedidosDoClienteHTML(c)}
     <h3>Reservas (${res.length})</h3>
     <div class="lista-mini">${res.map(r => `
       <div class="item-mini"><span class="icone-orig orig-reserva">${dataCurta(r.data)}</span>
@@ -1196,7 +1198,50 @@ function carrinhoHTML(r) {
     </div>`;
 }
 function clienteDoCarrinhoHTML(r, campo, inp) {
-  return `<div class="grade-2">${campo('Nome para chamar (opcional)', inp('nomeAvulso', 'text', 'placeholder="Ex.: Marcela"'))}${campo('Telefone (opcional)', inp('telefoneAvulso', 'tel'))}</div>`;
+  if (r.tipo === 'Balcão') return `<div class="grade-2">${campo('Nome para chamar (opcional)', inp('nomeAvulso', 'text', 'placeholder="Ex.: Marcela"'))}${campo('Telefone (opcional)', inp('telefoneAvulso', 'tel'))}</div>`;
+  const c = r.clienteId && buscarPor('clientes', r.clienteId);
+  let html = '<h3>Cliente</h3>';
+  if (c) {
+    const n = db.pedidos.filter(p => p.clienteId === c.id && p.status !== 'Cancelado').length;
+    html += `<div class="cliente-escolhido"><div><b>${esc(c.nome)}</b>${esc(c.telefone || 'sem telefone')} · ${n ? n + ' pedido(s) antes' : 'primeiro pedido'}${c.preferencias ? `<br><small>⚠ ${esc(c.preferencias)}</small>` : ''}</div><button class="link" data-acao="trocarCliente">trocar</button></div>`;
+  } else {
+    html += `<div class="campo"><label for="buscaClienteRasc">Telefone ou nome do cliente</label><input id="buscaClienteRasc" type="search" autocomplete="off" value="${esc(r.buscaCliente || '')}" placeholder="Digite e escolha na lista"></div>
+      <div class="busca-cliente" id="resultadosCliente">${resultadosClienteHTML(r.buscaCliente || '')}</div>`;
+    if (r.tipo !== 'Delivery') html += `<div class="grade-2" style="margin-top:8px">${campo('Ou só o nome do cliente', inp('nomeAvulso', 'text', 'placeholder="Nome que veio no app"'), 'largo')}</div>`;
+  }
+  if (r.tipo === 'Delivery') {
+    const e = r.endereco, b = e.bairroId && buscarPor('bairros', e.bairroId);
+    const ie = (k, rot, cls = '', extra = '') => campo(rot, `<input type="text" data-rasc-end="${k}" value="${esc(e[k] || '')}" ${extra}>`, cls);
+    html += `<h3>Entrega</h3><div class="grade-2">
+      ${ie('rua', 'Rua', 'largo')}
+      ${ie('numeroCasa', 'Número')}${ie('complemento', 'Complemento')}
+      ${campo('Bairro', `<select data-rasc-end="bairroId">${opcoesBairro(e).map(([v, t]) => `<option value="${esc(v)}" ${v === e.bairroId ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`, 'largo')}
+      ${ie('referencia', 'Ponto de referência', 'largo')}
+      ${campo(`Taxa de entrega (R$)${b ? ` <small>· bairro: ${brl(b.taxa)}</small>` : ''}`, inp('taxaEntrega', 'number'))}
+    </div>`;
+  }
+  return html;
+}
+// Lista de clientes encontrados pelo telefone ou nome digitado.
+function resultadosClienteHTML(termo) {
+  const t = semAcento(termo).trim(), dig = termo.replace(/\D/g, '');
+  const novo = `<button class="link-novo" data-acao="cadastrarClienteRasc">+ Cadastrar cliente novo${t ? ` (“${esc(termo.trim())}”)` : ''}</button>`;
+  if (t.length < 2) return novo;
+  const achados = db.clientes.filter(c => (dig.length >= 4 && String(c.telefone || '').replace(/\D/g, '').includes(dig)) || semAcento(c.nome).includes(t)).slice(0, 6);
+  return achados.map(c => `<button class="opcao-cliente" data-acao="escolherCliente" data-id="${c.id}"><span><b>${esc(c.nome)}</b><br><small>${esc(c.telefone || 'sem telefone')}</small></span><small>${esc(nomeBairro(c.bairroId))}</small></button>`).join('') +
+    (achados.length ? '' : '<small style="color:var(--tinta-3)">Nenhum cliente encontrado.</small>') + novo;
+}
+// Coloca a taxa e o valor do entregador do bairro escolhido.
+function aplicarBairro(r) {
+  const b = r.endereco.bairroId && buscarPor('bairros', r.endereco.bairroId);
+  r.taxaEntrega = b ? Number(b.taxa) || 0 : 0;
+}
+function escolherClienteRasc(r, c) {
+  r.clienteId = c.id; r.buscaCliente = ''; r.nomeAvulso = '';
+  if (r.tipo === 'Delivery' && c.rua) {
+    r.endereco = { rua: c.rua || '', numeroCasa: c.numeroCasa || '', complemento: c.complemento || '', referencia: c.referencia || '', bairroId: c.bairroId || '' };
+    aplicarBairro(r);
+  }
 }
 function totaisCarrinhoHTML(r) {
   calcularTotais(r);
@@ -1260,12 +1305,35 @@ function confirmarRascunho() {
   avisar(editou ? `Pedido nº ${p.numero} atualizado.` : `Pedido nº ${p.numero} criado!`);
   return null;
 }
-function validarClienteDoRascunho() { return ''; }
-function aposConfirmarRascunho() {}
+function validarClienteDoRascunho(r) {
+  if (r.tipo === 'Delivery') {
+    if (!r.clienteId || !buscarPor('clientes', r.clienteId)) return 'Escolha o cliente do delivery (ou cadastre um novo).';
+    if (!String(r.endereco.rua).trim()) return 'Preencha a rua da entrega.';
+    if (!r.endereco.bairroId) return 'Escolha o bairro da entrega (ele define a taxa).';
+    const b = buscarPor('bairros', r.endereco.bairroId);
+    // Valor do entregador: o do bairro; se o bairro tiver 0, ele fica com a taxa cobrada.
+    r.valorEntregador = b && Number(b.valorEntregador) > 0 ? Number(b.valorEntregador) : Number(r.taxaEntrega) || 0;
+  } else if (r.tipo !== 'Balcão') {
+    if (!r.clienteId && !String(r.nomeAvulso).trim()) return 'Escolha o cliente ou digite o nome que veio no aplicativo.';
+  }
+  if (r.tipo !== 'Delivery') { r.taxaEntrega = 0; r.valorEntregador = 0; }
+  return '';
+}
+function aposConfirmarRascunho(r, p) {
+  // Primeiro delivery de um cliente sem endereço: guarda o endereço no cadastro dele.
+  const c = p.clienteId && buscarPor('clientes', p.clienteId);
+  if (c && p.tipo === 'Delivery' && !c.rua) Object.assign(c, p.endereco);
+}
 
 // Link do Google Maps para o endereço do pedido (abre no celular do entregador também).
 function linkMapa(e) {
   return 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent([[e.rua, e.numeroCasa].filter(Boolean).join(', '), nomeBairro(e.bairroId), 'Maricá - RJ'].filter(Boolean).join(', '));
+}
+function pedidosDoClienteHTML(c) {
+  const ps = db.pedidos.filter(p => p.clienteId === c.id && p.status !== 'Cancelado').sort((a, b) => b.criadoEm.localeCompare(a.criadoEm));
+  if (!ps.length) return '';
+  return `<h3>Pedidos (${ps.length})</h3><div class="resumo-linhas" style="border:0;margin:0 0 4px;padding:0"><div><span>Total gasto</span><span>${brl(soma(ps, p => p.total))}</span></div><div><span>Ticket médio</span><span>${brl(soma(ps, p => p.total) / ps.length)}</span></div></div>
+    <div class="lista-mini">${ps.slice(0, 5).map(p => `<div class="item-mini"><span class="icone-orig orig-reserva">${dataCurta(p.data)}</span><div class="info"><b>nº ${p.numero} · ${esc(p.tipo)}</b><small>${esc((p.itens || []).map(i => num(i.qtd) + '× ' + i.nome).join(', '))}</small></div><span class="val">${brl(p.total)}</span></div>`).join('')}</div>`;
 }
 function detalhePessoa(p) {
   const fs = db.faltas.filter(x => x.funcionarioId === p.id).sort((a, b) => b.data.localeCompare(a.data));
@@ -1333,7 +1401,7 @@ function campoHTML(c, valor, item) {
   return `<div class="campo ${c.largo ? 'largo' : ''}">${rotulo}${input}${ajuda}</div>`;
 }
 
-function abrirFormulario(tipo, item, valoresIniciais = {}) {
+function abrirFormulario(tipo, item, valoresIniciais = {}, depoisDeSalvar = null) {
   const def = ENT[tipo];
   const novo = !item;
   const base = item || {};
@@ -1374,6 +1442,7 @@ function abrirFormulario(tipo, item, valoresIniciais = {}) {
     if (novo) { registro = { id: novoId(), criadoEm: new Date().toISOString(), ...dados }; db[tipo].push(registro); }
     else { registro = Object.assign(item, dados); }
     if (def.depoisSalvar) def.depoisSalvar(registro);
+    if (depoisDeSalvar) depoisDeSalvar(registro);
     salvar();
     renderizar();
     avisar(criouCliente ? 'Reserva e cliente novo cadastrados!' : novo ? 'Cadastrado com sucesso!' : 'Alterações salvas!');
@@ -1426,7 +1495,13 @@ function irPara(pagina) {
   document.getElementById('conteudo').scrollTop = 0;
   window.scrollTo(0, 0);
 }
-function aoMudarTipoRascunho() {}
+function aoMudarTipoRascunho(r) {
+  if (r.tipo === 'Delivery') {
+    const c = r.clienteId && buscarPor('clientes', r.clienteId);
+    if (c && !r.endereco.rua) escolherClienteRasc(r, c);
+    aplicarBairro(r);
+  } else r.taxaEntrega = 0;
+}
 function aoMudarCampoRascunho() {}
 function marcarRecebido(r, sim) {
   r.recebido = sim;
@@ -1513,6 +1588,14 @@ const ACOES = {
     calcularTotais(r);
     renderizar();
   },
+  escolherCliente: el => { const c = buscarPor('clientes', el.dataset.id); if (c) { escolherClienteRasc(rasc(), c); renderizar(); } },
+  trocarCliente: () => { const r = rasc(); r.clienteId = ''; renderizar(); setTimeout(() => { const i = document.getElementById('buscaClienteRasc'); if (i) i.focus(); }, 0); },
+  cadastrarClienteRasc: () => {
+    const r = rasc(), termo = (r.buscaCliente || '').trim(), dig = termo.replace(/\D/g, '');
+    const iniciais = dig.length >= 8 ? { telefone: termo } : termo ? { nome: termo } : {};
+    if (r.tipo === 'Delivery' && r.endereco.rua) Object.assign(iniciais, r.endereco);
+    abrirFormulario('clientes', null, iniciais, c => escolherClienteRasc(r, c));
+  },
   dividirPagamento: () => { const r = rasc(); r.forma2 = formasDoTipo(r.tipo).find(x => x !== r.forma) || ''; desenharDetalhes(); },
   limparPedido: () => {
     const r = rasc();
@@ -1566,10 +1649,16 @@ document.addEventListener('input', e => {
     const i = rasc().itens[Number(el.dataset.i)]; if (i) i[el.dataset.rascItem] = el.value;
   } else if (el.dataset.rascEnd) {
     rasc().endereco[el.dataset.rascEnd] = el.value;
+  } else if (el.id === 'buscaClienteRasc') {
+    rasc().buscaCliente = el.value;
+    document.getElementById('resultadosCliente').innerHTML = resultadosClienteHTML(el.value);
   }
 });
 document.addEventListener('change', e => {
   const el = e.target;
+  if (el.dataset.rascEnd === 'bairroId') {
+    const r = rasc(); r.endereco.bairroId = el.value; aplicarBairro(r); renderizar(); return;
+  }
   if (el.dataset.rasc) {
     rasc()[el.dataset.rasc] = valorRasc(el);
     // Campos que mudam o que aparece no carrinho: redesenha o painel.
