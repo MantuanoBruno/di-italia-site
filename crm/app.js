@@ -95,6 +95,13 @@ const ORIGENS = ['Maquininha', 'iFood', '99Food'];
 const classeOrigem = o => 'orig-' + semAcento(o).replace(/[^a-z0-9]/g, '');
 const siglaOrigem = o => ({ Maquininha: 'POS', iFood: 'iF', '99Food': '99' }[o] || '•');
 
+// Pedidos: tipos e situações. As 4 primeiras situações são as colunas do quadro.
+const TIPOS_PEDIDO = ['Balcão', 'Delivery', 'iFood', '99Food'];
+const COLUNAS_PEDIDO = ['Em preparo', 'Pronto', 'Saiu para entrega', 'Entregue'];
+const STATUS_PEDIDO = [...COLUNAS_PEDIDO, 'Finalizado', 'Cancelado'];
+const clsStatusPedido = s => ({ 'Em preparo': 'atencao', Pronto: 'ok', 'Saiu para entrega': 'neutro', Entregue: 'ok', Finalizado: 'neutro', Cancelado: 'ruim' }[s] || 'neutro');
+const classeTipo = t => 'tipo-' + semAcento(t).replace(/[^a-z0-9]/g, '');
+
 const NOVO_CLIENTE = '__novo__'; // valor especial do select de clientes na reserva
 
 // Áreas de entrega que o Di Itália já usava no Saipos (taxa do cliente e valor do entregador, em R$).
@@ -111,7 +118,11 @@ const CONFIG_PADRAO = {
   // São valores de exemplo: ajuste conforme o contrato do restaurante.
   prazos: { debito: 1, credito: 30, ifood: 30, food99: 7 },
   taxas: { debito: 1.5, credito: 3.2, ifood: 12, food99: 10 },
-  metaMensal: 120000
+  metaMensal: 120000,
+  tempoEntrega: 45,   // minutos prometidos para o delivery chegar
+  tempoRetirada: 15,  // minutos para o pedido de balcão ficar pronto
+  proximoNumero: 1,   // número do próximo pedido (volta a 1 todo dia)
+  dataNumero: ''
 };
 
 /* ---------- 4. Banco de dados no navegador ---------- */
@@ -201,6 +212,27 @@ function enderecoTexto(e) {
 
 // Faturamento: soma das vendas num intervalo de datas [inicio, fim].
 const faturado = (ini, fim) => soma(db.vendas.filter(v => v.data >= ini && v.data <= fim), v => v.valor);
+
+/* Pedidos */
+const horaDe = iso => (iso ? new Date(iso).toTimeString().slice(0, 5) : '');
+const minutosDesde = iso => Math.max(0, Math.floor((Date.now() - new Date(iso)) / 60000));
+const pedidoAberto = p => COLUNAS_PEDIDO.includes(p.status);
+const pedidoAtrasado = p => pedidoAberto(p) && p.prometidoPara && Date.now() > new Date(p.prometidoPara);
+const nomeDoPedido = p => (p.clienteId ? nomeCliente(p.clienteId) : p.nomeAvulso || (p.tipo === 'Balcão' ? 'Cliente do balcão' : 'Cliente sem cadastro'));
+const formasDoPedido = p => (p.pagamentos || []).map(x => x.forma).join(' + ') || '—';
+const qtdItens = p => soma(p.itens || [], i => i.qtd);
+// Soma o pedido: itens + taxa de entrega + acréscimo − desconto. Nunca fica negativo.
+function calcularTotais(p) {
+  p.subtotal = arred(soma(p.itens || [], i => Number(i.preco) * Number(i.qtd)));
+  p.total = Math.max(0, arred(p.subtotal + Number(p.taxaEntrega || 0) + Number(p.acrescimo || 0) - Number(p.desconto || 0)));
+  return p;
+}
+// Número do pedido: 1, 2, 3... e volta a 1 no dia seguinte (como nos sistemas de restaurante).
+function proximoNumeroPedido() {
+  const c = db.config;
+  if (c.dataNumero !== hoje()) { c.dataNumero = hoje(); c.proximoNumero = 1; }
+  return c.proximoNumero++;
+}
 
 /* ---------- 6. Definição de cada cadastro (campos do formulário) ---------- */
 // Cada "entidade" descreve: nome, campos do formulário e regras extras.
@@ -388,6 +420,11 @@ const ENT = {
     },
     texto: b => b.nome
   },
+  pedidos: {
+    nome: 'pedido', artigo: 'Novo',
+    campos: [], // pedidos têm tela própria ("Novo pedido"); aqui fica só a busca
+    texto: p => [p.numero, p.tipo, p.status, nomeDoPedido(p), enderecoTexto(p.endereco), formasDoPedido(p), p.entregadorId ? nomePessoa(p.entregadorId) : '', (p.itens || []).map(i => i.nome).join(' ')].join(' ')
+  },
   recebiveis: {
     nome: 'pagamento a receber', artigo: 'Novo',
     campos: [
@@ -429,6 +466,7 @@ const MENU = [
   ['clientes', 'Clientes', 'clientes'],
   ['reservas', 'Reservas', 'reservas', () => db.reservas.filter(r => r.data === hoje() && r.status !== 'Cancelada').length || ''],
   ['Pedidos e entregas'],
+  ['pedidos', 'Pedidos', 'pedidos', () => db.pedidos.filter(pedidoAberto).length || ''],
   ['bairros', 'Bairros e taxas', 'mapa'],
   ['Cozinha'],
   ['cardapio', 'Cardápio', 'cardapio'],
@@ -445,7 +483,8 @@ function desenharMenu() {
     if (m.length === 1) return `<div class="grupo">${m[0]}</div>`;
     const [id, txt, icone, selo] = m;
     const n = selo ? selo() : '';
-    return `<button data-acao="ir" data-pagina="${id}" class="${estado.pagina === id ? 'ativo' : ''}" ${estado.pagina === id ? 'aria-current="page"' : ''}>${ico(icone)}<span>${txt}</span>${n ? `<span class="selo">${n}</span>` : ''}</button>`;
+    const ativo = estado.pagina === id || (estado.pagina === 'novoPedido' && id === 'pedidos');
+    return `<button data-acao="ir" data-pagina="${id}" class="${ativo ? 'ativo' : ''}" ${ativo ? 'aria-current="page"' : ''}>${ico(icone)}<span>${txt}</span>${n ? `<span class="selo">${n}</span>` : ''}</button>`;
   }).join('');
 }
 
@@ -862,6 +901,55 @@ const PAGINAS = {
       (lista.length > 300 ? `<p class="nota" style="margin-top:10px">Mostrando os 300 primeiros de ${lista.length}. Use os filtros para refinar.</p>` : '');
   },
 
+  pedidos() {
+    const h = hoje();
+    const tipo = f('pedTipo', '');
+    const doTipo = p => !tipo || (tipo === 'Apps' ? (p.tipo === 'iFood' || p.tipo === '99Food') : p.tipo === tipo);
+    const abertos = filtrarBusca('pedidos', db.pedidos.filter(p => pedidoAberto(p) && doTipo(p))).sort((a, b) => a.criadoEm.localeCompare(b.criadoEm));
+    const deHoje = db.pedidos.filter(p => p.data === h && p.status !== 'Cancelado');
+    const atrasados = db.pedidos.filter(pedidoAtrasado);
+    const colAtiva = f('pedColuna', 'Em preparo');
+    const diaFim = f('pedDia', h);
+    const encerrados = filtrarBusca('pedidos', db.pedidos.filter(p => !pedidoAberto(p) && p.data === diaFim && doTipo(p))).sort((a, b) => b.numero - a.numero);
+    const sel = estado.selecionado && estado.selecionado.tipo === 'pedidos' ? estado.selecionado.id : '';
+    const cartao = p => {
+      const min = minutosDesde(p.criadoEm);
+      return `<article class="cartao-pedido ${pedidoAtrasado(p) ? 'atrasado' : ''} ${sel === p.id ? 'sel' : ''}" data-acao="detalhe" data-tipo="pedidos" data-id="${p.id}" tabindex="0">
+        <header><b>nº ${p.numero}</b><span class="tag-tipo ${classeTipo(p.tipo)}">${esc(p.tipo)}</span><span class="tempo" title="Feito às ${horaDe(p.criadoEm)}">${min < 60 ? min + ' min' : Math.floor(min / 60) + 'h' + String(min % 60).padStart(2, '0')}</span></header>
+        <strong>${esc(nomeDoPedido(p))}</strong>
+        <small>${p.tipo === 'Delivery' ? esc(nomeBairro(p.endereco && p.endereco.bairroId) || 'sem bairro') : `${qtdItens(p)} item(ns)`}${p.entregadorId ? ' · 🛵 ' + esc(nomePessoa(p.entregadorId).split(' ')[0]) : ''}</small>
+        <footer><span>${brl(p.total)}</span><small>${esc(formasDoPedido(p))}</small></footer>
+        ${pedidoAtrasado(p) ? `<em>Passou do horário (${horaDe(p.prometidoPara)})</em>` : `<em class="ok">Previsto ${horaDe(p.prometidoPara)}</em>`}
+      </article>`;
+    };
+    const colunas = COLUNAS_PEDIDO.map(c => {
+      const lista = abertos.filter(p => p.status === c);
+      return `<section class="coluna-pedidos ${colAtiva === c ? 'ativa' : ''}"><h3>${c}<span>${lista.length}</span></h3>${lista.map(cartao).join('') || '<p class="vazio">Nenhum pedido.</p>'}</section>`;
+    }).join('');
+    const linhasFim = encerrados.map(p => `<tr class="clicavel" data-acao="detalhe" data-tipo="pedidos" data-id="${p.id}">
+      <td><b>nº ${p.numero}</b><small>${horaDe(p.criadoEm)}</small></td>
+      <td>${esc(nomeDoPedido(p))}<small>${esc(p.tipo)}${p.tipo === 'Delivery' ? ' · ' + esc(nomeBairro(p.endereco && p.endereco.bairroId)) : ''}</small></td>
+      <td>${esc(formasDoPedido(p))}</td>
+      <td class="num"><b>${brl(p.total)}</b></td>
+      <td><span class="tag ${clsStatusPedido(p.status)}">${p.status}</span>${p.status === 'Cancelado' && p.motivoCancelamento ? `<small>${esc(p.motivoCancelamento)}</small>` : ''}</td></tr>`);
+    return tituloPagina('Pedidos', 'Balcão, delivery e aplicativos. Clique num pedido para ver os detalhes.', PAGINAS.novoPedido ? `<button class="btn-pri" data-acao="ir" data-pagina="novoPedido">+ Novo pedido</button>` : '') +
+      `<div class="kpis" style="margin-bottom:18px">
+        ${kpi('Em andamento', db.pedidos.filter(pedidoAberto).length, 'pedidos no quadro', 'destaque')}
+        ${kpi('Atrasados', atrasados.length, atrasados.length ? 'passaram do horário previsto' : 'nenhum atraso', atrasados.length ? 'alerta' : '')}
+        ${kpi('Pedidos hoje', deHoje.length, `${db.pedidos.filter(p => p.data === h && p.status === 'Cancelado').length} cancelado(s)`)}
+        ${kpi('Vendido hoje', brl(soma(deHoje, p => p.total)), deHoje.length ? 'ticket médio ' + brl(soma(deHoje, p => p.total) / deHoje.length) : '')}
+      </div>
+      <div class="filtros">
+        <div class="abas">${[['', 'Todos'], ['Delivery', 'Delivery'], ['Balcão', 'Balcão'], ['Apps', 'iFood e 99']].map(([k, t]) => `<button class="${tipo === k ? 'ativo' : ''}" data-acao="filtro" data-chave="pedTipo" data-valor="${k}">${t}</button>`).join('')}</div>
+        <label>Entrega em <input type="number" min="0" step="1" data-config="tempoEntrega" value="${db.config.tempoEntrega}" style="width:70px"> min</label>
+        <label>Retirada em <input type="number" min="0" step="1" data-config="tempoRetirada" value="${db.config.tempoRetirada}" style="width:70px"> min</label>
+      </div>
+      <div class="abas abas-colunas">${COLUNAS_PEDIDO.map(c => `<button class="${colAtiva === c ? 'ativo' : ''}" data-acao="filtro" data-chave="pedColuna" data-valor="${c}">${c} (${abertos.filter(p => p.status === c).length})</button>`).join('')}</div>
+      <div class="quadro">${colunas}</div>
+      <div class="secao-titulo"><h2>Finalizados e cancelados</h2><div class="filtros" style="margin:0"><label>Dia <input type="date" data-filtro="pedDia" value="${diaFim}"></label></div></div>` +
+      tabela(['Pedido', 'Cliente', 'Pagamento', '#Total', 'Situação'], linhasFim, 'Nenhum pedido encerrado nesse dia.');
+  },
+
   bairros() {
     const lista = filtrarBusca('bairros', [...db.bairros]).sort((a, b) => a.nome.localeCompare(b.nome));
     const ativos = db.bairros.filter(b => b.ativo);
@@ -926,6 +1014,7 @@ function desenharDetalhes() {
   const s = estado.selecionado;
   if (s && s.tipo === 'clientes' && buscarPor('clientes', s.id)) return (el.innerHTML = detalheCliente(buscarPor('clientes', s.id)));
   if (s && s.tipo === 'equipe' && buscarPor('equipe', s.id)) return (el.innerHTML = detalhePessoa(buscarPor('equipe', s.id)));
+  if (s && s.tipo === 'pedidos' && buscarPor('pedidos', s.id)) return (el.innerHTML = detalhePedido(buscarPor('pedidos', s.id)));
   estado.selecionado = null;
   const h = hoje();
   const pend = pendentes().sort((a, b) => a.dataPrevista.localeCompare(b.dataPrevista));
@@ -995,6 +1084,48 @@ function detalheCliente(c) {
       <span class="tag ${clsStatusReserva(r.status)}">${r.status}</span></div>`).join('') || '<p class="vazio">Sem reservas ainda.</p>'}</div>
     <button class="btn-pri" data-acao="novaReservaPara" data-id="${c.id}">+ Reserva para ${esc(c.nome.split(' ')[0])}</button>
     <button class="btn-sec" style="width:100%;justify-content:center;margin-top:8px" data-acao="editar" data-tipo="clientes" data-id="${c.id}">Editar cliente</button>`;
+}
+function detalhePedido(p) {
+  const cli = p.clienteId ? buscarPor('clientes', p.clienteId) : null;
+  const tel = cli ? cli.telefone : p.telefoneAvulso;
+  const end = p.endereco || {};
+  const linhaTotal = (rot, v, cls = '') => `<div class="${cls}"><span>${rot}</span><span>${v}</span></div>`;
+  return `
+    <div class="detalhes-topo"><h2>Pedido nº ${p.numero}</h2><button class="btn-icone" data-acao="fecharDetalhe" aria-label="Fechar detalhes">✕</button></div>
+    <div class="ficha">
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px"><span class="tag-tipo ${classeTipo(p.tipo)}">${esc(p.tipo)}</span><span class="tag ${clsStatusPedido(p.status)}">${p.status}</span>${pedidoAtrasado(p) ? '<span class="tag ruim">Atrasado</span>' : ''}</div>
+      <h4>${esc(nomeDoPedido(p))}</h4>
+      <dl>
+        <dt>Telefone</dt><dd>${linkWhats(tel)}</dd>
+        ${p.tipo === 'Delivery' ? `<dt>Endereço</dt><dd>${esc(enderecoTexto(end) || '—')}${end.referencia ? `<br><small>Ref.: ${esc(end.referencia)}</small>` : ''}${end.rua ? `<br><a href="${linkMapa(end)}" target="_blank" rel="noopener">Abrir no mapa</a>` : ''}</dd>` : ''}
+        <dt>Feito às</dt><dd>${horaDe(p.criadoEm)} de ${dataBR(p.data)}</dd>
+        ${pedidoAberto(p) ? `<dt>Previsto</dt><dd>${horaDe(p.prometidoPara)}</dd>` : ''}
+        ${p.entregadorId ? `<dt>Entregador</dt><dd>${esc(nomePessoa(p.entregadorId))}</dd>` : ''}
+        ${p.obs ? `<dt>Observação</dt><dd>${esc(p.obs)}</dd>` : ''}
+        ${p.status === 'Cancelado' ? `<dt>Motivo</dt><dd>${esc(p.motivoCancelamento || '—')}</dd>` : ''}
+      </dl>
+    </div>
+    <h3>Itens (${qtdItens(p)})</h3>
+    <div class="lista-mini">${(p.itens || []).map(i => `
+      <div class="item-mini"><span class="icone-orig orig-reserva">${num(i.qtd)}×</span>
+      <div class="info"><b>${esc(i.nome)}</b><small>${brl(i.preco)} cada${i.obs ? ' · ' + esc(i.obs) : ''}</small></div>
+      <span class="val">${brl(i.preco * i.qtd)}</span></div>`).join('')}</div>
+    <div class="resumo-linhas">
+      ${linhaTotal('Itens', brl(p.subtotal))}
+      ${Number(p.taxaEntrega) ? linhaTotal('Taxa de entrega', brl(p.taxaEntrega)) : ''}
+      ${Number(p.acrescimo) ? linhaTotal('Acréscimo', brl(p.acrescimo)) : ''}
+      ${Number(p.desconto) ? linhaTotal('Desconto', '− ' + brl(p.desconto)) : ''}
+      ${p.motivoAjuste && (Number(p.acrescimo) || Number(p.desconto)) ? `<div><small>Motivo: ${esc(p.motivoAjuste)}</small></div>` : ''}
+      ${linhaTotal('Total', brl(p.total), 'total')}
+      ${(p.pagamentos || []).map(x => linhaTotal(esc(x.forma), brl(x.valor))).join('')}
+      ${Number(p.trocoPara) ? linhaTotal('Troco para ' + brl(p.trocoPara), 'levar ' + brl(Number(p.trocoPara) - soma((p.pagamentos || []).filter(x => x.forma === 'Dinheiro'), x => x.valor))) : ''}
+    </div>
+    <h3>Linha do tempo</h3>
+    <div class="resumo-linhas" style="border:0;margin:0;padding:0">${STATUS_PEDIDO.filter(st => p.horarios && p.horarios[st]).map(st => linhaTotal(st, horaDe(p.horarios[st]))).join('')}</div>`;
+}
+// Link do Google Maps para o endereço do pedido (abre no celular do entregador também).
+function linkMapa(e) {
+  return 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent([[e.rua, e.numeroCasa].filter(Boolean).join(', '), nomeBairro(e.bairroId), 'Maricá - RJ'].filter(Boolean).join(', '));
 }
 function detalhePessoa(p) {
   const fs = db.faltas.filter(x => x.funcionarioId === p.id).sort((a, b) => b.data.localeCompare(a.data));
@@ -1267,6 +1398,7 @@ document.addEventListener('change', e => {
     if (el.value === '' || !Number.isFinite(v) || v < 0) erro = 'Use um número maior ou igual a zero.';
     else if (g === 'taxas' && v > 100) erro = 'A taxa deve ficar entre 0 e 100%.';
     else if (g === 'prazos' && (!Number.isInteger(v) || v > 365)) erro = 'O prazo deve ser um número inteiro de dias (0 a 365).';
+    else if (g.startsWith('tempo') && (!Number.isInteger(v) || v > 600)) erro = 'Use um número inteiro de minutos (0 a 600).';
     if (erro) { avisar(erro, true); renderizar(); return; }
     if (k) db.config[g][k] = v; else db.config[g] = v;
     salvar(); avisar('Configuração salva.');
@@ -1340,6 +1472,10 @@ document.addEventListener('mousemove', e => {
 document.addEventListener('keydown', e => {
   if (e.key === '/' && !janela.open && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); document.getElementById('busca').focus(); }
 });
+// A cada minuto, atualiza o tempo dos pedidos no quadro (se ninguém estiver digitando).
+setInterval(() => {
+  if (estado.pagina === 'pedidos' && !janela.open && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) renderizar();
+}, 60000);
 window.addEventListener('hashchange', () => { const p = location.hash.slice(1); if (p && p !== estado.pagina) irPara(p); });
 // Se outra aba mudar os dados, atualiza esta também.
 window.addEventListener('storage', e => { if (e.key === CHAVE) { carregar(); renderizar(); } });
@@ -1431,7 +1567,9 @@ function dadosDeExemplo() {
     ['Rafael Nunes', 'Garçom', 'Prestador de serviço', '(21) 99555-6060', 150, '2026-02-20'],
     ['Sérgio Pacheco', 'Pizzaiolo', 'Funcionário fixo', '(21) 99666-7070', 3200, '2021-03-01'],
     ['Teresa Moura', 'Cozinheiro(a)', 'Funcionário fixo', '(21) 99777-8080', 3000, '2022-08-01'],
-    ['Diego Santana', 'Maître', 'Prestador de serviço', '(21) 99888-9090', 220, '2026-06-01']
+    ['Diego Santana', 'Maître', 'Prestador de serviço', '(21) 99888-9090', 220, '2026-06-01'],
+    ['Matheus Lima', 'Entregador', 'Prestador de serviço', '(21) 99123-4567', 70, '2025-09-01'],
+    ['Cícero Alves', 'Entregador', 'Prestador de serviço', '(21) 99765-4321', 70, '2026-01-15']
   ].map(([nome, cargo, vinculo, telefone, valor, inicio]) => ({ id: id(), nome, cargo, vinculo, telefone, valor, inicio, documento: '', pix: '', ativo: true }));
 
   const eq = d.equipe;
@@ -1440,6 +1578,8 @@ function dadosDeExemplo() {
     [6, -10, 'Falta justificada', 'Atestado médico.'], [4, -1, 'Saída antecipada', 'Problema familiar.'],
     [2, -35, 'Falta', '']
   ].map(([p, dia, tipo, obs]) => ({ id: id(), funcionarioId: eq[p].id, data: somaDias(h, dia), tipo, obs }));
+
+  d.pedidos = pedidosDeExemplo(d);
 
   // Faturamento: um lançamento por forma de pagamento em cada dia aberto (terça a domingo).
   const prazos = d.config.prazos, taxas = d.config.taxas;
@@ -1472,6 +1612,76 @@ function dadosDeExemplo() {
   d.recebiveis = d.recebiveis.filter(r => !r.recebido || r.dataPrevista >= somaDias(h, -120));
   void prazos; void taxas;
   return d;
+}
+
+// Pedidos de exemplo: alguns no quadro agora e outros já encerrados nos últimos dias.
+function pedidosDeExemplo(d) {
+  const agora = Date.now(), min = 60000;
+  const cli = d.clientes, ent = d.equipe.filter(p => p.cargo === 'Entregador');
+  const prato = nome => d.cardapio.find(p => p.nome === nome);
+  const item = (nome, qtd, obs = '') => { const p = prato(nome); return { pratoId: p.id, nome: p.nome, preco: p.preco, qtd, obs }; };
+  const lista = [];
+  let numero = 1;
+  const novo = (o) => {
+    const criado = new Date(o.criado);
+    const data = isoDe(criado);
+    const b = o.cliente !== undefined && o.tipo === 'Delivery' ? d.bairros.find(x => x.id === cli[o.cliente].bairroId) : null;
+    const p = {
+      id: novoId(), numero: o.numero || numero++, data, criadoEm: criado.toISOString(), tipo: o.tipo, status: o.status,
+      clienteId: o.cliente !== undefined ? cli[o.cliente].id : '', nomeAvulso: o.nomeAvulso || '', telefoneAvulso: '',
+      endereco: o.cliente !== undefined && o.tipo === 'Delivery' ? { rua: cli[o.cliente].rua, numeroCasa: cli[o.cliente].numeroCasa, complemento: cli[o.cliente].complemento, referencia: cli[o.cliente].referencia, bairroId: cli[o.cliente].bairroId } : null,
+      itens: o.itens, taxaEntrega: b ? b.taxa : 0, valorEntregador: b ? (Number(b.valorEntregador) > 0 ? b.valorEntregador : b.taxa) : 0,
+      desconto: 0, acrescimo: 0, motivoAjuste: '', trocoPara: o.troco || 0, entregadorId: o.ent !== undefined ? ent[o.ent].id : '',
+      obs: o.obs || '', motivoCancelamento: o.motivo || '', horarios: {}, vendaIds: [], acertoId: ''
+    };
+    calcularTotais(p);
+    p.pagamentos = [{ forma: o.forma, valor: p.total }];
+    p.prometidoPara = new Date(criado.getTime() + (p.tipo === 'Delivery' ? d.config.tempoEntrega : d.config.tempoRetirada) * min).toISOString();
+    // Horários de cada etapa, espaçados alguns minutos.
+    const passos = p.status === 'Cancelado' ? ['Em preparo', 'Cancelado'] : STATUS_PEDIDO.slice(0, STATUS_PEDIDO.indexOf(p.status) + 1).filter(st => st !== 'Saiu para entrega' || p.tipo === 'Delivery');
+    passos.forEach((st, i) => { p.horarios[st] = new Date(Math.min(agora, criado.getTime() + i * 12 * min)).toISOString(); });
+    lista.push(p);
+  };
+  // Encerrados nos últimos 30 dias (para os relatórios terem o que mostrar).
+  let semente = 3;
+  const aleat = () => ((semente = (semente * 16807) % 2147483647) / 2147483647);
+  const nomes = ['Spaghetti alla Carbonara', 'Pizza Margherita', 'Pizza Calabresa', 'Lasanha à Bolonhesa', 'Fettuccine Alfredo', 'Risoto de Funghi', 'Tiramisù', 'Água com gás'];
+  for (let dia = 30; dia >= 1; dia--) {
+    const base = new Date(); base.setDate(base.getDate() - dia); base.setHours(19, 0, 0, 0);
+    if (base.getDay() === 1) continue; // segunda: fechado
+    numero = 1;
+    const n = 2 + Math.floor(aleat() * 4);
+    for (let k = 0; k < n; k++) {
+      const tipo = ['Delivery', 'Delivery', 'Balcão', 'iFood'][Math.floor(aleat() * 4)];
+      const c = Math.floor(aleat() * 6);
+      const itens = [item(nomes[Math.floor(aleat() * 6)], 1 + Math.floor(aleat() * 2))];
+      if (aleat() > 0.5) itens.push(item(nomes[6 + Math.floor(aleat() * 2)], 1));
+      const cancelado = aleat() > 0.93;
+      novo({ criado: base.getTime() + k * 25 * min, tipo, status: cancelado ? 'Cancelado' : 'Finalizado', motivo: cancelado ? 'Cliente desistiu' : '',
+        cliente: tipo === 'Balcão' ? undefined : c, nomeAvulso: tipo === 'Balcão' ? 'Balcão' : '', itens,
+        forma: tipo === 'iFood' ? 'Repasse iFood' : ['Pix', 'Dinheiro', 'Crédito', 'Débito'][Math.floor(aleat() * 4)], ent: tipo === 'Delivery' ? Math.floor(aleat() * 2) : undefined });
+    }
+  }
+  // De hoje: o quadro já aparece com pedidos em cada coluna.
+  numero = 1;
+  const hj = [
+    { m: 95, tipo: 'Delivery', status: 'Finalizado', cliente: 1, itens: [item('Pizza Margherita', 1), item('Água com gás', 2)], forma: 'Pix', ent: 0 },
+    { m: 80, tipo: 'Balcão', status: 'Finalizado', nomeAvulso: 'Seu Jorge', itens: [item('Lasanha à Bolonhesa', 1)], forma: 'Débito' },
+    { m: 62, tipo: 'Delivery', status: 'Entregue', cliente: 0, itens: [item('Spaghetti alla Carbonara', 2), item('Tiramisù', 1)], forma: 'Dinheiro', troco: 200, ent: 0 },
+    { m: 48, tipo: 'Delivery', status: 'Saiu para entrega', cliente: 3, itens: [item('Pizza Calabresa', 1)], forma: 'Crédito', ent: 1, obs: 'Levar a maquininha' },
+    { m: 44, tipo: 'iFood', status: 'Saiu para entrega', cliente: 5, itens: [item('Risoto de Funghi', 1)], forma: 'Repasse iFood', ent: 0 },
+    { m: 31, tipo: 'Delivery', status: 'Pronto', cliente: 2, itens: [item('Lasanha à Bolonhesa', 2), item('Panna Cotta', 2)], forma: 'Pix' },
+    { m: 22, tipo: 'Balcão', status: 'Pronto', nomeAvulso: 'Marcela', itens: [item('Pizza Margherita', 1)], forma: 'Dinheiro' },
+    { m: 12, tipo: 'Delivery', status: 'Em preparo', cliente: 4, itens: [item('Filé ao Molho Madeira', 1), item('Bruschetta da Nonna', 1, 'sem alho')], forma: 'Dinheiro', troco: 150 },
+    { m: 6, tipo: '99Food', status: 'Em preparo', cliente: 7, itens: [item('Fettuccine Alfredo', 1)], forma: 'Repasse 99Food' },
+    { m: 3, tipo: 'Delivery', status: 'Em preparo', cliente: 6, itens: [item('Pizza Calabresa', 2)], forma: 'Pix', obs: 'Sem cebola numa delas' }
+  ];
+  // Cliente 6 não tem endereço no exemplo: usa um avulso.
+  hj.forEach(o => novo({ ...o, criado: agora - o.m * min }));
+  const semEnd = lista[lista.length - 1];
+  semEnd.endereco = { rua: 'Rua Vinte', numeroCasa: '33', complemento: '', referencia: '', bairroId: d.bairros.find(b => b.nome === 'Bosque').id };
+  d.config.dataNumero = hoje(); d.config.proximoNumero = hj.length + 1;
+  return lista;
 }
 
 /* ---------- 17. Início ---------- */

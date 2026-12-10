@@ -373,6 +373,34 @@ td small { color: var(--tinta-3); display: block; }
 .config-grade { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
 .config-grade .campo { margin-bottom: 10px; }
 
+/* ---------- Pedidos: quadro em colunas ---------- */
+.quadro { display: grid; grid-template-columns: repeat(4, minmax(168px, 1fr)); gap: 10px; overflow-x: auto; padding-bottom: 4px; }
+.coluna-pedidos { background: var(--creme); border-radius: var(--raio); padding: 12px; display: flex; flex-direction: column; gap: 10px; min-height: 160px; }
+.coluna-pedidos h3 { font-family: var(--sans); font-size: 13.5px; font-weight: 700; display: flex; justify-content: space-between; align-items: center; margin: 2px 4px 4px; }
+.coluna-pedidos h3 span { background: var(--verde); color: var(--creme); font-size: 11.5px; padding: 2px 9px; border-radius: 99px; }
+.coluna-pedidos .vazio { padding: 18px 6px; font-size: 12.5px; }
+.cartao-pedido {
+  background: var(--branco); border: 1px solid var(--linha); border-left: 4px solid var(--verde); border-radius: 14px;
+  padding: 10px 12px; display: flex; flex-direction: column; gap: 3px; cursor: pointer; transition: box-shadow .15s, border-color .15s;
+}
+.cartao-pedido:hover, .cartao-pedido:focus-visible { box-shadow: var(--sombra); border-color: var(--ouro); outline: none; }
+.cartao-pedido.sel { border-color: var(--vermelho); box-shadow: 0 0 0 2px var(--vermelho-claro); }
+.cartao-pedido.atrasado { border-left-color: var(--vermelho); }
+.cartao-pedido header { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.cartao-pedido .tempo { margin-left: auto; font-size: 11.5px; color: var(--tinta-3); font-variant-numeric: tabular-nums; }
+.cartao-pedido strong { font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cartao-pedido small { color: var(--tinta-3); font-size: 11.5px; }
+.cartao-pedido footer { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; margin-top: 2px; }
+.cartao-pedido footer span { font-weight: 700; font-variant-numeric: tabular-nums; }
+.cartao-pedido em { font-style: normal; font-size: 11px; font-weight: 600; color: var(--vermelho); }
+.cartao-pedido em.ok { color: var(--tinta-3); font-weight: 500; }
+.tag-tipo { font-size: 10.5px; font-weight: 700; padding: 2px 8px; border-radius: 6px; text-transform: uppercase; letter-spacing: .3px; background: var(--creme-2); color: var(--tinta-2); }
+.tag-tipo.tipo-delivery { background: var(--verde-claro); color: var(--verde); }
+.tag-tipo.tipo-balcao { background: var(--ouro-claro); color: #85622c; }
+.tag-tipo.tipo-ifood { background: var(--vermelho-claro); color: var(--vermelho); }
+.tag-tipo.tipo-99food { background: #f6ecd3; color: #7a5a12; }
+.abas-colunas { display: none; }
+
 /* ---------- Telas menores ---------- */
 @media (max-width: 1240px) {
   .app { grid-template-columns: 220px minmax(0, 1fr); }
@@ -424,5 +452,10 @@ td small { color: var(--tinta-3); display: block; }
   .tabela-caixa td small { display: inline; margin-left: 6px; }
   .tabela-caixa td:first-child small { display: block; margin-left: 0; }
   .grafico-caixa text { font-size: 19px; }
+  /* Quadro de pedidos: uma coluna por vez, escolhida nas abas */
+  .abas-colunas { display: flex; flex-wrap: wrap; margin-bottom: 12px; }
+  .quadro { display: block; overflow: visible; }
+  .coluna-pedidos { display: none; }
+  .coluna-pedidos.ativa { display: flex; }
   .grafico-caixa { padding: 12px 8px 4px; }
 }
