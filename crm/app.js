@@ -89,7 +89,7 @@ const CATS_ESTOQUE = ['Massas e farinhas', 'Laticínios', 'Carnes', 'Hortifrúti
 const UNIDADES = ['kg', 'g', 'L', 'ml', 'un', 'cx', 'pct', 'garrafa'];
 const STATUS_RESERVA = ['Pendente', 'Confirmada', 'Concluída', 'Cancelada'];
 const TIPOS_FALTA = ['Falta', 'Falta justificada', 'Atraso', 'Saída antecipada'];
-const CANAIS = ['Salão', 'Delivery próprio', 'iFood', '99Food'];
+const CANAIS = ['Salão', 'Balcão', 'Delivery próprio', 'iFood', '99Food'];
 const FORMAS = ['Dinheiro', 'Pix', 'Débito', 'Crédito', 'Repasse iFood', 'Repasse 99Food'];
 const ORIGENS = ['Maquininha', 'iFood', '99Food'];
 const classeOrigem = o => 'orig-' + semAcento(o).replace(/[^a-z0-9]/g, '');
@@ -426,7 +426,9 @@ const ENT = {
     aoExcluir(item) { db.recebiveis = db.recebiveis.filter(r => !(r.vendaId === item.id && !r.recebido)); },
     avisoExcluir(item) {
       const r = db.recebiveis.find(x => x.vendaId === item.id);
-      if (!r) return '';
+      const ped = item.pedidoId ? ' Esse lançamento veio de um pedido finalizado: o pedido continua no histórico.' : '';
+      if (!r) return ped.trim();
+      if (ped) return (r.recebido ? 'O pagamento já foi marcado como recebido.' : 'O pagamento a receber ligado a ele também será apagado.') + ped;
       return r.recebido ? 'O pagamento dessa venda já foi marcado como recebido e continuará em "A receber > Recebidos".' : 'O pagamento a receber ligado a essa venda também será apagado.';
     },
     texto: v => [v.canal, v.forma, v.obs, dataBR(v.data)].join(' ')
@@ -1228,6 +1230,7 @@ function botoesPedidoHTML(p) {
   const prox = proximaEtapa(p), ant = etapaAnterior(p);
   const larg = 'style="width:100%;justify-content:center;margin-top:8px"';
   return `<div class="acoes-pedido">
+    ${p.status === 'Finalizado' ? `<p class="nota" style="margin:0">✓ Lançado no <button class="link" style="color:inherit;text-decoration:underline" data-acao="ir" data-pagina="faturamento">Faturamento</button> (${(p.vendaIds || []).filter(id => buscarPor('vendas', id)).length} lançamento(s)). Cartão e repasses aparecem em A receber.</p>` : ''}
     ${prox ? `<button class="btn-pri" data-acao="avancarPedido" data-id="${p.id}">${rotuloAvancar(prox)} →</button>` : ''}
     ${p.status === 'Cancelado' ? `<button class="btn-sec" ${larg} data-acao="voltarPedido" data-id="${p.id}">Reabrir pedido</button>` : ant ? `<button class="btn-sec" ${larg} data-acao="voltarPedido" data-id="${p.id}">← Voltar para "${ant}"</button>` : ''}
     ${pedidoAberto(p) ? `<button class="btn-sec" ${larg} data-acao="editarPedido" data-id="${p.id}">Editar itens e pagamento</button>` : ''}
@@ -1243,8 +1246,25 @@ function mudarEtapa(p, nova) {
   p.status = nova;
   if (nova === 'Finalizado') finalizarPedido(p);
 }
-function finalizarPedido() {}
-function desfazerFinalizacao() {}
+// Pedido finalizado vira lançamento no Faturamento (um por forma de pagamento).
+// Crédito, débito e repasses geram o pagamento a receber pela regra que já existia.
+const canalDoPedido = p => ({ Balcão: 'Balcão', Delivery: 'Delivery próprio', iFood: 'iFood', '99Food': '99Food' }[p.tipo] || 'Salão');
+function finalizarPedido(p) {
+  desfazerFinalizacao(p); // nunca lança duas vezes
+  p.vendaIds = (p.pagamentos || []).filter(x => Number(x.valor) > 0).map(x => {
+    const v = { id: novoId(), criadoEm: new Date().toISOString(), data: p.data, valor: arred(Number(x.valor)), canal: canalDoPedido(p), forma: x.forma, obs: `Pedido nº ${p.numero} · ${nomeDoPedido(p)}`, pedidoId: p.id };
+    db.vendas.push(v);
+    sincronizarRecebivel(v);
+    return v.id;
+  });
+}
+function desfazerFinalizacao(p) {
+  (p.vendaIds || []).forEach(id => {
+    const v = buscarPor('vendas', id);
+    if (v) { ENT.vendas.aoExcluir(v); db.vendas = db.vendas.filter(x => x !== v); }
+  });
+  p.vendaIds = [];
+}
 // Janela simples que pede um texto (ex.: motivo do cancelamento).
 function pedirTexto(titulo, rotulo, textoOk, acao) {
   janela.classList.remove('confirmacao');
@@ -2031,6 +2051,7 @@ function dadosDeExemplo() {
   }
   // Gera os pagamentos a receber (como o app faz a cada lançamento).
   const db0 = db; db = d;
+  d.pedidos.filter(p => p.status === 'Finalizado').forEach(finalizarPedido);
   d.vendas.forEach(sincronizarRecebivel);
   db = db0;
   // O que já passou da data é considerado recebido, menos dois atrasados de propósito.
