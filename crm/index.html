@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CRM Di Itália · Gestão do restaurante</title>
+  <meta name="robots" content="noindex, nofollow">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <!-- Barra lateral (menu) -->
+    <aside class="lateral" id="lateral">
+      <div class="marca">
+        <span class="bandeira" aria-hidden="true"><i></i><i></i><i></i></span>
+        <div>
+          <strong>Di Itália</strong>
+          <small>CRM do restaurante</small>
+        </div>
+      </div>
+      <nav class="menu" id="menu" aria-label="Menu principal"></nav>
+      <div class="cartao-perfil">
+        <div class="avatar" aria-hidden="true">B</div>
+        <strong>Bruno</strong>
+        <small>Administrador</small>
+        <button class="btn-claro" data-acao="ir" data-pagina="configuracoes">Configurações</button>
+      </div>
+    </aside>
+    <div class="fundo-menu" data-acao="fecharMenu"></div>
+
+    <!-- Área central -->
+    <main class="centro">
+      <header class="topo">
+        <button class="btn-icone so-celular" data-acao="abrirMenu" aria-label="Abrir menu">☰</button>
+        <label class="busca">
+          <span class="ico" data-ico="busca" aria-hidden="true"></span>
+          <input id="busca" type="search" placeholder="Buscar nesta página..." autocomplete="off" aria-label="Buscar nesta página">
+        </label>
+        <button class="btn-redondo" data-acao="novoDaPagina" id="btnNovoTopo" aria-label="Adicionar novo">+</button>
+      </header>
+      <section id="conteudo" class="conteudo" tabindex="-1"></section>
+    </main>
+
+    <!-- Painel de detalhes (direita) -->
+    <aside class="detalhes" id="detalhes" aria-label="Detalhes"></aside>
+  </div>
+
+  <!-- Janela (modal) usada por todos os formulários -->
+  <dialog id="janela" class="janela">
+    <form id="formJanela" method="dialog" novalidate>
+      <header>
+        <h2 id="janelaTitulo">Novo</h2>
+        <button type="button" class="btn-icone" data-acao="fecharJanela" aria-label="Fechar">✕</button>
+      </header>
+      <div id="janelaCorpo" class="janela-corpo"></div>
+      <p id="janelaErro" class="erro" role="alert"></p>
+      <footer>
+        <button type="button" class="btn-sec" data-acao="fecharJanela">Cancelar</button>
+        <button type="submit" class="btn-pri" id="janelaOk">Salvar</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <div id="dica" class="dica" role="tooltip" hidden></div>
+  <div id="aviso" class="aviso" role="status" aria-live="polite"></div>
+  <input type="file" id="arquivoImportar" accept="application/json,.json" hidden>
+
+  <script src="app.js"></script>
+</body>
+</html>

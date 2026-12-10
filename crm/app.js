@@ -1,0 +1,1335 @@
+/* =========================================================
+   CRM Di Itália — lógica do aplicativo
+   ---------------------------------------------------------
+   Como funciona, em poucas palavras:
+   1. Todos os dados ficam num único objeto chamado `db`.
+   2. Esse objeto é salvo no navegador (localStorage), então
+      os dados continuam lá quando você fecha e abre a página.
+   3. Cada página do menu é uma função que devolve HTML.
+   4. Os botões têm um atributo `data-acao`; um único "ouvinte"
+      de cliques descobre qual ação executar.
+   ========================================================= */
+'use strict';
+
+/* ---------- 1. Utilidades (funções pequenas e reutilizáveis) ---------- */
+const CHAVE = 'diitalia-crm-v1';
+
+// Datas sempre no formato "AAAA-MM-DD", no fuso do computador.
+function isoDe(d) {
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function deISO(s) { const [a, m, d] = s.split('-').map(Number); return new Date(a, m - 1, d); }
+function hoje() { return isoDe(new Date()); }
+function somaDias(s, n) { const d = deISO(s); d.setDate(d.getDate() + n); return isoDe(d); }
+function mesDe(s) { return s.slice(0, 7); }               // "2026-12-10" -> "2026-12"
+function inicioSemana(s) {                                // semana começa na segunda
+  const d = deISO(s); const dia = (d.getDay() + 6) % 7; d.setDate(d.getDate() - dia); return isoDe(d);
+}
+function diasEntre(a, b) { return Math.round((deISO(b) - deISO(a)) / 86400000); }
+
+const MESES = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+const DIAS_SEM = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
+const dataBR = s => (s ? s.split('-').reverse().join('/') : '—');
+const dataCurta = s => (s ? s.slice(8, 10) + '/' + s.slice(5, 7) : '');
+const nomeMes = m => { const [a, mm] = m.split('-'); return MESES[+mm - 1] + '/' + a.slice(2); };
+const brl = v => Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+const num = v => Number(v || 0).toLocaleString('pt-BR', { maximumFractionDigits: 2 });
+const novoId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const arred = v => Math.round(v * 100) / 100;
+const soma = (lista, f) => lista.reduce((t, x) => t + (Number(f(x)) || 0), 0);
+
+// Evita que um texto digitado pelo usuário "quebre" o HTML (segurança).
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function semAcento(s) { return String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase(); }
+// "Mesa 05", "5" e " 5 " são a mesma mesa.
+const normMesa = m => semAcento(m).replace(/^mesa\s*/, '').trim().replace(/^0+(?=\d)/, '');
+function linkWhats(tel) {
+  const n = String(tel || '').replace(/\D/g, '');
+  if (n.length < 10) return esc(tel || '—');
+  const comPais = n.startsWith('55') ? n : '55' + n;
+  return `<a href="https://wa.me/${comPais}" target="_blank" rel="noopener">${esc(tel)}</a>`;
+}
+
+/* ---------- 2. Ícones (desenhos SVG simples, em linha) ---------- */
+const ICONES = {
+  painel: '<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>',
+  clientes: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.8c1.9.7 3.1 2.4 3.5 5.2"/>',
+  reservas: '<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+  cardapio: '<path d="M6 3v8a2 2 0 0 0 4 0V3M8 11v10M17 21V3c-2.5 1-3.5 4-3.5 8h3.5"/>',
+  estoque: '<path d="M3 7.5 12 3l9 4.5v9L12 21l-9-4.5z"/><path d="m3 7.5 9 4.5 9-4.5M12 12v9"/>',
+  equipe: '<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="11" r="2.5"/><path d="M5.5 17c.6-2 1.9-3 3.5-3s2.9 1 3.5 3M15 9h3M15 13h3"/>',
+  faltas: '<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4M9.5 13.5l5 5M14.5 13.5l-5 5"/>',
+  faturamento: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  recebiveis: '<rect x="2.5" y="6" width="19" height="13" rx="3"/><path d="M2.5 10.5h19M6.5 15h4"/>',
+  configuracoes: '<circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2.5 12h3M18.5 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
+  busca: '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',
+  editar: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
+  lixo: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+  ok: '<path d="m5 12 5 5 9-10"/>',
+  zap: '<path d="M4 20l1.4-4.2A8 8 0 1 1 8.6 19z"/>'
+};
+function ico(nome) {
+  return `<span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONES[nome] || ''}</svg></span>`;
+}
+
+/* ---------- 3. Listas fixas usadas nos formulários ---------- */
+const CARGOS = ['Garçom', 'Gerente', 'Maître', 'Cozinheiro(a)', 'Pizzaiolo', 'Auxiliar de cozinha', 'Caixa', 'Barman', 'Entregador', 'Limpeza', 'Outro'];
+const VINCULOS = ['Funcionário fixo', 'Prestador de serviço'];
+const CATS_CARDAPIO = ['Entradas', 'Massas', 'Pizzas', 'Risotos', 'Carnes', 'Sobremesas', 'Bebidas', 'Vinhos'];
+const EMOJI_CAT = { Entradas: '🥗', Massas: '🍝', Pizzas: '🍕', Risotos: '🍚', Carnes: '🥩', Sobremesas: '🍰', Bebidas: '🥤', Vinhos: '🍷' };
+const CATS_ESTOQUE = ['Massas e farinhas', 'Laticínios', 'Carnes', 'Hortifrúti', 'Molhos e conservas', 'Bebidas', 'Vinhos', 'Descartáveis', 'Limpeza', 'Outros'];
+const UNIDADES = ['kg', 'g', 'L', 'ml', 'un', 'cx', 'pct', 'garrafa'];
+const STATUS_RESERVA = ['Pendente', 'Confirmada', 'Concluída', 'Cancelada'];
+const TIPOS_FALTA = ['Falta', 'Falta justificada', 'Atraso', 'Saída antecipada'];
+const CANAIS = ['Salão', 'Delivery próprio', 'iFood', '99Food'];
+const FORMAS = ['Dinheiro', 'Pix', 'Débito', 'Crédito', 'Repasse iFood', 'Repasse 99Food'];
+const ORIGENS = ['Maquininha', 'iFood', '99Food'];
+const classeOrigem = o => 'orig-' + semAcento(o).replace(/[^a-z0-9]/g, '');
+const siglaOrigem = o => ({ Maquininha: 'POS', iFood: 'iF', '99Food': '99' }[o] || '•');
+
+const CONFIG_PADRAO = {
+  // Em quantos dias cada pagamento "cai" na conta, e a taxa cobrada (%).
+  // São valores de exemplo: ajuste conforme o contrato do restaurante.
+  prazos: { debito: 1, credito: 30, ifood: 30, food99: 7 },
+  taxas: { debito: 1.5, credito: 3.2, ifood: 12, food99: 10 },
+  metaMensal: 120000
+};
+
+/* ---------- 4. Banco de dados no navegador ---------- */
+let db;
+function bancoVazio() {
+  return { versao: 1, clientes: [], reservas: [], cardapio: [], estoque: [], equipe: [], faltas: [], vendas: [], recebiveis: [], config: structuredClone(CONFIG_PADRAO) };
+}
+function carregar() {
+  try {
+    const salvo = JSON.parse(localStorage.getItem(CHAVE));
+    if (salvo && salvo.versao) {
+      db = Object.assign(bancoVazio(), salvo);
+      db.config = Object.assign(structuredClone(CONFIG_PADRAO), salvo.config || {});
+      db.config.prazos = Object.assign({}, CONFIG_PADRAO.prazos, (salvo.config || {}).prazos);
+      db.config.taxas = Object.assign({}, CONFIG_PADRAO.taxas, (salvo.config || {}).taxas);
+      return;
+    }
+  } catch (e) { console.warn('Não foi possível ler os dados salvos', e); }
+  db = dadosDeExemplo();
+  salvar();
+}
+function salvar() {
+  try { localStorage.setItem(CHAVE, JSON.stringify(db)); }
+  catch (e) { avisar('Não foi possível salvar no navegador: ' + e.message, true); }
+}
+const buscarPor = (lista, id) => db[lista].find(x => x.id === id);
+
+/* ---------- 5. Regras de negócio ---------- */
+
+// Uma venda no crédito, débito, iFood ou 99 vira um "pagamento a receber".
+function regraRecebivel(venda) {
+  const c = db.config;
+  if (venda.forma === 'Crédito') return { origem: 'Maquininha', tipo: 'Crédito', prazo: c.prazos.credito, taxa: c.taxas.credito };
+  if (venda.forma === 'Débito') return { origem: 'Maquininha', tipo: 'Débito', prazo: c.prazos.debito, taxa: c.taxas.debito };
+  if (venda.forma === 'Repasse iFood') return { origem: 'iFood', tipo: 'Repasse', prazo: c.prazos.ifood, taxa: c.taxas.ifood };
+  if (venda.forma === 'Repasse 99Food') return { origem: '99Food', tipo: 'Repasse', prazo: c.prazos.food99, taxa: c.taxas.food99 };
+  return null; // dinheiro e pix entram na hora
+}
+function sincronizarRecebivel(venda) {
+  const existente = db.recebiveis.find(r => r.vendaId === venda.id);
+  if (existente && existente.recebido) return; // já caiu na conta: não mexe mais
+  const regra = regraRecebivel(venda);
+  if (!regra) { if (existente) db.recebiveis = db.recebiveis.filter(r => r !== existente); return; }
+  const bruto = Number(venda.valor);
+  const dados = {
+    origem: regra.origem,
+    descricao: `${regra.tipo} · ${venda.canal} de ${dataCurta(venda.data)}`,
+    dataVenda: venda.data,
+    dataPrevista: somaDias(venda.data, Number(regra.prazo) || 0),
+    valorBruto: bruto,
+    taxa: Number(regra.taxa) || 0,
+    valor: arred(bruto * (1 - (Number(regra.taxa) || 0) / 100)),
+    vendaId: venda.id
+  };
+  if (existente) Object.assign(existente, dados);
+  else db.recebiveis.push({ id: novoId(), recebido: false, dataRecebido: '', ...dados });
+}
+const pendentes = () => db.recebiveis.filter(r => !r.recebido);
+function statusRecebivel(r) {
+  if (r.recebido) return { txt: 'Recebido', cls: 'ok' };
+  const d = diasEntre(hoje(), r.dataPrevista);
+  if (d < 0) return { txt: `Atrasado ${-d}d`, cls: 'ruim' };
+  if (d === 0) return { txt: 'Cai hoje', cls: 'atencao' };
+  return { txt: `Em ${d} dia${d > 1 ? 's' : ''}`, cls: 'neutro' };
+}
+function statusEstoque(i) {
+  if (Number(i.quantidade) <= 0) return { txt: 'Em falta', cls: 'ruim' };
+  if (Number(i.quantidade) <= Number(i.minimo || 0)) return { txt: 'Baixo', cls: 'atencao' };
+  return { txt: 'OK', cls: 'ok' };
+}
+const clsStatusReserva = s => ({ Confirmada: 'ok', Pendente: 'atencao', Cancelada: 'ruim', Concluída: 'neutro' }[s] || 'neutro');
+const clsFalta = t => ({ Falta: 'ruim', 'Falta justificada': 'neutro', Atraso: 'atencao', 'Saída antecipada': 'atencao' }[t] || 'neutro');
+const nomeCliente = id => (buscarPor('clientes', id) || {}).nome || '(cliente removido)';
+const nomePessoa = id => (buscarPor('equipe', id) || {}).nome || '(pessoa removida)';
+
+// Faturamento: soma das vendas num intervalo de datas [inicio, fim].
+const faturado = (ini, fim) => soma(db.vendas.filter(v => v.data >= ini && v.data <= fim), v => v.valor);
+
+/* ---------- 6. Definição de cada cadastro (campos do formulário) ---------- */
+// Cada "entidade" descreve: nome, campos do formulário e regras extras.
+const ENT = {
+  clientes: {
+    nome: 'cliente', artigo: 'Novo',
+    campos: [
+      { k: 'nome', label: 'Nome completo', tipo: 'text', obrig: true, largo: true },
+      { k: 'telefone', label: 'Telefone / WhatsApp', tipo: 'tel', ajuda: 'Ex.: (21) 99999-0000' },
+      { k: 'email', label: 'E-mail', tipo: 'email' },
+      { k: 'aniversario', label: 'Aniversário', tipo: 'date' },
+      { k: 'origem', label: 'Como conheceu', tipo: 'select', opcoes: ['', 'Instagram', 'Indicação', 'Google', 'iFood', 'Passou na frente', 'Outro'] },
+      { k: 'preferencias', label: 'Preferências e observações', tipo: 'textarea', largo: true, ajuda: 'Ex.: alergia a camarão, gosta da mesa perto da fonte.' }
+    ],
+    validar(d, item) {
+      if (d.email && !/^\S+@\S+\.\S+$/.test(d.email)) return 'E-mail inválido.';
+      const tel = String(d.telefone || '').replace(/\D/g, '');
+      if (d.telefone && (tel.length < 10 || tel.length > 13)) return 'Telefone inválido: use DDD + número.';
+      if (tel && db.clientes.some(c => c.id !== item?.id && String(c.telefone || '').replace(/\D/g, '') === tel)) return 'Já existe um cliente com esse telefone.';
+    },
+    aoExcluir(item) { db.reservas = db.reservas.filter(r => r.clienteId !== item.id); },
+    avisoExcluir(item) { const n = db.reservas.filter(r => r.clienteId === item.id).length; return n ? `As ${n} reserva(s) desse cliente também serão apagadas.` : ''; },
+    texto: c => [c.nome, c.telefone, c.email, c.preferencias, c.origem].join(' ')
+  },
+  reservas: {
+    nome: 'reserva', artigo: 'Nova',
+    campos: [
+      { k: 'clienteId', label: 'Cliente', tipo: 'select', obrig: true, largo: true, opcoes: () => [['', 'Escolha o cliente...'], ...[...db.clientes].sort((a, b) => a.nome.localeCompare(b.nome)).map(c => [c.id, c.nome])], ajuda: 'Cliente novo? Cadastre primeiro em Clientes.' },
+      { k: 'data', label: 'Data', tipo: 'date', obrig: true, padrao: hoje },
+      { k: 'hora', label: 'Horário', tipo: 'time', obrig: true, padrao: () => '20:00' },
+      { k: 'pessoas', label: 'Nº de pessoas', tipo: 'number', obrig: true, min: 1, step: 1, padrao: () => 2 },
+      { k: 'mesa', label: 'Mesa', tipo: 'text', ajuda: 'Opcional. Ex.: 12 ou Varanda 3' },
+      { k: 'status', label: 'Situação', tipo: 'select', opcoes: STATUS_RESERVA, padrao: () => 'Confirmada' },
+      { k: 'ocasiao', label: 'Ocasião', tipo: 'select', opcoes: ['', 'Aniversário', 'Jantar romântico', 'Negócios', 'Família', 'Confraternização'] },
+      { k: 'obs', label: 'Observações', tipo: 'textarea', largo: true }
+    ],
+    validar(d, item) {
+      if (!Number.isInteger(Number(d.pessoas)) || Number(d.pessoas) < 1) return 'O número de pessoas deve ser um inteiro maior que zero.';
+      if (Number(d.pessoas) > 200) return 'Número de pessoas muito alto. Confira o valor.';
+      if (d.mesa && d.status !== 'Cancelada') {
+        const choque = db.reservas.find(r => r.id !== item?.id && r.status !== 'Cancelada' && r.data === d.data && r.hora === d.hora && normMesa(r.mesa) === normMesa(d.mesa));
+        if (choque) return `A mesa ${d.mesa} já está reservada para ${nomeCliente(choque.clienteId)} nesse dia e horário.`;
+      }
+    },
+    texto: r => [nomeCliente(r.clienteId), r.mesa, r.status, r.obs, r.ocasiao, dataBR(r.data)].join(' ')
+  },
+  cardapio: {
+    nome: 'prato', artigo: 'Novo',
+    campos: [
+      { k: 'nome', label: 'Nome do prato', tipo: 'text', obrig: true, largo: true },
+      { k: 'categoria', label: 'Categoria', tipo: 'select', opcoes: CATS_CARDAPIO, obrig: true },
+      { k: 'preco', label: 'Preço (R$)', tipo: 'number', obrig: true, min: 0.01, step: 0.01 },
+      { k: 'descricao', label: 'Descrição', tipo: 'textarea', largo: true },
+      { k: 'disponivel', label: 'Disponível hoje', tipo: 'checkbox', padrao: () => true }
+    ],
+    validar(d) { if (!(Number(d.preco) > 0)) return 'O preço precisa ser maior que zero.'; },
+    texto: p => [p.nome, p.categoria, p.descricao].join(' ')
+  },
+  estoque: {
+    nome: 'item de estoque', artigo: 'Novo',
+    campos: [
+      { k: 'nome', label: 'Item', tipo: 'text', obrig: true, largo: true },
+      { k: 'categoria', label: 'Categoria', tipo: 'select', opcoes: CATS_ESTOQUE, obrig: true },
+      { k: 'unidade', label: 'Unidade', tipo: 'select', opcoes: UNIDADES, obrig: true },
+      { k: 'quantidade', label: 'Quantidade atual', tipo: 'number', obrig: true, min: 0, step: 0.01 },
+      { k: 'minimo', label: 'Estoque mínimo', tipo: 'number', min: 0, step: 0.01, ajuda: 'Abaixo disso o item aparece como "Baixo".', padrao: () => 0 },
+      { k: 'custo', label: 'Custo por unidade (R$)', tipo: 'number', min: 0, step: 0.01 },
+      { k: 'fornecedor', label: 'Fornecedor', tipo: 'text' }
+    ],
+    validar(d) {
+      if (Number(d.quantidade) < 0) return 'A quantidade não pode ser negativa.';
+      if (Number(d.minimo) < 0) return 'O estoque mínimo não pode ser negativo.';
+      if (Number(d.custo) < 0) return 'O custo não pode ser negativo.';
+    },
+    texto: i => [i.nome, i.categoria, i.fornecedor].join(' ')
+  },
+  equipe: {
+    nome: 'pessoa da equipe', artigo: 'Nova',
+    campos: [
+      { k: 'nome', label: 'Nome completo', tipo: 'text', obrig: true, largo: true },
+      { k: 'cargo', label: 'Função', tipo: 'select', opcoes: CARGOS, obrig: true },
+      { k: 'vinculo', label: 'Vínculo', tipo: 'select', opcoes: VINCULOS, obrig: true, ajuda: 'Prestador = freelancer / diarista.' },
+      { k: 'telefone', label: 'Telefone / WhatsApp', tipo: 'tel' },
+      { k: 'valor', label: 'Salário mensal ou valor da diária (R$)', tipo: 'number', min: 0, step: 0.01 },
+      { k: 'documento', label: 'CPF ou CNPJ', tipo: 'text' },
+      { k: 'pix', label: 'Chave Pix', tipo: 'text' },
+      { k: 'inicio', label: 'Início no restaurante', tipo: 'date' },
+      { k: 'ativo', label: 'Ativo (trabalhando atualmente)', tipo: 'checkbox', padrao: () => true }
+    ],
+    validar(d) {
+      if (Number(d.valor) < 0) return 'O valor não pode ser negativo.';
+      const tel = String(d.telefone || '').replace(/\D/g, '');
+      if (d.telefone && (tel.length < 10 || tel.length > 13)) return 'Telefone inválido: use DDD + número.';
+    },
+    aoExcluir(item) { db.faltas = db.faltas.filter(f => f.funcionarioId !== item.id); },
+    avisoExcluir(item) { const n = db.faltas.filter(f => f.funcionarioId === item.id).length; return n ? `As ${n} falta(s) registradas dessa pessoa também serão apagadas. Dica: em vez de excluir, você pode desmarcar "Ativo".` : ''; },
+    texto: p => [p.nome, p.cargo, p.vinculo, p.telefone, p.documento].join(' ')
+  },
+  faltas: {
+    nome: 'ocorrência', artigo: 'Nova',
+    campos: [
+      { k: 'funcionarioId', label: 'Pessoa', tipo: 'select', obrig: true, largo: true, opcoes: item => [['', 'Escolha...'], ...db.equipe.filter(p => p.ativo || p.id === item?.funcionarioId).sort((a, b) => a.nome.localeCompare(b.nome)).map(p => [p.id, `${p.nome} · ${p.cargo}`])] },
+      { k: 'data', label: 'Data', tipo: 'date', obrig: true, padrao: hoje },
+      { k: 'tipo', label: 'Tipo', tipo: 'select', opcoes: TIPOS_FALTA, obrig: true },
+      { k: 'obs', label: 'Motivo / observação', tipo: 'textarea', largo: true, ajuda: 'Ex.: atestado médico, chegou 40 min atrasado.' }
+    ],
+    validar(d, item) {
+      if (d.data > hoje()) return 'Não é possível registrar falta em data futura.';
+      if (db.faltas.some(f => f.id !== item?.id && f.funcionarioId === d.funcionarioId && f.data === d.data && f.tipo === d.tipo)) return 'Essa ocorrência já foi registrada para essa pessoa nesse dia.';
+    },
+    texto: f => [nomePessoa(f.funcionarioId), f.tipo, f.obs, dataBR(f.data)].join(' ')
+  },
+  vendas: {
+    nome: 'lançamento de faturamento', artigo: 'Novo',
+    campos: [
+      { k: 'data', label: 'Data', tipo: 'date', obrig: true, padrao: hoje },
+      { k: 'valor', label: 'Valor (R$)', tipo: 'number', obrig: true, min: 0.01, step: 0.01 },
+      { k: 'canal', label: 'Canal de venda', tipo: 'select', opcoes: CANAIS, obrig: true },
+      { k: 'forma', label: 'Forma de pagamento', tipo: 'select', opcoes: FORMAS, obrig: true, ajuda: 'Crédito, débito, iFood e 99 geram um pagamento a receber automaticamente.' },
+      { k: 'obs', label: 'Observação', tipo: 'text', largo: true, ajuda: 'Ex.: fechamento do caixa do jantar.' }
+    ],
+    validar(d) {
+      if (!(Number(d.valor) > 0)) return 'O valor precisa ser maior que zero.';
+      if (d.data > hoje()) return 'Não é possível lançar faturamento em data futura.';
+      if (d.canal === 'iFood' && !['Repasse iFood'].includes(d.forma)) return 'Vendas do canal iFood devem usar a forma "Repasse iFood".';
+      if (d.canal === '99Food' && !['Repasse 99Food'].includes(d.forma)) return 'Vendas do canal 99Food devem usar a forma "Repasse 99Food".';
+      if (d.forma === 'Repasse iFood' && d.canal !== 'iFood') return '"Repasse iFood" só vale para o canal iFood.';
+      if (d.forma === 'Repasse 99Food' && d.canal !== '99Food') return '"Repasse 99Food" só vale para o canal 99Food.';
+    },
+    depoisSalvar: sincronizarRecebivel,
+    aoExcluir(item) { db.recebiveis = db.recebiveis.filter(r => !(r.vendaId === item.id && !r.recebido)); },
+    avisoExcluir(item) {
+      const r = db.recebiveis.find(x => x.vendaId === item.id);
+      if (!r) return '';
+      return r.recebido ? 'O pagamento dessa venda já foi marcado como recebido e continuará em "A receber > Recebidos".' : 'O pagamento a receber ligado a essa venda também será apagado.';
+    },
+    texto: v => [v.canal, v.forma, v.obs, dataBR(v.data)].join(' ')
+  },
+  recebiveis: {
+    nome: 'pagamento a receber', artigo: 'Novo',
+    campos: [
+      { k: 'origem', label: 'Origem', tipo: 'select', opcoes: ORIGENS, obrig: true },
+      { k: 'dataPrevista', label: 'Previsão de cair na conta', tipo: 'date', obrig: true },
+      { k: 'valor', label: 'Valor líquido (R$)', tipo: 'number', obrig: true, min: 0.01, step: 0.01, ajuda: 'O que vai cair de fato, já sem a taxa.' },
+      { k: 'descricao', label: 'Descrição', tipo: 'text', largo: true },
+      { k: 'recebido', label: 'Já caiu na conta', tipo: 'checkbox' }
+    ],
+    validar(d) { if (!(Number(d.valor) > 0)) return 'O valor precisa ser maior que zero.'; },
+    depoisSalvar(r) {
+      if (r.recebido && !r.dataRecebido) r.dataRecebido = hoje();
+      if (!r.recebido) r.dataRecebido = '';
+    },
+    texto: r => [r.origem, r.descricao, dataBR(r.dataPrevista)].join(' ')
+  }
+};
+
+/* ---------- 7. Estado da tela (o que está selecionado agora) ---------- */
+const estado = {
+  pagina: 'painel',
+  busca: '',
+  periodo: 'dia',
+  filtros: {},
+  selecionado: null // { tipo: 'clientes' | 'equipe', id }
+};
+const f = (k, padrao) => (estado.filtros[k] ?? padrao);
+function filtrarBusca(tipo, lista) {
+  const termo = semAcento(estado.busca).trim();
+  if (!termo) return lista;
+  return lista.filter(x => semAcento(ENT[tipo].texto(x)).includes(termo));
+}
+
+/* ---------- 8. Menu ---------- */
+const MENU = [
+  ['Visão geral'],
+  ['painel', 'Painel', 'painel'],
+  ['Atendimento'],
+  ['clientes', 'Clientes', 'clientes'],
+  ['reservas', 'Reservas', 'reservas', () => db.reservas.filter(r => r.data === hoje() && r.status !== 'Cancelada').length || ''],
+  ['Cozinha'],
+  ['cardapio', 'Cardápio', 'cardapio'],
+  ['estoque', 'Estoque', 'estoque', () => db.estoque.filter(i => statusEstoque(i).cls !== 'ok').length || ''],
+  ['Equipe'],
+  ['equipe', 'Funcionários e prestadores', 'equipe'],
+  ['faltas', 'Faltas e atrasos', 'faltas'],
+  ['Financeiro'],
+  ['faturamento', 'Faturamento', 'faturamento'],
+  ['recebiveis', 'A receber', 'recebiveis', () => pendentes().filter(r => r.dataPrevista < hoje()).length || '']
+];
+function desenharMenu() {
+  document.getElementById('menu').innerHTML = MENU.map(m => {
+    if (m.length === 1) return `<div class="grupo">${m[0]}</div>`;
+    const [id, txt, icone, selo] = m;
+    const n = selo ? selo() : '';
+    return `<button data-acao="ir" data-pagina="${id}" class="${estado.pagina === id ? 'ativo' : ''}" ${estado.pagina === id ? 'aria-current="page"' : ''}>${ico(icone)}<span>${txt}</span>${n ? `<span class="selo">${n}</span>` : ''}</button>`;
+  }).join('');
+}
+
+/* ---------- 9. Pedaços de HTML reutilizáveis ---------- */
+function kpi(rotulo, valor, sub = '', cls = '') {
+  return `<div class="kpi ${cls}"><small>${rotulo}</small><strong>${valor}</strong><span>${sub}</span></div>`;
+}
+function variacao(atual, anterior) {
+  if (!anterior) return 'sem comparação';
+  const p = ((atual - anterior) / anterior) * 100;
+  return `<span class="${p >= 0 ? 'sobe' : 'desce'}">${p >= 0 ? '▲' : '▼'} ${Math.abs(p).toFixed(1).replace('.', ',')}%</span>`;
+}
+const comparar = (atual, anterior, rotulo) => anterior ? variacao(atual, anterior) + ' vs. ' + rotulo : 'sem dados de ' + rotulo + ' para comparar';
+function botoesLinha(tipo, id) {
+  return `<button class="btn-mini" data-acao="editar" data-tipo="${tipo}" data-id="${id}" aria-label="Editar">${ico('editar')}</button>` +
+         `<button class="btn-mini perigo" data-acao="excluir" data-tipo="${tipo}" data-id="${id}" aria-label="Excluir">${ico('lixo')}</button>`;
+}
+function tabela(cabecalho, linhas, vazio = 'Nada por aqui ainda.') {
+  if (!linhas.length) return `<div class="tabela-caixa"><div class="vazio"><b>${estado.busca ? 'Nenhum resultado para a busca' : 'Lista vazia'}</b>${estado.busca ? 'Tente outro termo.' : vazio}</div></div>`;
+  return `<div class="tabela-caixa"><table><thead><tr>${cabecalho.map(c => `<th class="${c.startsWith('#') ? 'num' : ''}">${c.replace(/^#/, '')}</th>`).join('')}</tr></thead><tbody>${linhas.join('')}</tbody></table></div>`;
+}
+function tituloPagina(titulo, sub, botao) {
+  return `<div class="titulo-pagina"><div><h1>${titulo}</h1><p>${sub}</p></div>${botao || ''}</div>`;
+}
+const botaoNovo = (tipo, txt) => `<button class="btn-pri" data-acao="novo" data-tipo="${tipo}">+ ${txt}</button>`;
+function seletorMes(chave) {
+  return `<label>Mês <input type="month" data-filtro="${chave}" value="${f(chave, '') || mesDe(hoje())}"></label>`;
+}
+
+// 1500 -> "1,5 mil"; 2000000 -> "2 mi"
+function compacto(v) {
+  const f1 = x => x.toLocaleString('pt-BR', { maximumFractionDigits: 1 });
+  if (v >= 1e9) return f1(v / 1e9) + ' bi';
+  if (v >= 1e6) return f1(v / 1e6) + ' mi';
+  if (v >= 1e3) return f1(v / 1e3) + ' mil';
+  return v.toLocaleString('pt-BR', { maximumFractionDigits: 2 });
+}
+/* Gráfico de barras em SVG (uma série só: não precisa de legenda) */
+function graficoBarras(pontos) {
+  const L = 640, A = 230, esq = 56, dir = 8, topo = 12, base = 28;
+  const max = Math.max(...pontos.map(p => p.valor), 100);
+  // Escolhe um "degrau" redondo para o eixo (1, 2, 2,5 ou 5 × 10^n).
+  const bruto = max / 4, pot = Math.pow(10, Math.floor(Math.log10(bruto)));
+  const passo = [1, 2, 2.5, 5, 10].map(m => m * pot).find(v => v >= bruto);
+  const teto = passo * 4;
+  const largura = (L - esq - dir) / pontos.length;
+  const barra = Math.max(4, Math.min(34, largura * 0.62));
+  const y = v => topo + (A - topo - base) * (1 - v / teto);
+  let svg = '';
+  for (let i = 0; i <= 4; i++) {
+    const v = (teto / 4) * i, yy = y(v);
+    svg += `<line class="grade" x1="${esq}" x2="${L - dir}" y1="${yy}" y2="${yy}"/>`;
+    svg += `<text x="${esq - 8}" y="${yy + 4}" text-anchor="end">${compacto(v)}</text>`;
+  }
+  const pular = Math.ceil(pontos.length / (window.innerWidth <= 860 ? 7 : 14)); // menos rótulos no celular
+  pontos.forEach((p, i) => {
+    const cx = esq + largura * i + largura / 2, x = cx - barra / 2, y0 = y(0), y1 = y(p.valor);
+    const alt = y0 - y1, r = Math.min(4, alt, barra / 2);
+    const caminho = alt <= 0 ? '' : `M${x},${y0} V${y1 + r} Q${x},${y1} ${x + r},${y1} H${x + barra - r} Q${x + barra},${y1} ${x + barra},${y1 + r} V${y0} Z`;
+    const dica = `<b>${brl(p.valor)}</b>${esc(p.dica)}`;
+    svg += `<rect class="alvo" x="${esq + largura * i}" y="${topo}" width="${largura}" height="${A - topo - base}" data-dica="${esc(dica)}"/>`;
+    if (caminho) svg += `<path class="barra ${p.atual ? 'atual' : ''}" d="${caminho}" data-dica="${esc(dica)}"/>`;
+    if (i % pular === 0 || i === pontos.length - 1) svg += `<text x="${cx}" y="${A - 8}" text-anchor="middle">${esc(p.rotulo)}</text>`;
+  });
+  return `<svg viewBox="0 0 ${L} ${A}" role="img" aria-label="Gráfico de faturamento">${svg}</svg>`;
+}
+function serieFaturamento(periodo) {
+  const h = hoje(), pts = [];
+  if (periodo === 'dia') {
+    for (let i = 13; i >= 0; i--) {
+      const d = somaDias(h, -i);
+      pts.push({ rotulo: dataCurta(d), valor: faturado(d, d), dica: `${DIAS_SEM[deISO(d).getDay()]}, ${dataBR(d)}`, atual: i === 0 });
+    }
+  } else if (periodo === 'semana') {
+    const s0 = inicioSemana(h);
+    for (let i = 7; i >= 0; i--) {
+      const ini = somaDias(s0, -7 * i), fim = somaDias(ini, 6);
+      pts.push({ rotulo: dataCurta(ini), valor: faturado(ini, fim), dica: `Semana de ${dataCurta(ini)} a ${dataCurta(fim)}`, atual: i === 0 });
+    }
+  } else {
+    const d = deISO(h);
+    for (let i = 11; i >= 0; i--) {
+      const m = isoDe(new Date(d.getFullYear(), d.getMonth() - i, 1)).slice(0, 7);
+      pts.push({ rotulo: nomeMes(m), valor: soma(db.vendas.filter(v => mesDe(v.data) === m), v => v.valor), dica: `Mês de ${nomeMes(m)}`, atual: i === 0 });
+    }
+  }
+  return pts;
+}
+function barrasH(itens) {
+  const total = soma(itens, i => i[1]) || 1, max = Math.max(...itens.map(i => i[1]), 1);
+  return `<div class="barras-h">${itens.map(([nome, v]) => `
+    <div class="linha"><span>${esc(nome)}</span><div class="trilho"><i style="width:${(v / max) * 100}%"></i></div>
+    <span class="valor">${brl(v)}<small>${Math.round((v / total) * 100)}%</small></span></div>`).join('')}</div>`;
+}
+const agrupar = (lista, chave, valor, ordem) => (ordem || [...new Set(lista.map(x => x[chave]))]).map(k => [k, soma(lista.filter(x => x[chave] === k), valor)]).filter(x => x[1] > 0);
+
+// A lista de "A receber" que aparece na tela (abas + origem + busca).
+function listaRecebiveis() {
+  const h = hoje(), sit = f('recSit', 'pendentes'), origem = f('recOrigem', '');
+  const lista = db.recebiveis.filter(r => (!origem || r.origem === origem) &&
+    (sit === 'todos' || (sit === 'pendentes' && !r.recebido) || (sit === 'recebidos' && r.recebido) || (sit === 'atrasados' && !r.recebido && r.dataPrevista < h)));
+  return filtrarBusca('recebiveis', lista);
+}
+
+/* ---------- 10. Páginas ---------- */
+const PAGINAS = {
+  painel() {
+    const h = hoje(), sem = inicioSemana(h), mes = h.slice(0, 8) + '01';
+    const ontem = somaDias(h, -1);
+    const semPassIni = somaDias(sem, -7), semPassFim = somaDias(h, -7);
+    const dH = deISO(h);
+    const mesPassIni = isoDe(new Date(dH.getFullYear(), dH.getMonth() - 1, 1));
+    const ultimoDiaMesPass = new Date(dH.getFullYear(), dH.getMonth(), 0).getDate();
+    const mesPassFim = isoDe(new Date(dH.getFullYear(), dH.getMonth() - 1, Math.min(dH.getDate(), ultimoDiaMesPass)));
+    const fHoje = faturado(h, h), fSem = faturado(sem, h), fMes = faturado(mes, h);
+    const resHoje = db.reservas.filter(r => r.data === h && r.status !== 'Cancelada');
+    const pessoasHoje = soma(resHoje, r => r.pessoas);
+    const meta = Number(db.config.metaMensal) || 0;
+    const periodos = [['dia', 'Diário'], ['semana', 'Semanal'], ['mes', 'Mensal']];
+    const vendasMes = db.vendas.filter(v => v.data >= mes && v.data <= h);
+    const baixos = db.estoque.filter(i => statusEstoque(i).cls !== 'ok');
+    const esgotados = db.cardapio.filter(p => !p.disponivel);
+    return `
+      <div class="banner">
+        <div>
+          <h1>Buongiorno, Bruno!</h1>
+          <p>Hoje, ${DIAS_SEM[dH.getDay()]} ${dataBR(h)}: <b>${resHoje.length} reserva(s)</b> para <b>${pessoasHoje} pessoa(s)</b>. ${baixos.length ? `${baixos.length} item(ns) de estoque pedem atenção.` : 'Estoque em dia.'}</p>
+          <button class="btn-claro" data-acao="novo" data-tipo="reservas">+ Nova reserva</button>
+          <button class="btn-claro" data-acao="novo" data-tipo="vendas" style="margin-left:6px">+ Lançar faturamento</button>
+        </div>
+        <img src="img/pizza.jpg" alt="Pizza artesanal do Di Itália">
+      </div>
+
+      <div class="kpis">
+        ${kpi('Faturamento de hoje', brl(fHoje), comparar(fHoje, faturado(ontem, ontem), 'ontem'), 'destaque')}
+        ${kpi('Nesta semana', brl(fSem), comparar(fSem, faturado(semPassIni, semPassFim), 'semana passada'))}
+        ${kpi('Neste mês', brl(fMes), comparar(fMes, faturado(mesPassIni, mesPassFim), 'mês passado'))}
+        ${kpi('Meta do mês', meta ? Math.round((fMes / meta) * 100) + '%' : '—', meta ? `de ${brl(meta)}` : 'defina em Configurações')}
+      </div>
+
+      <div class="secao-titulo">
+        <h2>Faturamento</h2>
+        <div class="abas" role="tablist">${periodos.map(([k, t]) => `<button role="tab" aria-selected="${estado.periodo === k}" class="${estado.periodo === k ? 'ativo' : ''}" data-acao="periodo" data-valor="${k}">${t}</button>`).join('')}</div>
+      </div>
+      <div class="grafico-caixa">
+        <div class="legenda-graf"><span>${{ dia: 'Últimos 14 dias', semana: 'Últimas 8 semanas (segunda a domingo)', mes: 'Últimos 12 meses' }[estado.periodo]} · a barra vermelha é o período atual · passe o mouse para ver o valor</span></div>
+        ${graficoBarras(serieFaturamento(estado.periodo))}
+      </div>
+
+      <div class="duas-colunas" style="margin-top:18px">
+        <div class="caixa"><h3>Faturamento do mês por canal</h3>${vendasMes.length ? barrasH(agrupar(vendasMes, 'canal', v => v.valor, CANAIS)) : '<p class="vazio">Sem vendas neste mês.</p>'}</div>
+        <div class="caixa"><h3>Atenção hoje</h3>
+          <div class="lista-mini">
+            ${baixos.slice(0, 4).map(i => `<div class="item-mini"><div class="info"><b>${esc(i.nome)}</b><small>${num(i.quantidade)} ${esc(i.unidade)} (mínimo ${num(i.minimo)})</small></div><span class="tag ${statusEstoque(i).cls}">${statusEstoque(i).txt}</span></div>`).join('')}
+            ${esgotados.slice(0, 3).map(p => `<div class="item-mini"><div class="info"><b>${esc(p.nome)}</b><small>Cardápio</small></div><span class="tag ruim">Esgotado</span></div>`).join('')}
+            ${!baixos.length && !esgotados.length ? '<p class="vazio">Tudo certo por aqui. 🇮🇹</p>' : ''}
+          </div>
+          ${baixos.length > 4 ? `<button class="link" data-acao="ir" data-pagina="estoque" style="margin-top:10px">+${baixos.length - 4} no estoque →</button> ` : ''}
+          ${esgotados.length > 3 ? `<button class="link" data-acao="ir" data-pagina="cardapio" style="margin-top:10px">+${esgotados.length - 3} no cardápio →</button>` : ''}
+        </div>
+      </div>`;
+  },
+
+  clientes() {
+    const lista = filtrarBusca('clientes', [...db.clientes]).sort((a, b) => a.nome.localeCompare(b.nome));
+    const h = hoje();
+    const mesAtual = h.slice(5, 7);
+    const aniversariantes = db.clientes.filter(c => c.aniversario && c.aniversario.slice(5, 7) === mesAtual);
+    const linhas = lista.map(c => {
+      const res = db.reservas.filter(r => r.clienteId === c.id && r.status !== 'Cancelada');
+      const ultima = res.filter(r => r.data <= h).map(r => r.data).sort().pop();
+      return `<tr class="clicavel" data-acao="detalhe" data-tipo="clientes" data-id="${c.id}">
+        <td><b>${esc(c.nome)}</b><small>${esc(c.email || '')}</small></td>
+        <td>${linkWhats(c.telefone)}</td>
+        <td>${c.aniversario ? dataCurta(c.aniversario) : '—'}</td>
+        <td class="num">${res.length}</td>
+        <td>${ultima ? dataBR(ultima) : '—'}</td>
+        <td class="acoes">${botoesLinha('clientes', c.id)}</td></tr>`;
+    });
+    return tituloPagina('Clientes', 'Quem frequenta o Di Itália. Clique numa linha para ver o histórico.', botaoNovo('clientes', 'Novo cliente')) +
+      `<div class="kpis" style="margin-bottom:18px">
+        ${kpi('Clientes cadastrados', db.clientes.length)}
+        ${kpi('Aniversariantes do mês', aniversariantes.length, aniversariantes.slice(0, 3).map(c => esc(c.nome.split(' ')[0])).join(', '))}
+        ${kpi('Com reserva futura', new Set(db.reservas.filter(r => r.data >= h && r.status !== 'Cancelada').map(r => r.clienteId)).size)}
+      </div>` +
+      tabela(['Cliente', 'WhatsApp', 'Aniversário', '#Reservas', 'Última visita', ''], linhas, 'Cadastre o primeiro cliente no botão acima.');
+  },
+
+  reservas() {
+    const h = hoje();
+    const quando = f('resQuando', 'proximas');
+    const status = f('resStatus', '');
+    const dia = f('resDia', h);
+    let lista = db.reservas.filter(r => {
+      if (status && r.status !== status) return false;
+      if (quando === 'proximas') return r.data >= h;
+      if (quando === 'dia') return r.data === dia;
+      if (quando === 'passadas') return r.data < h;
+      return true;
+    });
+    lista = filtrarBusca('reservas', lista).sort((a, b) => (a.data + a.hora).localeCompare(b.data + b.hora) * (quando === 'passadas' ? -1 : 1));
+    const doDia = db.reservas.filter(r => r.data === h && r.status !== 'Cancelada');
+    const linhas = lista.map(r => `<tr>
+      <td><b>${dataBR(r.data)}</b><small>${DIAS_SEM[deISO(r.data).getDay()]} · ${esc(r.hora)}</small></td>
+      <td><button class="link" style="font-size:13.5px;color:var(--tinta)" data-acao="detalhe" data-tipo="clientes" data-id="${r.clienteId}"><b>${esc(nomeCliente(r.clienteId))}</b></button><small>${esc([r.ocasiao, r.obs].filter(Boolean).join(' · '))}</small></td>
+      <td class="num">${r.pessoas}</td>
+      <td>${esc(r.mesa || '—')}</td>
+      <td><select data-acao-mudar="statusReserva" data-id="${r.id}" aria-label="Situação da reserva">${STATUS_RESERVA.map(s => `<option ${s === r.status ? 'selected' : ''}>${s}</option>`).join('')}</select> <span class="tag ${clsStatusReserva(r.status)}">${r.status}</span></td>
+      <td class="acoes">${botoesLinha('reservas', r.id)}</td></tr>`);
+    return tituloPagina('Agenda de reservas', 'Controle das mesas reservadas.', botaoNovo('reservas', 'Nova reserva')) +
+      `<div class="kpis" style="margin-bottom:18px">
+        ${kpi('Reservas hoje', doDia.length, `${soma(doDia, r => r.pessoas)} pessoas esperadas`, 'destaque')}
+        ${kpi('Pendentes de confirmação', db.reservas.filter(r => r.status === 'Pendente' && r.data >= h).length, 'a partir de hoje')}
+        ${kpi('Próximos 7 dias', db.reservas.filter(r => r.data >= h && r.data <= somaDias(h, 7) && r.status !== 'Cancelada').length, 'reservas ativas')}
+      </div>
+      <div class="filtros">
+        <div class="abas">${[['proximas', 'Próximas'], ['dia', 'Um dia'], ['passadas', 'Passadas'], ['todas', 'Todas']].map(([k, t]) => `<button class="${quando === k ? 'ativo' : ''}" data-acao="filtro" data-chave="resQuando" data-valor="${k}">${t}</button>`).join('')}</div>
+        ${quando === 'dia' ? `<label>Dia <input type="date" data-filtro="resDia" value="${dia}"></label>` : ''}
+        <label>Situação <select data-filtro="resStatus"><option value="">Todas</option>${STATUS_RESERVA.map(s => `<option ${s === status ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
+      </div>` +
+      tabela(['Data', 'Cliente', '#Pessoas', 'Mesa', 'Situação', ''], linhas, 'Nenhuma reserva nesse filtro.');
+  },
+
+  cardapio() {
+    const cat = f('catCardapio', '');
+    const disp = f('dispCardapio', '');
+    let lista = db.cardapio.filter(p => (!cat || p.categoria === cat) && (disp === '' || String(!!p.disponivel) === disp));
+    lista = filtrarBusca('cardapio', lista).sort((a, b) => CATS_CARDAPIO.indexOf(a.categoria) - CATS_CARDAPIO.indexOf(b.categoria) || a.nome.localeCompare(b.nome));
+    const chips = [['', 'Todos', '🇮🇹', db.cardapio.length], ...CATS_CARDAPIO.map(c => [c, c, EMOJI_CAT[c], db.cardapio.filter(p => p.categoria === c).length])];
+    const disponiveis = db.cardapio.filter(p => p.disponivel).length;
+    return tituloPagina('Cardápio', `${disponiveis} de ${db.cardapio.length} pratos disponíveis hoje.`, botaoNovo('cardapio', 'Novo prato')) +
+      `<div class="chips">${chips.map(([k, t, e, n]) => `<button class="chip ${cat === k ? 'ativo' : ''}" data-acao="filtro" data-chave="catCardapio" data-valor="${k}"><b>${e}</b>${t} <small>(${n})</small></button>`).join('')}</div>
+      <div class="filtros"><div class="abas">${[['', 'Todos'], ['true', 'Disponíveis'], ['false', 'Esgotados']].map(([k, t]) => `<button class="${disp === k ? 'ativo' : ''}" data-acao="filtro" data-chave="dispCardapio" data-valor="${k}">${t}</button>`).join('')}</div></div>` +
+      (lista.length ? `<div class="grade-pratos">${lista.map(p => `
+        <article class="prato ${p.disponivel ? '' : 'esgotado'}">
+          <div class="selo-cat" aria-hidden="true">${EMOJI_CAT[p.categoria] || '🍽️'}</div>
+          <div class="corpo">
+            <h3>${esc(p.nome)}</h3>
+            <p>${esc(p.descricao || p.categoria)}</p>
+            <div class="rodape">
+              <span class="preco">${brl(p.preco)}</span>
+              <span>
+                <button class="btn-mini" data-acao="alternarPrato" data-id="${p.id}" title="Mudar disponibilidade"><span class="tag ${p.disponivel ? 'ok' : 'ruim'}">${p.disponivel ? 'Disponível' : 'Esgotado'}</span></button>
+                ${botoesLinha('cardapio', p.id)}
+              </span>
+            </div>
+          </div>
+        </article>`).join('')}</div>` : tabela([], [], 'Nenhum prato nesse filtro.'));
+  },
+
+  estoque() {
+    const so = f('estoqueBaixo', '');
+    const cat = f('estoqueCat', '');
+    let lista = db.estoque.filter(i => (!so || statusEstoque(i).cls !== 'ok') && (!cat || i.categoria === cat));
+    lista = filtrarBusca('estoque', lista).sort((a, b) => a.nome.localeCompare(b.nome));
+    const baixos = db.estoque.filter(i => statusEstoque(i).cls !== 'ok');
+    const linhas = lista.map(i => {
+      const st = statusEstoque(i);
+      return `<tr>
+        <td><b>${esc(i.nome)}</b><small>${esc(i.categoria)}${i.fornecedor ? ' · ' + esc(i.fornecedor) : ''}</small></td>
+        <td><span class="qtd"><button class="btn-bola verde" data-acao="ajustarEstoque" data-id="${i.id}" data-valor="-1" aria-label="Diminuir 1">−</button><span>${num(i.quantidade)} ${esc(i.unidade)}</span><button class="btn-bola" data-acao="ajustarEstoque" data-id="${i.id}" data-valor="1" aria-label="Aumentar 1">+</button></span></td>
+        <td class="num">${num(i.minimo)} ${esc(i.unidade)}</td>
+        <td class="num">${i.custo ? brl(i.custo) : '—'}</td>
+        <td><span class="tag ${st.cls}">${st.txt}</span></td>
+        <td class="acoes">${botoesLinha('estoque', i.id)}</td></tr>`;
+    });
+    return tituloPagina('Estoque', 'O que tem na despensa e na adega.', botaoNovo('estoque', 'Novo item')) +
+      `<div class="kpis" style="margin-bottom:18px">
+        ${kpi('Itens cadastrados', db.estoque.length)}
+        ${kpi('Abaixo do mínimo', baixos.length, baixos.length ? 'precisam de reposição' : 'tudo em dia', baixos.length ? 'alerta' : '')}
+        ${kpi('Valor em estoque', brl(soma(db.estoque, i => Number(i.quantidade) * Number(i.custo || 0))), 'quantidade × custo')}
+      </div>
+      <div class="filtros">
+        <label><input type="checkbox" data-filtro="estoqueBaixo" ${so ? 'checked' : ''}> Só itens baixos ou em falta</label>
+        <label>Categoria <select data-filtro="estoqueCat"><option value="">Todas</option>${CATS_ESTOQUE.map(c => `<option ${c === cat ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+      </div>` +
+      tabela(['Item', 'Quantidade', '#Mínimo', '#Custo/un.', 'Situação', ''], linhas, 'Nenhum item nesse filtro.');
+  },
+
+  equipe() {
+    const vinc = f('vinculo', '');
+    const mostrarInativos = f('inativos', '');
+    const mes = mesDe(hoje());
+    let lista = db.equipe.filter(p => (!vinc || p.vinculo === vinc) && (mostrarInativos || p.ativo));
+    lista = filtrarBusca('equipe', lista).sort((a, b) => a.nome.localeCompare(b.nome));
+    const ativos = db.equipe.filter(p => p.ativo);
+    const linhas = lista.map(p => {
+      const faltasMes = db.faltas.filter(x => x.funcionarioId === p.id && mesDe(x.data) === mes);
+      return `<tr class="clicavel" data-acao="detalhe" data-tipo="equipe" data-id="${p.id}">
+        <td><b>${esc(p.nome)}</b><small>${p.inicio ? 'desde ' + dataBR(p.inicio) : ''}</small></td>
+        <td>${esc(p.cargo)}</td>
+        <td><span class="tag ${p.vinculo === 'Funcionário fixo' ? 'ok' : 'atencao'}">${p.vinculo === 'Funcionário fixo' ? 'Fixo' : 'Prestador'}</span></td>
+        <td>${linkWhats(p.telefone)}</td>
+        <td class="num">${p.valor ? brl(p.valor) + `<small>${p.vinculo === 'Funcionário fixo' ? 'por mês' : 'por diária'}</small>` : '—'}</td>
+        <td class="num">${faltasMes.length ? `<span class="tag ${faltasMes.some(x => x.tipo === 'Falta') ? 'ruim' : 'atencao'}">${faltasMes.length}</span>` : '0'}</td>
+        <td>${p.ativo ? '<span class="tag ok">Ativo</span>' : '<span class="tag neutro">Inativo</span>'}</td>
+        <td class="acoes">${botoesLinha('equipe', p.id)}</td></tr>`;
+    });
+    const porCargo = ['Garçom', 'Gerente', 'Maître'].map(c => `${ativos.filter(p => p.cargo === c).length} ${c.toLowerCase()}${ativos.filter(p => p.cargo === c).length === 1 ? '' : (c === 'Maître' ? 's' : c === 'Garçom' ? 'ns' : 's')}`).join(' · ').replace('garçomns', 'garçons');
+    return tituloPagina('Funcionários e prestadores', 'Quem trabalha no Di Itália: equipe fixa e prestadores de serviço (garçons, gerente, maître...).', botaoNovo('equipe', 'Cadastrar pessoa')) +
+      `<div class="kpis" style="margin-bottom:18px">
+        ${kpi('Equipe ativa', ativos.length, porCargo)}
+        ${kpi('Funcionários fixos', ativos.filter(p => p.vinculo === 'Funcionário fixo').length)}
+        ${kpi('Prestadores de serviço', ativos.filter(p => p.vinculo === 'Prestador de serviço').length)}
+        ${kpi('Folha fixa mensal', brl(soma(ativos.filter(p => p.vinculo === 'Funcionário fixo'), p => p.valor)), 'só salários dos fixos')}
+      </div>
+      <div class="filtros">
+        <div class="abas">${[['', 'Todos'], ['Funcionário fixo', 'Funcionários fixos'], ['Prestador de serviço', 'Prestadores']].map(([k, t]) => `<button class="${vinc === k ? 'ativo' : ''}" data-acao="filtro" data-chave="vinculo" data-valor="${k}">${t}</button>`).join('')}</div>
+        <label><input type="checkbox" data-filtro="inativos" ${mostrarInativos ? 'checked' : ''}> Mostrar inativos</label>
+      </div>` +
+      tabela(['Nome', 'Função', 'Vínculo', 'WhatsApp', '#Valor', '#Faltas no mês', 'Situação', ''], linhas, 'Cadastre a equipe no botão acima.');
+  },
+
+  faltas() {
+    const mes = f('faltasMes', '') || mesDe(hoje());
+    const pessoa = f('faltasPessoa', '');
+    let lista = db.faltas.filter(x => mesDe(x.data) === mes && (!pessoa || x.funcionarioId === pessoa));
+    lista = filtrarBusca('faltas', lista).sort((a, b) => b.data.localeCompare(a.data));
+    const doMes = db.faltas.filter(x => mesDe(x.data) === mes);
+    const linhas = lista.map(x => `<tr>
+      <td><b>${dataBR(x.data)}</b><small>${DIAS_SEM[deISO(x.data).getDay()]}</small></td>
+      <td><button class="link" style="font-size:13.5px;color:var(--tinta)" data-acao="detalhe" data-tipo="equipe" data-id="${x.funcionarioId}"><b>${esc(nomePessoa(x.funcionarioId))}</b></button><small>${esc((buscarPor('equipe', x.funcionarioId) || {}).cargo || '')}</small></td>
+      <td><span class="tag ${clsFalta(x.tipo)}">${x.tipo}</span></td>
+      <td>${esc(x.obs || '—')}</td>
+      <td class="acoes">${botoesLinha('faltas', x.id)}</td></tr>`);
+    const ranking = agrupar(doMes.map(x => ({ ...x, n: 1 })), 'funcionarioId', x => x.n).sort((a, b) => b[1] - a[1]);
+    return tituloPagina('Faltas e atrasos', 'Anote faltas, atrasos e saídas antecipadas da equipe.', botaoNovo('faltas', 'Anotar falta')) +
+      `<div class="kpis" style="margin-bottom:18px">
+        ${kpi('Faltas', doMes.filter(x => x.tipo === 'Falta').length, 'sem justificativa', doMes.some(x => x.tipo === 'Falta') ? 'alerta' : '')}
+        ${kpi('Faltas justificadas', doMes.filter(x => x.tipo === 'Falta justificada').length)}
+        ${kpi('Atrasos e saídas', doMes.filter(x => x.tipo === 'Atraso' || x.tipo === 'Saída antecipada').length)}
+        ${kpi('Mais ocorrências no mês', ranking[0] ? esc(nomePessoa(ranking[0][0]).split(' ')[0]) : '—', ranking[0] ? `${ranking[0][1]} ocorrência(s)` : 'nenhuma ocorrência')}
+      </div>
+      <div class="filtros">
+        ${seletorMes('faltasMes')}
+        <label>Pessoa <select data-filtro="faltasPessoa"><option value="">Todas</option>${[...db.equipe].sort((a, b) => a.nome.localeCompare(b.nome)).map(p => `<option value="${p.id}" ${p.id === pessoa ? 'selected' : ''}>${esc(p.nome)}</option>`).join('')}</select></label>
+      </div>` +
+      tabela(['Data', 'Pessoa', 'Tipo', 'Observação', ''], linhas, 'Nenhuma ocorrência nesse mês. 👏');
+  },
+
+  faturamento() {
+    const mes = f('fatMes', '') || mesDe(hoje());
+    const canal = f('fatCanal', '');
+    // O filtro de canal vale para a tabela e para os números da página.
+    const doMes = db.vendas.filter(v => mesDe(v.data) === mes && (!canal || v.canal === canal));
+    let lista = filtrarBusca('vendas', doMes).sort((a, b) => b.data.localeCompare(a.data));
+    const [a, m] = mes.split('-').map(Number);
+    const mesAnt = isoDe(new Date(a, m - 2, 1)).slice(0, 7);
+    const totalMes = soma(doMes, v => v.valor);
+    const totalAnt = soma(db.vendas.filter(v => mesDe(v.data) === mesAnt && (!canal || v.canal === canal)), v => v.valor);
+    const diasComVenda = new Set(doMes.map(v => v.data)).size;
+    const melhorDia = Object.entries(doMes.reduce((o, v) => ((o[v.data] = (o[v.data] || 0) + Number(v.valor)), o), {})).sort((x, y) => y[1] - x[1])[0];
+    const linhas = lista.map(v => {
+      const r = db.recebiveis.find(x => x.vendaId === v.id);
+      return `<tr>
+        <td><b>${dataBR(v.data)}</b><small>${DIAS_SEM[deISO(v.data).getDay()]}</small></td>
+        <td>${esc(v.canal)}</td><td>${esc(v.forma)}</td>
+        <td class="num"><b>${brl(v.valor)}</b></td>
+        <td>${r ? `<span class="tag ${statusRecebivel(r).cls}">${statusRecebivel(r).txt}</span>` : '<span class="tag ok">Na hora</span>'}</td>
+        <td>${esc(v.obs || '')}</td>
+        <td class="acoes">${botoesLinha('vendas', v.id)}</td></tr>`;
+    });
+    return tituloPagina('Faturamento', 'Lançamentos de vendas (fechamento de caixa por forma de pagamento).', botaoNovo('vendas', 'Lançar faturamento')) +
+      `<div class="filtros">${seletorMes('fatMes')}
+        <label>Canal <select data-filtro="fatCanal"><option value="">Todos</option>${CANAIS.map(c => `<option ${c === canal ? 'selected' : ''}>${c}</option>`).join('')}</select></label></div>
+      <div class="kpis" style="margin-bottom:18px">
+        ${kpi(canal ? `Total do mês · ${esc(canal)}` : 'Total do mês', brl(totalMes), comparar(totalMes, totalAnt, nomeMes(mesAnt)), 'destaque')}
+        ${kpi('Média por dia aberto', brl(diasComVenda ? totalMes / diasComVenda : 0), `${diasComVenda} dia(s) com venda`)}
+        ${kpi('Melhor dia', melhorDia ? brl(melhorDia[1]) : '—', melhorDia ? dataBR(melhorDia[0]) : '')}
+        ${kpi('Delivery (iFood + 99)', brl(soma(doMes.filter(v => v.canal === 'iFood' || v.canal === '99Food'), v => v.valor)), totalMes ? Math.round((soma(doMes.filter(v => v.canal === 'iFood' || v.canal === '99Food'), v => v.valor) / totalMes) * 100) + '% do total' : '')}
+      </div>
+      <div class="duas-colunas" style="margin-bottom:18px">
+        <div class="caixa"><h3>Por canal</h3>${doMes.length ? barrasH(agrupar(doMes, 'canal', v => v.valor, CANAIS)) : '<p class="vazio">Sem vendas.</p>'}</div>
+        <div class="caixa"><h3>Por forma de pagamento</h3>${doMes.length ? barrasH(agrupar(doMes, 'forma', v => v.valor, FORMAS)) : '<p class="vazio">Sem vendas.</p>'}</div>
+      </div>` +
+      tabela(['Data', 'Canal', 'Forma', '#Valor', 'Recebimento', 'Obs.', ''], linhas, 'Nenhum lançamento nesse mês.');
+  },
+
+  recebiveis() {
+    const h = hoje();
+    const sit = f('recSit', 'pendentes');
+    const origem = f('recOrigem', '');
+    const lista = listaRecebiveis().sort((a, b) => sit === 'recebidos' ? (b.dataRecebido || '').localeCompare(a.dataRecebido || '') : a.dataPrevista.localeCompare(b.dataPrevista));
+    const pend = pendentes();
+    const atrasados = pend.filter(r => r.dataPrevista < h);
+    const prox7 = pend.filter(r => r.dataPrevista >= h && r.dataPrevista <= somaDias(h, 7));
+    const linhas = lista.slice(0, 300).map(r => {
+      const st = statusRecebivel(r);
+      return `<tr>
+        <td><span class="item-mini"><span class="icone-orig ${classeOrigem(r.origem)}" style="width:34px;height:34px;border-radius:10px">${siglaOrigem(r.origem)}</span><span class="info"><b>${esc(r.origem)}</b><small>${esc(r.descricao || '')}</small></span></span></td>
+        <td>${dataBR(r.dataPrevista)}</td>
+        <td class="num">${r.valorBruto ? brl(r.valorBruto) : '—'}<small>${r.taxa ? 'taxa ' + num(r.taxa) + '%' : ''}</small></td>
+        <td class="num"><b>${brl(r.valor)}</b></td>
+        <td><span class="tag ${st.cls}">${st.txt}</span>${r.recebido && r.dataRecebido ? `<small>em ${dataBR(r.dataRecebido)}</small>` : ''}</td>
+        <td class="acoes">${r.recebido
+          ? `<button class="btn-mini" data-acao="desfazerRecebido" data-id="${r.id}">Desfazer</button>`
+          : `<button class="btn-mini" data-acao="marcarRecebido" data-id="${r.id}">${ico('ok')} Caiu</button>`}
+          ${botoesLinha('recebiveis', r.id)}</td></tr>`;
+    });
+    return tituloPagina('Pagamentos a receber', 'O que ainda vai cair na conta: maquininhas, iFood e 99Food.', botaoNovo('recebiveis', 'Adicionar manualmente')) +
+      `<p class="nota">💡 Cada lançamento de faturamento no crédito, débito, iFood ou 99 cria aqui um pagamento a receber, com o prazo e a taxa definidos em <button class="link" style="color:inherit;text-decoration:underline" data-acao="ir" data-pagina="configuracoes">Configurações</button>. Quando o dinheiro cair na conta, clique em <b>Caiu</b>.</p>
+      <div class="kpis" style="margin-bottom:18px">
+        ${kpi('Total a receber', brl(soma(pend, r => r.valor)), `${pend.length} pagamento(s)`, 'destaque')}
+        ${kpi('Atrasados', brl(soma(atrasados, r => r.valor)), `${atrasados.length} já deveriam ter caído`, atrasados.length ? 'alerta' : '')}
+        ${kpi('Próximos 7 dias', brl(soma(prox7, r => r.valor)), `${prox7.length} pagamento(s)`)}
+        ${ORIGENS.map(o => kpi(o, brl(soma(pend.filter(r => r.origem === o), r => r.valor)), 'pendente')).join('')}
+      </div>
+      <div class="filtros">
+        <div class="abas">${[['pendentes', 'Pendentes'], ['atrasados', 'Atrasados'], ['recebidos', 'Recebidos'], ['todos', 'Todos']].map(([k, t]) => `<button class="${sit === k ? 'ativo' : ''}" data-acao="filtro" data-chave="recSit" data-valor="${k}">${t}</button>`).join('')}</div>
+        <label>Origem <select data-filtro="recOrigem"><option value="">Todas</option>${ORIGENS.map(o => `<option ${o === origem ? 'selected' : ''}>${o}</option>`).join('')}</select></label>
+        ${sit !== 'recebidos' && lista.some(r => !r.recebido && r.dataPrevista <= h) ? `<button class="btn-ver" data-acao="receberVencidos">${ico('ok')} Marcar vencidos da lista como recebidos</button>` : ''}
+      </div>` +
+      tabela(['Origem', 'Previsão', '#Bruto', '#Líquido', 'Situação', ''], linhas, 'Nada a receber nesse filtro.') +
+      (lista.length > 300 ? `<p class="nota" style="margin-top:10px">Mostrando os 300 primeiros de ${lista.length}. Use os filtros para refinar.</p>` : '');
+  },
+
+  configuracoes() {
+    const c = db.config;
+    const campo = (k, rotulo, v, extra = '') => `<div class="campo"><label for="cfg-${k}">${rotulo}</label><input id="cfg-${k}" type="number" min="0" step="0.01" data-config="${k}" value="${v}" ${extra}></div>`;
+    return tituloPagina('Configurações', 'Prazos, taxas, meta e cópia de segurança dos dados.') +
+      `<p class="nota">Os prazos e taxas abaixo são <b>exemplos</b>. Confira no contrato da maquininha, do iFood e da 99 e ajuste. Mudanças valem para os próximos lançamentos.</p>
+      <div class="config-grade">
+        <div class="caixa"><h3>Maquininha</h3>
+          ${campo('prazos.debito', 'Débito: dias para cair', c.prazos.debito, 'step="1"')}
+          ${campo('taxas.debito', 'Débito: taxa (%)', c.taxas.debito)}
+          ${campo('prazos.credito', 'Crédito: dias para cair', c.prazos.credito, 'step="1"')}
+          ${campo('taxas.credito', 'Crédito: taxa (%)', c.taxas.credito)}
+        </div>
+        <div class="caixa"><h3>Aplicativos de entrega</h3>
+          ${campo('prazos.ifood', 'iFood: dias para o repasse', c.prazos.ifood, 'step="1"')}
+          ${campo('taxas.ifood', 'iFood: taxa/comissão (%)', c.taxas.ifood)}
+          ${campo('prazos.food99', '99Food: dias para o repasse', c.prazos.food99, 'step="1"')}
+          ${campo('taxas.food99', '99Food: taxa/comissão (%)', c.taxas.food99)}
+        </div>
+        <div class="caixa"><h3>Meta</h3>
+          ${campo('metaMensal', 'Meta de faturamento mensal (R$)', c.metaMensal)}
+        </div>
+        <div class="caixa"><h3>Cópia de segurança</h3>
+          <p style="margin-top:0;color:var(--tinta-2);font-size:13px">Os dados ficam salvos <b>só neste navegador</b>. Baixe uma cópia de vez em quando (ou para levar a outro computador).</p>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <button class="btn-ver" data-acao="exportar">⬇ Baixar cópia (.json)</button>
+            <button class="btn-sec" data-acao="importar">⬆ Restaurar de uma cópia</button>
+            <button class="btn-sec" data-acao="exemplo">↺ Recarregar dados de exemplo</button>
+            <button class="btn-sec" data-acao="apagarTudo" style="color:var(--vermelho)">✕ Apagar todos os dados</button>
+          </div>
+        </div>
+      </div>`;
+  }
+};
+
+/* ---------- 11. Painel da direita ("Detalhes") ---------- */
+function desenharDetalhes() {
+  const el = document.getElementById('detalhes');
+  const s = estado.selecionado;
+  if (s && s.tipo === 'clientes' && buscarPor('clientes', s.id)) return (el.innerHTML = detalheCliente(buscarPor('clientes', s.id)));
+  if (s && s.tipo === 'equipe' && buscarPor('equipe', s.id)) return (el.innerHTML = detalhePessoa(buscarPor('equipe', s.id)));
+  estado.selecionado = null;
+  const h = hoje();
+  const pend = pendentes().sort((a, b) => a.dataPrevista.localeCompare(b.dataPrevista));
+  const total = soma(pend, r => r.valor);
+  const atrasado = soma(pend.filter(r => r.dataPrevista < h), r => r.valor);
+  const sem7 = soma(pend.filter(r => r.dataPrevista >= h && r.dataPrevista <= somaDias(h, 7)), r => r.valor);
+  const resHoje = db.reservas.filter(r => r.data === h && r.status !== 'Cancelada').sort((a, b) => a.hora.localeCompare(b.hora));
+  el.innerHTML = `
+    <div class="detalhes-topo"><h2>Detalhes</h2><span class="bandeira" aria-hidden="true" style="width:26px;height:26px;border-width:0"><i></i><i></i><i></i></span></div>
+    <h3 style="margin-top:0">A receber</h3>
+    <div class="cartao-saldo">
+      <small>Total pendente</small>
+      <strong>${brl(total)}</strong>
+      <div class="botoes">
+        <button data-acao="ir" data-pagina="recebiveis">Ver pagamentos</button>
+        <button data-acao="novo" data-tipo="vendas">+ Faturamento</button>
+      </div>
+    </div>
+    <h3>Próximos repasses <button class="link" data-acao="ir" data-pagina="recebiveis">ver todos</button></h3>
+    <div class="lista-mini">
+      ${pend.slice(0, 5).map(r => `
+        <div class="item-mini">
+          <span class="icone-orig ${classeOrigem(r.origem)}">${siglaOrigem(r.origem)}</span>
+          <div class="info"><b>${esc(r.origem)} · ${brl(r.valor)}</b><small>${dataBR(r.dataPrevista)} · <span class="tag ${statusRecebivel(r).cls}" style="padding:1px 7px">${statusRecebivel(r).txt}</span></small></div>
+          <button class="btn-bola verde" data-acao="marcarRecebido" data-id="${r.id}" title="Marcar como recebido" aria-label="Marcar como recebido">✓</button>
+        </div>`).join('') || '<p class="vazio">Nada pendente. 🎉</p>'}
+    </div>
+    <div class="resumo-linhas">
+      <div><span>Atrasados</span><span>${brl(atrasado)}</span></div>
+      <div><span>Próximos 7 dias</span><span>${brl(sem7)}</span></div>
+      <div class="total"><span>Total a receber</span><span>${brl(total)}</span></div>
+    </div>
+    <h3>Reservas de hoje <button class="link" data-acao="irReservasHoje">ver agenda</button></h3>
+    <div class="lista-mini">
+      ${resHoje.map(r => `
+        <div class="item-mini">
+          <span class="icone-orig orig-reserva">${esc(r.hora)}</span>
+          <div class="info"><b>${esc(nomeCliente(r.clienteId))}</b><small>${r.pessoas} pessoa(s)${r.mesa ? ' · mesa ' + esc(r.mesa) : ''}</small></div>
+          <span class="tag ${clsStatusReserva(r.status)}">${r.status}</span>
+        </div>`).join('') || '<p class="vazio">Nenhuma reserva para hoje.</p>'}
+    </div>
+    <button class="btn-pri" data-acao="novo" data-tipo="reservas">+ Nova reserva</button>`;
+}
+function detalheCliente(c) {
+  const res = db.reservas.filter(r => r.clienteId === c.id).sort((a, b) => b.data.localeCompare(a.data));
+  return `
+    <div class="detalhes-topo"><h2>Cliente</h2><button class="btn-icone" data-acao="fecharDetalhe" aria-label="Fechar detalhes">✕</button></div>
+    <div class="ficha">
+      <div class="avatar-g">${esc(c.nome[0] || '?')}</div>
+      <h4>${esc(c.nome)}</h4>
+      <dl>
+        <dt>WhatsApp</dt><dd>${linkWhats(c.telefone)}</dd>
+        <dt>E-mail</dt><dd>${esc(c.email || '—')}</dd>
+        <dt>Aniversário</dt><dd>${c.aniversario ? dataBR(c.aniversario) : '—'}</dd>
+        <dt>Conheceu por</dt><dd>${esc(c.origem || '—')}</dd>
+        <dt>Preferências</dt><dd>${esc(c.preferencias || '—')}</dd>
+      </dl>
+    </div>
+    <h3>Reservas (${res.length})</h3>
+    <div class="lista-mini">${res.map(r => `
+      <div class="item-mini"><span class="icone-orig orig-reserva">${dataCurta(r.data)}</span>
+      <div class="info"><b>${esc(r.hora)} · ${r.pessoas} pessoa(s)</b><small>${esc([r.mesa ? 'mesa ' + r.mesa : '', r.ocasiao].filter(Boolean).join(' · ') || '—')}</small></div>
+      <span class="tag ${clsStatusReserva(r.status)}">${r.status}</span></div>`).join('') || '<p class="vazio">Sem reservas ainda.</p>'}</div>
+    <button class="btn-pri" data-acao="novaReservaPara" data-id="${c.id}">+ Reserva para ${esc(c.nome.split(' ')[0])}</button>
+    <button class="btn-sec" style="width:100%;justify-content:center;margin-top:8px" data-acao="editar" data-tipo="clientes" data-id="${c.id}">Editar cliente</button>`;
+}
+function detalhePessoa(p) {
+  const fs = db.faltas.filter(x => x.funcionarioId === p.id).sort((a, b) => b.data.localeCompare(a.data));
+  return `
+    <div class="detalhes-topo"><h2>Equipe</h2><button class="btn-icone" data-acao="fecharDetalhe" aria-label="Fechar detalhes">✕</button></div>
+    <div class="ficha">
+      <div class="avatar-g" style="background:var(--vermelho)">${esc(p.nome[0] || '?')}</div>
+      <h4>${esc(p.nome)}</h4>
+      <span class="tag ${p.vinculo === 'Funcionário fixo' ? 'ok' : 'atencao'}">${esc(p.cargo)} · ${esc(p.vinculo)}</span>
+      <dl>
+        <dt>WhatsApp</dt><dd>${linkWhats(p.telefone)}</dd>
+        <dt>${p.vinculo === 'Funcionário fixo' ? 'Salário' : 'Diária'}</dt><dd>${p.valor ? brl(p.valor) : '—'}</dd>
+        <dt>CPF/CNPJ</dt><dd>${esc(p.documento || '—')}</dd>
+        <dt>Pix</dt><dd>${esc(p.pix || '—')}</dd>
+        <dt>Desde</dt><dd>${p.inicio ? dataBR(p.inicio) : '—'}</dd>
+        <dt>Situação</dt><dd>${p.ativo ? 'Ativo' : 'Inativo'}</dd>
+      </dl>
+    </div>
+    <h3>Faltas e atrasos (${fs.length})</h3>
+    <div class="lista-mini">${fs.map(x => `
+      <div class="item-mini"><span class="icone-orig orig-reserva">${dataCurta(x.data)}</span>
+      <div class="info"><b>${esc(x.tipo)}</b><small>${esc(x.obs || '—')}</small></div></div>`).join('') || '<p class="vazio">Nenhuma ocorrência. 👏</p>'}</div>
+    ${p.ativo ? `<button class="btn-pri" data-acao="faltaPara" data-id="${p.id}">Anotar falta</button>` : ''}
+    <button class="btn-sec" style="width:100%;justify-content:center;margin-top:8px" data-acao="editar" data-tipo="equipe" data-id="${p.id}">Editar cadastro</button>`;
+}
+
+/* ---------- 12. Desenhar a tela ---------- */
+function renderizar() {
+  desenharMenu();
+  const conteudo = document.getElementById('conteudo');
+  const rolagem = conteudo.scrollTop;
+  conteudo.innerHTML = PAGINAS[estado.pagina]();
+  conteudo.scrollTop = rolagem;
+  // No celular as tabelas viram "cartões": cada célula ganha o nome da coluna.
+  conteudo.querySelectorAll('table').forEach(t => {
+    const nomes = [...t.querySelectorAll('thead th')].map(th => th.textContent);
+    t.querySelectorAll('tbody tr').forEach(tr => [...tr.children].forEach((td, i) => { if (nomes[i]) td.dataset.rotulo = nomes[i]; }));
+  });
+  desenharDetalhes();
+  document.getElementById('btnNovoTopo').hidden = !TIPO_DA_PAGINA[estado.pagina];
+}
+const TIPO_DA_PAGINA = { clientes: 'clientes', reservas: 'reservas', cardapio: 'cardapio', estoque: 'estoque', equipe: 'equipe', faltas: 'faltas', faturamento: 'vendas', recebiveis: 'recebiveis', painel: 'vendas' };
+
+/* ---------- 13. Formulário genérico (janela) ---------- */
+const janela = document.getElementById('janela');
+let aoConfirmarJanela = null;
+
+function campoHTML(c, valor, item) {
+  const id = 'campo-' + c.k;
+  const req = c.obrig ? 'required' : '';
+  const rotulo = `<label for="${id}">${c.label}${c.obrig ? ' <span class="obrig">*</span>' : ''}</label>`;
+  const ajuda = c.ajuda ? `<span class="ajuda">${c.ajuda}</span>` : '';
+  let input;
+  if (c.tipo === 'checkbox') {
+    return `<div class="campo check largo"><input type="checkbox" id="${id}" name="${c.k}" ${valor ? 'checked' : ''}><label for="${id}">${c.label}</label></div>`;
+  } else if (c.tipo === 'select') {
+    const ops = (typeof c.opcoes === 'function' ? c.opcoes(item) : c.opcoes).map(o => Array.isArray(o) ? o : [o, o || '—']);
+    input = `<select id="${id}" name="${c.k}" ${req}>${ops.map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(valor ?? '') ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
+  } else if (c.tipo === 'textarea') {
+    input = `<textarea id="${id}" name="${c.k}" ${req}>${esc(valor)}</textarea>`;
+  } else {
+    const extra = c.tipo === 'number' ? `min="${c.min ?? ''}" step="${c.step ?? 'any'}" inputmode="decimal"` : '';
+    input = `<input id="${id}" name="${c.k}" type="${c.tipo}" value="${esc(valor)}" ${req} ${extra}>`;
+  }
+  return `<div class="campo ${c.largo ? 'largo' : ''}">${rotulo}${input}${ajuda}</div>`;
+}
+
+function abrirFormulario(tipo, item, valoresIniciais = {}) {
+  const def = ENT[tipo];
+  const novo = !item;
+  const base = item || {};
+  janela.classList.remove('confirmacao');
+  document.getElementById('janelaTitulo').textContent = (novo ? def.artigo + ' ' : 'Editar ') + def.nome;
+  document.getElementById('janelaOk').textContent = novo ? 'Cadastrar' : 'Salvar alterações';
+  document.getElementById('janelaCorpo').innerHTML = def.campos.map(c => {
+    let v = base[c.k];
+    if (novo) v = valoresIniciais[c.k] ?? (c.padrao ? c.padrao() : (c.tipo === 'select' && !c.obrig ? '' : (c.tipo === 'select' ? (typeof c.opcoes === 'function' ? '' : c.opcoes[0]) : '')));
+    return campoHTML(c, v, item);
+  }).join('');
+  document.getElementById('janelaErro').textContent = '';
+
+  aoConfirmarJanela = () => {
+    const form = document.getElementById('formJanela');
+    const dados = {};
+    for (const c of def.campos) {
+      const el = form.elements[c.k];
+      if (c.tipo === 'checkbox') dados[c.k] = el.checked;
+      else if (c.tipo === 'number') dados[c.k] = el.value === '' ? '' : arred(Number(el.value)); // 2 casas decimais
+      else dados[c.k] = el.value.trim();
+      if (c.obrig && (dados[c.k] === '' || dados[c.k] === null)) { el.focus(); return `Preencha o campo "${c.label}".`; }
+      if (c.tipo === 'number' && el.value !== '' && !Number.isFinite(dados[c.k])) { el.focus(); return `"${c.label}" precisa ser um número.`; }
+      if (c.tipo === 'number' && dados[c.k] !== '' && c.min !== undefined && dados[c.k] < c.min) { el.focus(); return `"${c.label}" deve ser no mínimo ${String(c.min).replace('.', ',')}.`; }
+      if (c.tipo === 'number' && el.validity && el.validity.badInput) { el.focus(); return `"${c.label}" precisa ser um número.`; }
+    }
+    const erro = def.validar && def.validar(dados, item);
+    if (erro) return erro;
+    let registro;
+    if (novo) { registro = { id: novoId(), criadoEm: new Date().toISOString(), ...dados }; db[tipo].push(registro); }
+    else { registro = Object.assign(item, dados); }
+    if (def.depoisSalvar) def.depoisSalvar(registro);
+    salvar();
+    renderizar();
+    avisar(novo ? 'Cadastrado com sucesso!' : 'Alterações salvas!');
+    return null;
+  };
+  janela.showModal();
+  const primeiro = janela.querySelector('.janela-corpo input, .janela-corpo select, .janela-corpo textarea');
+  if (primeiro) primeiro.focus();
+}
+
+function confirmar(titulo, mensagem, textoOk, acao) {
+  janela.classList.add('confirmacao');
+  document.getElementById('janelaTitulo').textContent = titulo;
+  document.getElementById('janelaCorpo').innerHTML = `<p style="margin:0">${mensagem}</p>`;
+  document.getElementById('janelaErro').textContent = '';
+  document.getElementById('janelaOk').textContent = textoOk;
+  aoConfirmarJanela = () => { acao(); return null; };
+  janela.showModal();
+  document.getElementById('janelaOk').focus();
+}
+
+document.getElementById('formJanela').addEventListener('submit', e => {
+  e.preventDefault();
+  if (!aoConfirmarJanela) return janela.close();
+  const erro = aoConfirmarJanela();
+  if (erro) { document.getElementById('janelaErro').textContent = erro; return; }
+  aoConfirmarJanela = null;
+  janela.close();
+});
+
+/* ---------- 14. Avisos rápidos ---------- */
+let timerAviso;
+function avisar(msg, erro = false) {
+  const el = document.getElementById('aviso');
+  el.textContent = msg;
+  el.className = 'aviso mostrar' + (erro ? ' erro' : '');
+  clearTimeout(timerAviso);
+  timerAviso = setTimeout(() => (el.className = 'aviso'), 2600);
+}
+
+/* ---------- 15. Ações dos botões ---------- */
+function irPara(pagina) {
+  if (!PAGINAS[pagina]) pagina = 'painel';
+  estado.pagina = pagina;
+  estado.busca = '';
+  document.getElementById('busca').value = '';
+  document.body.classList.remove('menu-aberto');
+  if (location.hash !== '#' + pagina) history.replaceState(null, '', '#' + pagina);
+  renderizar();
+  document.getElementById('conteudo').scrollTop = 0;
+  window.scrollTo(0, 0);
+}
+function marcarRecebido(r, sim) {
+  r.recebido = sim;
+  r.dataRecebido = sim ? hoje() : '';
+}
+
+const ACOES = {
+  ir: el => irPara(el.dataset.pagina),
+  abrirMenu: () => document.body.classList.add('menu-aberto'),
+  fecharMenu: () => document.body.classList.remove('menu-aberto'),
+  novo: el => abrirFormulario(el.dataset.tipo),
+  novoDaPagina: () => TIPO_DA_PAGINA[estado.pagina] && abrirFormulario(TIPO_DA_PAGINA[estado.pagina]),
+  editar: el => { const item = buscarPor(el.dataset.tipo, el.dataset.id); if (item) abrirFormulario(el.dataset.tipo, item); },
+  excluir: el => {
+    const tipo = el.dataset.tipo, item = buscarPor(tipo, el.dataset.id);
+    if (!item) return;
+    const def = ENT[tipo];
+    const extra = def.avisoExcluir ? def.avisoExcluir(item) : '';
+    const nome = item.nome || (tipo === 'reservas' ? `a reserva de ${nomeCliente(item.clienteId)} em ${dataBR(item.data)}` : tipo === 'faltas' ? `a ocorrência de ${nomePessoa(item.funcionarioId)} em ${dataBR(item.data)}` : tipo === 'vendas' ? `o lançamento de ${brl(item.valor)} em ${dataBR(item.data)}` : `o pagamento de ${brl(item.valor)}`);
+    confirmar('Excluir?', `Tem certeza que deseja excluir <b>${esc(nome)}</b>? ${esc(extra)}<br><br>Essa ação não pode ser desfeita.`, 'Sim, excluir', () => {
+      if (def.aoExcluir) def.aoExcluir(item);
+      db[tipo] = db[tipo].filter(x => x.id !== item.id);
+      if (estado.selecionado && estado.selecionado.id === item.id) estado.selecionado = null;
+      salvar(); renderizar(); avisar('Excluído.');
+    });
+  },
+  detalhe: el => {
+    estado.selecionado = { tipo: el.dataset.tipo, id: el.dataset.id };
+    desenharDetalhes();
+    if (window.innerWidth <= 1240) document.getElementById('detalhes').scrollIntoView({ behavior: 'smooth' });
+  },
+  fecharDetalhe: () => { estado.selecionado = null; desenharDetalhes(); },
+  novaReservaPara: el => abrirFormulario('reservas', null, { clienteId: el.dataset.id }),
+  faltaPara: el => abrirFormulario('faltas', null, { funcionarioId: el.dataset.id }),
+  irReservasHoje: () => { estado.filtros.resQuando = 'dia'; estado.filtros.resDia = hoje(); irPara('reservas'); },
+  periodo: el => { estado.periodo = el.dataset.valor; renderizar(); },
+  filtro: el => { estado.filtros[el.dataset.chave] = el.dataset.valor; renderizar(); },
+  alternarPrato: el => {
+    const p = buscarPor('cardapio', el.dataset.id); if (!p) return;
+    p.disponivel = !p.disponivel; salvar(); renderizar();
+    avisar(`${p.nome}: ${p.disponivel ? 'disponível' : 'esgotado'}.`);
+  },
+  ajustarEstoque: el => {
+    const i = buscarPor('estoque', el.dataset.id); if (!i) return;
+    const nova = arred(Number(i.quantidade) + Number(el.dataset.valor));
+    if (nova < 0) return avisar('A quantidade não pode ficar negativa.', true);
+    i.quantidade = nova; salvar(); renderizar();
+  },
+  marcarRecebido: el => { const r = buscarPor('recebiveis', el.dataset.id); if (!r) return; marcarRecebido(r, true); salvar(); renderizar(); avisar(`${brl(r.valor)} marcado como recebido.`); },
+  desfazerRecebido: el => { const r = buscarPor('recebiveis', el.dataset.id); if (!r) return; marcarRecebido(r, false); salvar(); renderizar(); avisar('Voltou para pendente.'); },
+  receberVencidos: () => {
+    // Usa exatamente a lista que está na tela (respeita abas, origem e busca).
+    const h = hoje();
+    const alvo = listaRecebiveis().filter(r => !r.recebido && r.dataPrevista <= h);
+    confirmar('Marcar como recebidos?', `${alvo.length} pagamento(s) com previsão até hoje, somando <b>${brl(soma(alvo, r => r.valor))}</b>, serão marcados como recebidos. Confira no extrato antes!`, 'Marcar todos', () => {
+      alvo.forEach(r => marcarRecebido(r, true)); salvar(); renderizar(); avisar(`${alvo.length} pagamento(s) marcados.`);
+    });
+  },
+  fecharJanela: () => { aoConfirmarJanela = null; janela.close(); },
+  exportar: () => {
+    const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `crm-di-italia-${hoje()}.json`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    avisar('Cópia baixada.');
+  },
+  importar: () => document.getElementById('arquivoImportar').click(),
+  exemplo: () => confirmar('Recarregar exemplo?', 'Isso <b>substitui todos os dados atuais</b> pelos dados de exemplo. Baixe uma cópia antes se precisar.', 'Recarregar', () => {
+    db = dadosDeExemplo(); salvar(); irPara('painel'); avisar('Dados de exemplo carregados.');
+  }),
+  apagarTudo: () => confirmar('Apagar tudo?', 'Todos os clientes, reservas, estoque, equipe e lançamentos serão apagados <b>deste navegador</b>. As configurações são mantidas.', 'Apagar tudo', () => {
+    const cfg = db.config; db = bancoVazio(); db.config = cfg; salvar(); irPara('painel'); avisar('Dados apagados.');
+  })
+};
+
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-acao]');
+  if (!el || el.disabled) return;
+  // Clique num link (WhatsApp) dentro de uma linha clicável: deixa o link funcionar.
+  if (e.target.closest('a') && el.contains(e.target.closest('a'))) return;
+  const acao = ACOES[el.dataset.acao];
+  if (acao) { e.preventDefault(); acao(el, e); }
+});
+
+// Fecha a janela ao clicar fora dela.
+janela.addEventListener('click', e => { if (e.target === janela) { aoConfirmarJanela = null; janela.close(); } });
+
+// Mudanças em filtros, configurações e situação da reserva.
+document.addEventListener('change', e => {
+  const el = e.target;
+  if (el.dataset.filtro) {
+    estado.filtros[el.dataset.filtro] = el.type === 'checkbox' ? (el.checked ? '1' : '') : el.value;
+    renderizar();
+  } else if (el.dataset.config) {
+    const v = Number(el.value);
+    const [g, k] = el.dataset.config.split('.');
+    let erro = '';
+    if (el.value === '' || !Number.isFinite(v) || v < 0) erro = 'Use um número maior ou igual a zero.';
+    else if (g === 'taxas' && v > 100) erro = 'A taxa deve ficar entre 0 e 100%.';
+    else if (g === 'prazos' && (!Number.isInteger(v) || v > 365)) erro = 'O prazo deve ser um número inteiro de dias (0 a 365).';
+    if (erro) { avisar(erro, true); renderizar(); return; }
+    if (k) db.config[g][k] = v; else db.config[g] = v;
+    salvar(); avisar('Configuração salva.');
+  } else if (el.dataset.acaoMudar === 'statusReserva') {
+    const r = buscarPor('reservas', el.dataset.id);
+    if (!r) return;
+    if (el.value !== 'Cancelada' && r.mesa) {
+      const choque = db.reservas.find(x => x.id !== r.id && x.status !== 'Cancelada' && x.data === r.data && x.hora === r.hora && normMesa(x.mesa) === normMesa(r.mesa));
+      if (choque) { avisar(`A mesa ${r.mesa} já está reservada nesse horário.`, true); renderizar(); return; }
+    }
+    r.status = el.value; salvar(); renderizar(); avisar(`Reserva: ${r.status}.`);
+  }
+});
+
+// Busca do topo: filtra a lista da página atual enquanto você digita.
+document.getElementById('busca').addEventListener('input', e => { estado.busca = e.target.value; renderizar(); });
+
+// Confere se cada registro da cópia tem datas e valores válidos.
+function validarCopia(d) {
+  const ehData = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
+  const ehNum = v => Number.isFinite(Number(v)) && v !== '' && v !== null;
+  const regras = {
+    clientes: x => typeof x.nome === 'string' && x.nome,
+    reservas: x => ehData(x.data) && typeof x.hora === 'string' && ehNum(x.pessoas),
+    cardapio: x => typeof x.nome === 'string' && ehNum(x.preco),
+    estoque: x => typeof x.nome === 'string' && ehNum(x.quantidade),
+    equipe: x => typeof x.nome === 'string' && x.nome,
+    faltas: x => ehData(x.data) && x.funcionarioId,
+    vendas: x => ehData(x.data) && ehNum(x.valor),
+    recebiveis: x => ehData(x.dataPrevista) && ehNum(x.valor)
+  };
+  for (const [lista, ok] of Object.entries(regras)) {
+    const i = d[lista].findIndex(x => !x || typeof x !== 'object' || !x.id || !ok(x));
+    if (i >= 0) throw new Error(`registro ${i + 1} de "${lista}" está incompleto ou com data/valor inválido`);
+  }
+}
+
+// Restaurar de uma cópia (.json).
+document.getElementById('arquivoImportar').addEventListener('change', async e => {
+  const arq = e.target.files[0];
+  e.target.value = '';
+  if (!arq) return;
+  try {
+    const dados = JSON.parse(await arq.text());
+    const listas = ['clientes', 'reservas', 'cardapio', 'estoque', 'equipe', 'faltas', 'vendas', 'recebiveis'];
+    if (!dados || typeof dados !== 'object' || !listas.every(k => Array.isArray(dados[k]))) throw new Error('arquivo não parece uma cópia do CRM');
+    validarCopia(dados);
+    confirmar('Restaurar cópia?', `A cópia tem ${dados.clientes.length} clientes, ${dados.reservas.length} reservas e ${dados.vendas.length} lançamentos. Ela vai <b>substituir</b> os dados atuais.`, 'Restaurar', () => {
+      localStorage.setItem(CHAVE, JSON.stringify({ ...dados, versao: dados.versao || 1 }));
+      carregar(); irPara('painel'); avisar('Cópia restaurada!');
+    });
+  } catch (err) { avisar('Não foi possível ler o arquivo: ' + err.message, true); }
+});
+
+// Dica (tooltip) do gráfico.
+const dica = document.getElementById('dica');
+document.addEventListener('mousemove', e => {
+  const alvo = e.target.closest && e.target.closest('[data-dica]');
+  if (!alvo) { dica.hidden = true; return; }
+  dica.innerHTML = alvo.dataset.dica;
+  dica.hidden = false;
+  const x = Math.min(e.clientX + 14, window.innerWidth - dica.offsetWidth - 8);
+  dica.style.left = x + 'px';
+  dica.style.top = (e.clientY - dica.offsetHeight - 12) + 'px';
+});
+
+// Atalho: tecla "/" foca a busca.
+document.addEventListener('keydown', e => {
+  if (e.key === '/' && !janela.open && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); document.getElementById('busca').focus(); }
+});
+window.addEventListener('hashchange', () => { const p = location.hash.slice(1); if (p && p !== estado.pagina) irPara(p); });
+// Se outra aba mudar os dados, atualiza esta também.
+window.addEventListener('storage', e => { if (e.key === CHAVE) { carregar(); renderizar(); } });
+
+/* ---------- 16. Dados de exemplo (para você ver o CRM funcionando) ---------- */
+function dadosDeExemplo() {
+  const d = bancoVazio();
+  const h = hoje();
+  let semente = 7;
+  const aleat = () => ((semente = (semente * 16807) % 2147483647) / 2147483647);
+  const id = () => novoId();
+
+  const clientes = [
+    ['Mariana Costa', '(21) 98811-2233', 'mariana.costa@email.com', '1988-12-18', 'Instagram', 'Prefere mesa perto da fonte. Ama tiramisù.'],
+    ['Ricardo Almeida', '(21) 99702-4411', 'ricardo.a@email.com', '1979-03-02', 'Indicação', 'Vinho tinto seco, sempre o Chianti.'],
+    ['Fernanda e Paulo Souza', '(21) 98123-5566', '', '1990-07-21', 'Google', 'Vêm com 2 crianças: separar cadeirão.'],
+    ['Juliana Martins', '(21) 97456-8899', 'ju.martins@email.com', '1995-12-29', 'Instagram', 'Alergia a camarão.'],
+    ['Antônio Ferreira', '(21) 99234-7788', '', '1962-05-14', 'Passou na frente', 'Cliente da casa desde a inauguração.'],
+    ['Camila Rocha', '(21) 98567-1122', 'camila.rocha@email.com', '1993-09-08', 'iFood', 'Conheceu pelo delivery. Vegetariana.'],
+    ['Eduardo Lima', '(21) 99876-3344', 'edu.lima@email.com', '1985-01-25', 'Indicação', 'Faz reuniões de negócios no almoço.'],
+    ['Patrícia Gomes', '(21) 98345-6677', '', '1971-12-05', 'Instagram', '']
+  ].map(([nome, telefone, email, aniversario, origem, preferencias]) => ({ id: id(), nome, telefone, email, aniversario, origem, preferencias }));
+  d.clientes = clientes;
+
+  const resv = [
+    [0, 0, '20:00', 2, '7', 'Confirmada', 'Jantar romântico'], [1, 0, '20:30', 4, '12', 'Confirmada', ''],
+    [2, 0, '19:30', 5, 'Varanda 2', 'Pendente', 'Família'], [3, 1, '21:00', 2, '4', 'Confirmada', 'Aniversário'],
+    [4, 2, '13:00', 3, '10', 'Pendente', ''], [6, 3, '12:30', 6, '15', 'Confirmada', 'Negócios'],
+    [5, 5, '20:00', 8, 'Salão VIP', 'Pendente', 'Aniversário'], [7, -2, '20:00', 2, '7', 'Concluída', ''],
+    [0, -9, '21:00', 2, '3', 'Concluída', ''], [1, -5, '20:00', 3, '12', 'Cancelada', ''], [4, -14, '13:00', 2, '10', 'Concluída', '']
+  ];
+  d.reservas = resv.map(([c, dia, hora, pessoas, mesa, status, ocasiao]) => ({ id: id(), clienteId: clientes[c].id, data: somaDias(h, dia), hora, pessoas, mesa, status, ocasiao, obs: '' }));
+
+  d.cardapio = [
+    ['Bruschetta da Nonna', 'Entradas', 32, 'Pão italiano, tomate, manjericão e azeite extravirgem.', true],
+    ['Burrata com tomates confit', 'Entradas', 58, 'Burrata cremosa, pesto e torradas.', true],
+    ['Antepasto Di Itália', 'Entradas', 69, 'Seleção de frios, queijos, azeitonas e berinjela.', true],
+    ['Fettuccine Alfredo', 'Massas', 64, 'Massa fresca ao molho de manteiga e parmesão.', true],
+    ['Spaghetti alla Carbonara', 'Massas', 68, 'Guanciale, pecorino, gema e pimenta-do-reino.', true],
+    ['Lasanha à Bolonhesa', 'Massas', 72, 'Camadas de massa fresca, ragù e bechamel.', true],
+    ['Pizza Margherita', 'Pizzas', 62, 'Molho de tomate, muçarela de búfala e manjericão.', true],
+    ['Pizza Calabresa', 'Pizzas', 59, 'Calabresa artesanal, cebola roxa e azeitonas.', true],
+    ['Pizza Quattro Formaggi', 'Pizzas', 68, 'Muçarela, gorgonzola, parmesão e provolone.', false],
+    ['Risoto de Funghi', 'Risotos', 78, 'Arroz arbóreo, funghi secchi e parmesão.', true],
+    ['Filé ao Molho Madeira', 'Carnes', 89, 'Medalhão de filé com fettuccine na manteiga.', true],
+    ['Tiramisù', 'Sobremesas', 29, 'Clássico italiano com café e mascarpone.', true],
+    ['Panna Cotta', 'Sobremesas', 26, 'Com calda de frutas vermelhas.', true],
+    ['Água com gás', 'Bebidas', 7, '500 ml.', true],
+    ['Chianti DOCG (garrafa)', 'Vinhos', 149, 'Toscana, Sangiovese.', true]
+  ].map(([nome, categoria, preco, descricao, disponivel]) => ({ id: id(), nome, categoria, preco, descricao, disponivel }));
+
+  d.estoque = [
+    ['Farinha tipo 00', 'Massas e farinhas', 'kg', 42, 20, 9.8, 'Distribuidora Molino'],
+    ['Muçarela de búfala', 'Laticínios', 'kg', 3.5, 5, 68, 'Laticínios Serra'],
+    ['Parmesão', 'Laticínios', 'kg', 6, 3, 89, 'Laticínios Serra'],
+    ['Creme de leite', 'Laticínios', 'L', 12, 6, 14, 'Atacadão'],
+    ['Filé mignon', 'Carnes', 'kg', 8, 6, 79, 'Açougue Central'],
+    ['Guanciale', 'Carnes', 'kg', 0, 1, 120, 'Empório Itália'],
+    ['Tomate italiano', 'Hortifrúti', 'kg', 15, 10, 8.5, 'CEASA'],
+    ['Manjericão fresco', 'Hortifrúti', 'pct', 4, 6, 4, 'CEASA'],
+    ['Polpa de tomate San Marzano', 'Molhos e conservas', 'un', 30, 12, 18, 'Empório Itália'],
+    ['Arroz arbóreo', 'Massas e farinhas', 'kg', 10, 5, 32, 'Empório Itália'],
+    ['Azeite extravirgem', 'Molhos e conservas', 'L', 5, 4, 62, 'Empório Itália'],
+    ['Chianti DOCG', 'Vinhos', 'garrafa', 14, 6, 82, 'Importadora Vino'],
+    ['Água com gás 500 ml', 'Bebidas', 'un', 96, 48, 1.9, 'Atacadão'],
+    ['Embalagem de pizza', 'Descartáveis', 'un', 60, 100, 1.2, 'Embalagens RJ']
+  ].map(([nome, categoria, unidade, quantidade, minimo, custo, fornecedor]) => ({ id: id(), nome, categoria, unidade, quantidade, minimo, custo, fornecedor }));
+
+  d.equipe = [
+    ['Giovanni Rossi', 'Gerente', 'Funcionário fixo', '(21) 99111-2020', 4800, '2021-03-01'],
+    ['Lúcia Batista', 'Maître', 'Funcionário fixo', '(21) 99222-3030', 3600, '2022-01-10'],
+    ['Marcos Vieira', 'Garçom', 'Funcionário fixo', '(21) 99333-4040', 2100, '2023-05-15'],
+    ['Ana Clara Dias', 'Garçom', 'Prestador de serviço', '(21) 99444-5050', 150, '2025-11-01'],
+    ['Rafael Nunes', 'Garçom', 'Prestador de serviço', '(21) 99555-6060', 150, '2026-02-20'],
+    ['Sérgio Pacheco', 'Pizzaiolo', 'Funcionário fixo', '(21) 99666-7070', 3200, '2021-03-01'],
+    ['Teresa Moura', 'Cozinheiro(a)', 'Funcionário fixo', '(21) 99777-8080', 3000, '2022-08-01'],
+    ['Diego Santana', 'Maître', 'Prestador de serviço', '(21) 99888-9090', 220, '2026-06-01']
+  ].map(([nome, cargo, vinculo, telefone, valor, inicio]) => ({ id: id(), nome, cargo, vinculo, telefone, valor, inicio, documento: '', pix: '', ativo: true }));
+
+  const eq = d.equipe;
+  d.faltas = [
+    [2, -3, 'Atraso', 'Chegou 35 min atrasado (ônibus).'], [3, -6, 'Falta', 'Não avisou.'],
+    [6, -10, 'Falta justificada', 'Atestado médico.'], [4, -1, 'Saída antecipada', 'Problema familiar.'],
+    [2, -35, 'Falta', '']
+  ].map(([p, dia, tipo, obs]) => ({ id: id(), funcionarioId: eq[p].id, data: somaDias(h, dia), tipo, obs }));
+
+  // Faturamento: um lançamento por forma de pagamento em cada dia aberto (terça a domingo).
+  const prazos = d.config.prazos, taxas = d.config.taxas;
+  for (let i = 420; i >= 0; i--) {
+    const dia = somaDias(h, -i);
+    const sem = deISO(dia).getDay();
+    if (sem === 1) continue; // segunda: fechado
+    const fds = sem === 0 || sem === 5 || sem === 6 ? 1.7 : 1;
+    const sazonal = 1 + 0.12 * Math.sin((deISO(dia).getMonth() / 12) * Math.PI * 2);
+    const base = 2600 * fds * sazonal;
+    const partes = [['Salão', 'Crédito', 0.36], ['Salão', 'Débito', 0.16], ['Salão', 'Pix', 0.14], ['Salão', 'Dinheiro', 0.05], ['iFood', 'Repasse iFood', 0.17], ['99Food', 'Repasse 99Food', 0.07], ['Delivery próprio', 'Pix', 0.05]];
+    for (const [canal, forma, peso] of partes) {
+      const valor = arred(base * peso * (0.75 + aleat() * 0.5));
+      d.vendas.push({ id: id(), data: dia, canal, forma, valor, obs: '' });
+    }
+  }
+  // Gera os pagamentos a receber (como o app faz a cada lançamento).
+  const db0 = db; db = d;
+  d.vendas.forEach(sincronizarRecebivel);
+  db = db0;
+  // O que já passou da data é considerado recebido, menos dois atrasados de propósito.
+  let atrasadosDeProposito = 0;
+  d.recebiveis.forEach(r => {
+    if (r.dataPrevista < h) {
+      if (atrasadosDeProposito < 2 && r.origem === 'iFood' && diasEntre(r.dataPrevista, h) <= 3) { atrasadosDeProposito++; return; }
+      r.recebido = true; r.dataRecebido = r.dataPrevista;
+    }
+  });
+  // Mantém só os últimos 120 dias de recebidos para o arquivo não ficar enorme.
+  d.recebiveis = d.recebiveis.filter(r => !r.recebido || r.dataPrevista >= somaDias(h, -120));
+  void prazos; void taxas;
+  return d;
+}
+
+/* ---------- 17. Início ---------- */
+document.querySelectorAll('[data-ico]').forEach(el => { el.outerHTML = ico(el.dataset.ico); });
+carregar();
+irPara(location.hash.slice(1) || 'painel');
