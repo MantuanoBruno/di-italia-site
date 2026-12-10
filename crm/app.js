@@ -233,6 +233,20 @@ function proximoNumeroPedido() {
   if (c.dataNumero !== hoje()) { c.dataNumero = hoje(); c.proximoNumero = 1; }
   return c.proximoNumero++;
 }
+// Formas de pagamento que cada tipo de pedido aceita.
+const formasDoTipo = t => (t === 'iFood' ? ['Repasse iFood'] : t === '99Food' ? ['Repasse 99Food'] : ['Dinheiro', 'Pix', 'Débito', 'Crédito']);
+// Tipos que a tela "Novo pedido" oferece.
+const TIPOS_NOVO_PEDIDO = ['Balcão'];
+// Rascunho = o pedido sendo montado, antes de confirmar. Fica só na memória da tela.
+function novoRascunho(tipo = 'Balcão') {
+  return {
+    tipo, clienteId: '', nomeAvulso: '', telefoneAvulso: '',
+    endereco: { rua: '', numeroCasa: '', complemento: '', referencia: '', bairroId: '' },
+    itens: [], taxaEntrega: 0, valorEntregador: 0, desconto: 0, acrescimo: 0, motivoAjuste: '',
+    forma: formasDoTipo(tipo)[0], forma2: '', valor2: 0, trocoPara: 0, obs: '', editandoId: ''
+  };
+}
+const rasc = () => (estado.rascunho ||= novoRascunho());
 
 /* ---------- 6. Definição de cada cadastro (campos do formulário) ---------- */
 // Cada "entidade" descreve: nome, campos do formulário e regras extras.
@@ -449,7 +463,8 @@ const estado = {
   busca: '',
   periodo: 'dia',
   filtros: {},
-  selecionado: null // { tipo: 'clientes' | 'equipe', id }
+  selecionado: null, // { tipo: 'clientes' | 'equipe' | 'pedidos', id }
+  rascunho: null     // o pedido que está sendo montado na tela "Novo pedido"
 };
 const f = (k, padrao) => (estado.filtros[k] ?? padrao);
 function filtrarBusca(tipo, lista) {
@@ -950,6 +965,27 @@ const PAGINAS = {
       tabela(['Pedido', 'Cliente', 'Pagamento', '#Total', 'Situação'], linhasFim, 'Nenhum pedido encerrado nesse dia.');
   },
 
+  novoPedido() {
+    const r = rasc();
+    const cat = f('npCat', '');
+    const lista = filtrarBusca('cardapio', db.cardapio.filter(p => !cat || p.categoria === cat))
+      .sort((a, b) => CATS_CARDAPIO.indexOf(a.categoria) - CATS_CARDAPIO.indexOf(b.categoria) || a.nome.localeCompare(b.nome));
+    const chips = [['', 'Todos', '🇮🇹'], ...CATS_CARDAPIO.filter(c => db.cardapio.some(p => p.categoria === c)).map(c => [c, c, EMOJI_CAT[c]])];
+    const editando = r.editandoId && buscarPor('pedidos', r.editandoId);
+    calcularTotais(r);
+    return tituloPagina(editando ? `Editar pedido nº ${editando.numero}` : 'Novo pedido', 'Clique nos pratos para colocar no pedido. O resumo fica à direita.', `<button class="btn-sec" data-acao="ir" data-pagina="pedidos">← Voltar ao quadro</button>`) +
+      `<div class="chips">${chips.map(([k, t, e]) => `<button class="chip ${cat === k ? 'ativo' : ''}" data-acao="filtro" data-chave="npCat" data-valor="${k}"><b>${e}</b>${t}</button>`).join('')}</div>` +
+      (lista.length ? `<div class="grade-add">${lista.map(p => {
+        const noPedido = soma(r.itens.filter(i => i.pratoId === p.id), i => i.qtd);
+        return `<button class="prato-add" data-acao="addItem" data-id="${p.id}" ${p.disponivel ? '' : 'disabled'}>
+          <span class="selo-cat" aria-hidden="true">${EMOJI_CAT[p.categoria] || '🍽️'}</span>
+          <span class="info"><b>${esc(p.nome)}</b><small>${p.disponivel ? brl(p.preco) : 'Esgotado'}</small></span>
+          ${noPedido ? `<span class="no-pedido">${num(noPedido)}</span>` : '<span class="mais">+</span>'}
+        </button>`;
+      }).join('')}</div>` : tabela([], [], 'Nenhum prato encontrado.')) +
+      `<button class="barra-carrinho" data-acao="verCarrinho">Ver pedido · ${num(qtdItens(r))} item(ns) · <b>${brl(r.total)}</b></button>`;
+  },
+
   bairros() {
     const lista = filtrarBusca('bairros', [...db.bairros]).sort((a, b) => a.nome.localeCompare(b.nome));
     const ativos = db.bairros.filter(b => b.ativo);
@@ -1012,6 +1048,7 @@ const valorPainel = v => (valoresOcultos ? 'R$ •••••' : brl(v));
 function desenharDetalhes() {
   const el = document.getElementById('detalhes');
   const s = estado.selecionado;
+  if (estado.pagina === 'novoPedido') return (el.innerHTML = carrinhoHTML(rasc()));
   if (s && s.tipo === 'clientes' && buscarPor('clientes', s.id)) return (el.innerHTML = detalheCliente(buscarPor('clientes', s.id)));
   if (s && s.tipo === 'equipe' && buscarPor('equipe', s.id)) return (el.innerHTML = detalhePessoa(buscarPor('equipe', s.id)));
   if (s && s.tipo === 'pedidos' && buscarPor('pedidos', s.id)) return (el.innerHTML = detalhePedido(buscarPor('pedidos', s.id)));
@@ -1123,6 +1160,109 @@ function detalhePedido(p) {
     <h3>Linha do tempo</h3>
     <div class="resumo-linhas" style="border:0;margin:0;padding:0">${STATUS_PEDIDO.filter(st => p.horarios && p.horarios[st]).map(st => linhaTotal(st, horaDe(p.horarios[st]))).join('')}</div>`;
 }
+// O "carrinho" do Novo pedido, no painel da direita.
+function carrinhoHTML(r) {
+  calcularTotais(r);
+  const formas = formasDoTipo(r.tipo);
+  const campo = (rotulo, html, cls = '') => `<div class="campo ${cls}"><label>${rotulo}</label>${html}</div>`;
+  const inp = (k, tipo = 'text', extra = '') => `<input type="${tipo}" data-rasc="${k}" value="${tipo === 'number' && !Number(r[k]) ? '' : esc(r[k] ?? '')}" ${extra.includes('placeholder') ? '' : `placeholder="${tipo === 'number' ? '0,00' : ''}"`} ${tipo === 'number' ? 'min="0" step="0.01" inputmode="decimal"' : ''} ${extra}>`;
+  return `
+    <div class="detalhes-topo"><h2>${r.editandoId ? 'Editando' : 'Pedido'}</h2>${r.itens.length || r.editandoId ? `<button class="link" data-acao="limparPedido">${r.editandoId ? 'descartar edição' : 'limpar'}</button>` : ''}</div>
+    ${r.editandoId ? '' : `<div class="abas abas-tipo">${TIPOS_NOVO_PEDIDO.map(t => `<button class="${r.tipo === t ? 'ativo' : ''}" data-acao="tipoPedido" data-valor="${t}">${t}</button>`).join('')}</div>`}
+    <div class="carrinho">
+      ${clienteDoCarrinhoHTML(r, campo, inp)}
+      <h3>Itens</h3>
+      <div class="lista-mini">${r.itens.map((i, n) => `
+        <div class="item-carrinho">
+          <div class="linha1"><b>${esc(i.nome)}</b><span class="val">${brl(i.preco * i.qtd)}</span></div>
+          <div class="linha2">
+            <span class="qtd"><button class="btn-bola verde" data-acao="qtdItem" data-i="${n}" data-valor="-1" aria-label="Diminuir">−</button><span>${num(i.qtd)}</span><button class="btn-bola" data-acao="qtdItem" data-i="${n}" data-valor="1" aria-label="Aumentar">+</button></span>
+            <input type="text" placeholder="Observação (ex.: sem cebola)" data-rasc-item="obs" data-i="${n}" value="${esc(i.obs)}" aria-label="Observação do item">
+          </div>
+        </div>`).join('') || '<p class="vazio" style="padding:14px">Clique nos pratos ao lado para adicionar.</p>'}</div>
+      <h3>Pagamento</h3>
+      <div class="grade-2">
+        ${campo('Desconto (R$)', inp('desconto', 'number'))}
+        ${campo('Acréscimo (R$)', inp('acrescimo', 'number'))}
+        ${Number(r.desconto) || Number(r.acrescimo) ? campo('Motivo do desconto/acréscimo', inp('motivoAjuste', 'text', 'placeholder="Obrigatório"'), 'largo') : ''}
+        ${campo(r.forma2 ? 'Forma 1' : 'Forma de pagamento', `<select data-rasc="forma">${formas.map(x => `<option ${x === r.forma ? 'selected' : ''}>${x}</option>`).join('')}</select>`)}
+        ${r.forma === 'Dinheiro' || r.forma2 === 'Dinheiro' ? campo('Troco para (R$)', inp('trocoPara', 'number', 'placeholder="Ex.: 100"')) : ''}
+        ${r.forma2 ? campo('Forma 2', `<select data-rasc="forma2">${['', ...formas].map(x => `<option value="${x}" ${x === r.forma2 ? 'selected' : ''}>${x || '(não dividir)'}</option>`).join('')}</select>`) + campo('Valor na forma 2 (R$)', inp('valor2', 'number')) : ''}
+        ${formas.length > 1 && !r.forma2 ? `<button class="link-novo largo" data-acao="dividirPagamento">+ Dividir em duas formas de pagamento</button>` : ''}
+        ${campo('Observação do pedido', `<textarea data-rasc="obs" rows="2" placeholder="Ex.: entregar no portão de trás">${esc(r.obs)}</textarea>`, 'largo')}
+      </div>
+      <div class="resumo-linhas" id="carrinhoTotais">${totaisCarrinhoHTML(r)}</div>
+      <button class="btn-pri" data-acao="confirmarPedido">${r.editandoId ? 'Salvar alterações' : 'Confirmar pedido'}</button>
+    </div>`;
+}
+function clienteDoCarrinhoHTML(r, campo, inp) {
+  return `<div class="grade-2">${campo('Nome para chamar (opcional)', inp('nomeAvulso', 'text', 'placeholder="Ex.: Marcela"'))}${campo('Telefone (opcional)', inp('telefoneAvulso', 'tel'))}</div>`;
+}
+function totaisCarrinhoHTML(r) {
+  calcularTotais(r);
+  const l = (a, b, cls = '') => `<div class="${cls}"><span>${a}</span><span>${b}</span></div>`;
+  const dinheiro = r.forma === 'Dinheiro' ? r.total - (r.forma2 ? Number(r.valor2) || 0 : 0) : r.forma2 === 'Dinheiro' ? Number(r.valor2) || 0 : 0;
+  return l(`Itens (${num(qtdItens(r))})`, brl(r.subtotal)) +
+    (Number(r.taxaEntrega) ? l('Taxa de entrega', brl(r.taxaEntrega)) : '') +
+    (Number(r.acrescimo) ? l('Acréscimo', brl(r.acrescimo)) : '') +
+    (Number(r.desconto) ? l('Desconto', '− ' + brl(r.desconto)) : '') +
+    l('Total', brl(r.total), 'total') +
+    (r.forma2 ? l(esc(r.forma), brl(r.total - (Number(r.valor2) || 0))) + l(esc(r.forma2), brl(r.valor2)) : '') +
+    (Number(r.trocoPara) > dinheiro && dinheiro > 0 ? l('Troco a levar', brl(Number(r.trocoPara) - dinheiro)) : '');
+}
+// Confere o rascunho e transforma em pedido de verdade.
+function confirmarRascunho() {
+  const r = rasc();
+  calcularTotais(r);
+  if (!r.itens.length) return 'Coloque pelo menos um item no pedido.';
+  if (r.itens.some(i => !(Number(i.qtd) > 0))) return 'Há item com quantidade inválida.';
+  for (const k of ['desconto', 'acrescimo', 'trocoPara', 'valor2', 'taxaEntrega']) if (!(Number(r[k] || 0) >= 0)) return 'Os valores não podem ser negativos.';
+  if (Number(r.desconto) > r.subtotal + Number(r.taxaEntrega || 0) + Number(r.acrescimo || 0)) return 'O desconto é maior que o valor do pedido.';
+  if ((Number(r.desconto) || Number(r.acrescimo)) && !String(r.motivoAjuste).trim()) return 'Escreva o motivo do desconto ou do acréscimo.';
+  if (!(r.total > 0)) return 'O total do pedido precisa ser maior que zero.';
+  const erroCliente = validarClienteDoRascunho(r);
+  if (erroCliente) return erroCliente;
+  let pagamentos = [{ forma: r.forma, valor: r.total }];
+  if (r.forma2) {
+    const v2 = arred(Number(r.valor2) || 0);
+    if (r.forma2 === r.forma) return 'As duas formas de pagamento são iguais. Escolha formas diferentes ou não divida.';
+    if (!(v2 > 0) || v2 >= r.total) return 'O valor da forma 2 precisa ser maior que zero e menor que o total.';
+    pagamentos = [{ forma: r.forma, valor: arred(r.total - v2) }, { forma: r.forma2, valor: v2 }];
+  }
+  const emDinheiro = soma(pagamentos.filter(x => x.forma === 'Dinheiro'), x => x.valor);
+  if (Number(r.trocoPara) && !emDinheiro) r.trocoPara = 0;
+  if (Number(r.trocoPara) && Number(r.trocoPara) < emDinheiro) return `O "troco para" (${brl(r.trocoPara)}) é menor que o valor em dinheiro (${brl(emDinheiro)}).`;
+  const agora = new Date();
+  const dados = {
+    tipo: r.tipo, clienteId: r.clienteId, nomeAvulso: String(r.nomeAvulso).trim(), telefoneAvulso: String(r.telefoneAvulso).trim(),
+    endereco: r.tipo === 'Delivery' ? { ...r.endereco } : null,
+    itens: r.itens.map(i => ({ ...i, obs: String(i.obs || '').trim() })),
+    taxaEntrega: arred(Number(r.taxaEntrega) || 0), valorEntregador: arred(Number(r.valorEntregador) || 0),
+    desconto: arred(Number(r.desconto) || 0), acrescimo: arred(Number(r.acrescimo) || 0), motivoAjuste: String(r.motivoAjuste).trim(),
+    pagamentos, trocoPara: arred(Number(r.trocoPara) || 0), obs: String(r.obs).trim()
+  };
+  calcularTotais(dados);
+  let p = r.editandoId && buscarPor('pedidos', r.editandoId);
+  if (p) Object.assign(p, dados);
+  else {
+    const min = r.tipo === 'Balcão' ? db.config.tempoRetirada : db.config.tempoEntrega;
+    p = { id: novoId(), numero: proximoNumeroPedido(), data: hoje(), criadoEm: agora.toISOString(), status: 'Em preparo',
+      prometidoPara: new Date(agora.getTime() + Number(min || 0) * 60000).toISOString(), horarios: { 'Em preparo': agora.toISOString() },
+      entregadorId: '', motivoCancelamento: '', vendaIds: [], acertoId: '', ...dados };
+    db.pedidos.push(p);
+  }
+  aposConfirmarRascunho(r, p);
+  salvar();
+  const editou = !!r.editandoId;
+  estado.rascunho = novoRascunho(r.tipo);
+  estado.selecionado = { tipo: 'pedidos', id: p.id };
+  irPara('pedidos');
+  avisar(editou ? `Pedido nº ${p.numero} atualizado.` : `Pedido nº ${p.numero} criado!`);
+  return null;
+}
+function validarClienteDoRascunho() { return ''; }
+function aposConfirmarRascunho() {}
+
 // Link do Google Maps para o endereço do pedido (abre no celular do entregador também).
 function linkMapa(e) {
   return 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent([[e.rua, e.numeroCasa].filter(Boolean).join(', '), nomeBairro(e.bairroId), 'Maricá - RJ'].filter(Boolean).join(', '));
@@ -1165,7 +1305,7 @@ function renderizar() {
     t.querySelectorAll('tbody tr').forEach(tr => [...tr.children].forEach((td, i) => { if (nomes[i]) td.dataset.rotulo = nomes[i]; }));
   });
   desenharDetalhes();
-  document.getElementById('btnNovoTopo').hidden = !TIPO_DA_PAGINA[estado.pagina];
+  document.getElementById('btnNovoTopo').hidden = !TIPO_DA_PAGINA[estado.pagina] && estado.pagina !== 'pedidos';
 }
 const TIPO_DA_PAGINA = { bairros: 'bairros', clientes: 'clientes', reservas: 'reservas', cardapio: 'cardapio', estoque: 'estoque', equipe: 'equipe', faltas: 'faltas', faturamento: 'vendas', recebiveis: 'recebiveis', painel: 'vendas' };
 
@@ -1286,6 +1426,8 @@ function irPara(pagina) {
   document.getElementById('conteudo').scrollTop = 0;
   window.scrollTo(0, 0);
 }
+function aoMudarTipoRascunho() {}
+function aoMudarCampoRascunho() {}
 function marcarRecebido(r, sim) {
   r.recebido = sim;
   r.dataRecebido = sim ? hoje() : '';
@@ -1296,7 +1438,7 @@ const ACOES = {
   abrirMenu: () => document.body.classList.add('menu-aberto'),
   fecharMenu: () => document.body.classList.remove('menu-aberto'),
   novo: el => abrirFormulario(el.dataset.tipo),
-  novoDaPagina: () => TIPO_DA_PAGINA[estado.pagina] && abrirFormulario(TIPO_DA_PAGINA[estado.pagina]),
+  novoDaPagina: () => (estado.pagina === 'pedidos' ? irPara('novoPedido') : TIPO_DA_PAGINA[estado.pagina] && abrirFormulario(TIPO_DA_PAGINA[estado.pagina])),
   editar: el => { const item = buscarPor(el.dataset.tipo, el.dataset.id); if (item) abrirFormulario(el.dataset.tipo, item); },
   excluir: el => {
     const tipo = el.dataset.tipo, item = buscarPor(tipo, el.dataset.id);
@@ -1348,6 +1490,38 @@ const ACOES = {
       alvo.forEach(r => marcarRecebido(r, true)); salvar(); renderizar(); avisar(`${alvo.length} pagamento(s) marcados.`);
     });
   },
+  addItem: el => {
+    const p = buscarPor('cardapio', el.dataset.id); if (!p || !p.disponivel) return;
+    const r = rasc();
+    const igual = r.itens.find(i => i.pratoId === p.id && !i.obs);
+    if (igual) igual.qtd++;
+    else r.itens.push({ pratoId: p.id, nome: p.nome, preco: Number(p.preco), qtd: 1, obs: '' }); // guarda uma cópia do nome e do preço
+    renderizar();
+  },
+  qtdItem: el => {
+    const r = rasc(), i = r.itens[Number(el.dataset.i)]; if (!i) return;
+    i.qtd += Number(el.dataset.valor);
+    if (i.qtd <= 0) r.itens.splice(Number(el.dataset.i), 1);
+    renderizar();
+  },
+  tipoPedido: el => {
+    const r = rasc();
+    r.tipo = el.dataset.valor;
+    if (!formasDoTipo(r.tipo).includes(r.forma)) r.forma = formasDoTipo(r.tipo)[0];
+    if (r.forma2 && !formasDoTipo(r.tipo).includes(r.forma2)) { r.forma2 = ''; r.valor2 = 0; }
+    aoMudarTipoRascunho(r);
+    calcularTotais(r);
+    renderizar();
+  },
+  dividirPagamento: () => { const r = rasc(); r.forma2 = formasDoTipo(r.tipo).find(x => x !== r.forma) || ''; desenharDetalhes(); },
+  limparPedido: () => {
+    const r = rasc();
+    confirmar(r.editandoId ? 'Descartar edição?' : 'Limpar pedido?', r.editandoId ? 'As alterações feitas neste pedido serão descartadas.' : 'Todos os itens e dados deste pedido serão apagados.', 'Sim', () => {
+      estado.rascunho = novoRascunho(r.editandoId ? 'Balcão' : r.tipo); renderizar();
+    });
+  },
+  confirmarPedido: () => { const erro = confirmarRascunho(); if (erro) avisar(erro, true); },
+  verCarrinho: () => document.getElementById('detalhes').scrollIntoView({ behavior: 'smooth' }),
   fecharJanela: () => { aoConfirmarJanela = null; janela.close(); },
   exportar: () => {
     const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' });
@@ -1380,8 +1554,32 @@ document.addEventListener('click', e => {
 janela.addEventListener('click', e => { if (e.target === janela) { aoConfirmarJanela = null; janela.close(); } });
 
 // Mudanças em filtros, configurações e situação da reserva.
+// Campos do carrinho (Novo pedido): digitar atualiza só os totais, para não perder o foco.
+function valorRasc(el) { return el.type === 'number' ? (el.value === '' ? 0 : arred(Number(el.value))) : el.value; }
+document.addEventListener('input', e => {
+  const el = e.target;
+  if (el.dataset.rasc && el.tagName !== 'SELECT') {
+    rasc()[el.dataset.rasc] = valorRasc(el);
+    const t = document.getElementById('carrinhoTotais'); if (t) t.innerHTML = totaisCarrinhoHTML(rasc());
+    const barra = document.querySelector('.barra-carrinho b'); if (barra) barra.textContent = brl(rasc().total);
+  } else if (el.dataset.rascItem) {
+    const i = rasc().itens[Number(el.dataset.i)]; if (i) i[el.dataset.rascItem] = el.value;
+  } else if (el.dataset.rascEnd) {
+    rasc().endereco[el.dataset.rascEnd] = el.value;
+  }
+});
 document.addEventListener('change', e => {
   const el = e.target;
+  if (el.dataset.rasc) {
+    rasc()[el.dataset.rasc] = valorRasc(el);
+    // Campos que mudam o que aparece no carrinho: redesenha o painel.
+    if (el.tagName === 'SELECT' || ['desconto', 'acrescimo'].includes(el.dataset.rasc)) {
+      if (el.dataset.rasc === 'forma2' && !el.value) rasc().valor2 = 0;
+      aoMudarCampoRascunho(el.dataset.rasc);
+      renderizar();
+    }
+    return;
+  }
   if (el.id === 'campo-clienteId') {
     // Mostra ou esconde o mini cadastro de cliente dentro da reserva.
     const bloco = document.getElementById('blocoNovoCliente');

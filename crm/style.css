@@ -401,6 +401,43 @@ td small { color: var(--tinta-3); display: block; }
 .tag-tipo.tipo-99food { background: #f6ecd3; color: #7a5a12; }
 .abas-colunas { display: none; }
 
+/* ---------- Novo pedido: cardápio para clicar + carrinho ---------- */
+.grade-add { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
+.prato-add {
+  display: flex; align-items: center; gap: 10px; text-align: left; background: var(--branco);
+  border: 1px solid var(--linha); border-radius: 14px; padding: 10px; transition: border-color .15s, box-shadow .15s;
+}
+.prato-add:hover:not(:disabled) { border-color: var(--ouro); box-shadow: var(--sombra); }
+.prato-add:disabled { opacity: .5; cursor: not-allowed; }
+.prato-add .selo-cat { width: 44px; height: 44px; border-radius: 12px; background: var(--vermelho-claro); display: grid; place-items: center; font-size: 22px; flex: none; }
+.prato-add .info { flex: 1; min-width: 0; }
+.prato-add .info b { display: block; font-size: 13px; font-weight: 600; }
+.prato-add .info small { color: var(--tinta-3); font-size: 12px; }
+.prato-add .mais, .prato-add .no-pedido { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; flex: none; font-weight: 700; }
+.prato-add .mais { background: var(--creme); color: var(--vermelho); font-size: 18px; }
+.prato-add .no-pedido { background: var(--vermelho); color: #fff; font-size: 12.5px; }
+.barra-carrinho { display: none; }
+.abas-tipo { display: flex; flex-wrap: wrap; margin-bottom: 4px; }
+.carrinho h3 { font-size: 19px; margin: 18px 0 10px; }
+.grade-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 10px; }
+.grade-2 .largo { grid-column: 1 / -1; }
+.carrinho .campo input:not([type=checkbox]), .carrinho .campo select, .carrinho .campo textarea, .item-carrinho input {
+  border: 1px solid var(--linha); border-radius: 10px; padding: 8px 10px; background: #fff; width: 100%; font-size: 13px;
+}
+.carrinho .campo label { font-size: 11.5px; }
+.carrinho .campo textarea { min-height: 0; }
+.item-carrinho { border-bottom: 1px dashed var(--linha); padding-bottom: 10px; display: flex; flex-direction: column; gap: 6px; }
+.item-carrinho .linha1 { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
+.item-carrinho .linha2 { display: flex; gap: 8px; align-items: center; }
+.item-carrinho .qtd span { min-width: 22px; }
+.item-carrinho .val { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.busca-cliente { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.opcao-cliente { display: flex; justify-content: space-between; gap: 8px; text-align: left; border: 1px solid var(--linha); background: var(--branco); border-radius: 10px; padding: 8px 10px; font-size: 12.5px; }
+.opcao-cliente:hover { border-color: var(--ouro); background: var(--ouro-claro); }
+.opcao-cliente small { color: var(--tinta-3); }
+.cliente-escolhido { background: var(--verde-claro); border-radius: 12px; padding: 10px 12px; font-size: 12.5px; display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
+.cliente-escolhido b { display: block; font-size: 13.5px; }
+
 /* ---------- Telas menores ---------- */
 @media (max-width: 1240px) {
   .app { grid-template-columns: 220px minmax(0, 1fr); }
@@ -457,5 +494,11 @@ td small { color: var(--tinta-3); display: block; }
   .quadro { display: block; overflow: visible; }
   .coluna-pedidos { display: none; }
   .coluna-pedidos.ativa { display: flex; }
+  /* Novo pedido no celular: barra fixa leva até o carrinho */
+  .barra-carrinho {
+    display: block; position: sticky; bottom: 10px; width: 100%; margin-top: 14px; z-index: 4;
+    background: var(--vermelho); color: #fff; border: 0; border-radius: 14px; padding: 14px; font-weight: 600; box-shadow: 0 10px 24px rgba(158, 43, 37, .35);
+  }
+  .grade-add { grid-template-columns: 1fr; }
   .grafico-caixa { padding: 12px 8px 4px; }
 }
