@@ -295,6 +295,13 @@ td small { color: var(--tinta-3); display: block; }
   background: rgba(255,255,255,.08);
 }
 .cartao-saldo small { opacity: .85; }
+.cartao-saldo .linha-saldo { display: flex; align-items: center; justify-content: space-between; gap: 8px; position: relative; z-index: 1; }
+.btn-olho {
+  background: rgba(255,255,255,.16); border: 0; color: #fff; width: 34px; height: 34px; border-radius: 50%;
+  display: grid; place-items: center; flex: none;
+}
+.btn-olho:hover { background: rgba(255,255,255,.28); }
+.btn-olho .ico { width: 20px; height: 20px; }
 .cartao-saldo strong { display: block; font-size: 30px; margin: 4px 0 14px; font-variant-numeric: tabular-nums; letter-spacing: -.5px; }
 .cartao-saldo .botoes { display: flex; gap: 8px; position: relative; z-index: 1; }
 .cartao-saldo .botoes button { flex: 1; background: #fff; color: var(--vermelho); border: 0; border-radius: 10px; padding: 8px; font-weight: 600; font-size: 12.5px; }

@@ -68,6 +68,8 @@ const ICONES = {
   editar: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
   lixo: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
   ok: '<path d="m5 12 5 5 9-10"/>',
+  olho: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  olhoFechado: '<path d="M3 3l18 18M10.6 5.1A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4M6.6 6.6C3.8 8.4 2 12 2 12s3.6 7 10 7a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
   zap: '<path d="M4 20l1.4-4.2A8 8 0 1 1 8.6 19z"/>'
 };
 function ico(nome) {
@@ -817,6 +819,10 @@ const PAGINAS = {
 };
 
 /* ---------- 11. Painel da direita ("Detalhes") ---------- */
+// "Olhinho": esconde os valores do painel A receber. A escolha fica salva no navegador.
+const CHAVE_OCULTAR = 'diitalia-crm-ocultar-valores';
+let valoresOcultos = localStorage.getItem(CHAVE_OCULTAR) === '1';
+const valorPainel = v => (valoresOcultos ? 'R$ •••••' : brl(v));
 function desenharDetalhes() {
   const el = document.getElementById('detalhes');
   const s = estado.selecionado;
@@ -833,8 +839,11 @@ function desenharDetalhes() {
     <div class="detalhes-topo"><h2>Detalhes</h2><span class="bandeira" aria-hidden="true" style="width:26px;height:26px;border-width:0"><i></i><i></i><i></i></span></div>
     <h3 style="margin-top:0">A receber</h3>
     <div class="cartao-saldo">
-      <small>Total pendente</small>
-      <strong>${brl(total)}</strong>
+      <div class="linha-saldo">
+        <small>Total pendente</small>
+        <button class="btn-olho" data-acao="alternarValores" aria-pressed="${valoresOcultos}" aria-label="${valoresOcultos ? 'Mostrar valores' : 'Esconder valores'}" title="${valoresOcultos ? 'Mostrar valores' : 'Esconder valores'}">${ico(valoresOcultos ? 'olhoFechado' : 'olho')}</button>
+      </div>
+      <strong>${valorPainel(total)}</strong>
       <div class="botoes">
         <button data-acao="ir" data-pagina="recebiveis">Ver pagamentos</button>
         <button data-acao="novo" data-tipo="vendas">+ Faturamento</button>
@@ -845,14 +854,14 @@ function desenharDetalhes() {
       ${pend.slice(0, 5).map(r => `
         <div class="item-mini">
           <span class="icone-orig ${classeOrigem(r.origem)}">${siglaOrigem(r.origem)}</span>
-          <div class="info"><b>${esc(r.origem)} · ${brl(r.valor)}</b><small>${dataBR(r.dataPrevista)} · <span class="tag ${statusRecebivel(r).cls}" style="padding:1px 7px">${statusRecebivel(r).txt}</span></small></div>
+          <div class="info"><b>${esc(r.origem)} · ${valorPainel(r.valor)}</b><small>${dataBR(r.dataPrevista)} · <span class="tag ${statusRecebivel(r).cls}" style="padding:1px 7px">${statusRecebivel(r).txt}</span></small></div>
           <button class="btn-bola verde" data-acao="marcarRecebido" data-id="${r.id}" title="Marcar como recebido" aria-label="Marcar como recebido">✓</button>
         </div>`).join('') || '<p class="vazio">Nada pendente. 🎉</p>'}
     </div>
     <div class="resumo-linhas">
-      <div><span>Atrasados</span><span>${brl(atrasado)}</span></div>
-      <div><span>Próximos 7 dias</span><span>${brl(sem7)}</span></div>
-      <div class="total"><span>Total a receber</span><span>${brl(total)}</span></div>
+      <div><span>Atrasados</span><span>${valorPainel(atrasado)}</span></div>
+      <div><span>Próximos 7 dias</span><span>${valorPainel(sem7)}</span></div>
+      <div class="total"><span>Total a receber</span><span>${valorPainel(total)}</span></div>
     </div>
     <h3>Reservas de hoje <button class="link" data-acao="irReservasHoje">ver agenda</button></h3>
     <div class="lista-mini">
@@ -1068,6 +1077,11 @@ const ACOES = {
     estado.selecionado = { tipo: el.dataset.tipo, id: el.dataset.id };
     desenharDetalhes();
     if (window.innerWidth <= 1240) document.getElementById('detalhes').scrollIntoView({ behavior: 'smooth' });
+  },
+  alternarValores: () => {
+    valoresOcultos = !valoresOcultos;
+    localStorage.setItem(CHAVE_OCULTAR, valoresOcultos ? '1' : '0');
+    desenharDetalhes();
   },
   fecharDetalhe: () => { estado.selecionado = null; desenharDetalhes(); },
   novaReservaPara: el => abrirFormulario('reservas', null, { clienteId: el.dataset.id }),
