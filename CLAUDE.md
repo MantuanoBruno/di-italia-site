@@ -85,6 +85,23 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
 - No Netlify, o CRM fica em `/crm/` (marcado `noindex`). Não há login: quem tiver o link vê a tela,
   mas os dados de cada navegador não saem dele.
 
+### Pedidos e entregas (substitui o Saipos no delivery e balcão)
+
+- Menu "Pedidos e entregas": quadro de pedidos (`#pedidos`), novo pedido (`#novoPedido`),
+  bairros e taxas (`#bairros`), acerto de entregadores (`#acerto`) e relatório (`#relPedidos`).
+- Dados (versão 2 do banco): listas `pedidos`, `bairros` e `acertos` dentro do mesmo `db`.
+  Se faltar `bairros`, `carregar()` cria as 13 áreas iniciais (vindas do Saipos).
+- Tipos: Balcão, Retirada, Delivery, iFood e 99Food (iFood/99 lançados à mão).
+  Etapas: Em preparo → Pronto → Saiu para entrega → Entregue → Finalizado (ou Cancelado).
+- Numeração: `config.proximoNumero` recomeça em 1 a cada dia (`config.dataNumero`).
+- Ao **finalizar**, o pedido vira uma venda por forma de pagamento (e recebível, se for o caso).
+  Voltar etapa desfaz essas vendas.
+- Taxa do bairro: o cliente paga `taxa`; o entregador recebe `entregador` (0 = fica com a taxa toda).
+- Acerto: entregas + diárias (só Prestador, por dia trabalhado e não pago) − dinheiro em mãos.
+- Impressão: `comandaHTML()` monta a comanda de 72 mm em `#impressao` (só ela aparece no `@media print`).
+- localStorage tem limite (~5 MB): Configurações tem "Arquivar pedidos antigos" (baixa .json e remove do app).
+- Próximo passo possível: banco online para usar em vários aparelhos; garçons/mesas.
+
 ## Como publicar (deploy)
 
 Hoje a publicação é **manual** no Netlify:
