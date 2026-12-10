@@ -233,6 +233,17 @@ function proximoNumeroPedido() {
   if (c.dataNumero !== hoje()) { c.dataNumero = hoje(); c.proximoNumero = 1; }
   return c.proximoNumero++;
 }
+// Caminho de cada pedido no quadro. O balcão (e o app sem entregador nosso) pula "Saiu para entrega".
+const vaiComEntregador = p => p.tipo === 'Delivery' || !!p.entregadorId;
+const etapasDoPedido = p => STATUS_PEDIDO.filter(st => st !== 'Cancelado' && (st !== 'Saiu para entrega' || vaiComEntregador(p)));
+function proximaEtapa(p) { const e = etapasDoPedido(p); const i = e.indexOf(p.status); return i >= 0 ? e[i + 1] || '' : ''; }
+function etapaAnterior(p) {
+  if (p.status === 'Cancelado') return STATUS_PEDIDO.filter(st => st !== 'Cancelado' && p.horarios && p.horarios[st]).pop() || 'Em preparo';
+  const e = etapasDoPedido(p); const i = e.indexOf(p.status); return i > 0 ? e[i - 1] : '';
+}
+const rotuloAvancar = st => ({ Pronto: 'Marcar como pronto', 'Saiu para entrega': 'Saiu para entrega', Entregue: 'Marcar como entregue', Finalizado: 'Finalizar pedido' }[st] || st);
+const podeCancelar = p => p.status === 'Em preparo' || p.status === 'Pronto';
+
 // Formas de pagamento que cada tipo de pedido aceita.
 const formasDoTipo = t => (t === 'iFood' ? ['Repasse iFood'] : t === '99Food' ? ['Repasse 99Food'] : ['Dinheiro', 'Pix', 'Débito', 'Crédito']);
 // Tipos que a tela "Novo pedido" oferece.
@@ -936,6 +947,7 @@ const PAGINAS = {
         <small>${p.tipo === 'Delivery' ? esc(nomeBairro(p.endereco && p.endereco.bairroId) || 'sem bairro') : `${qtdItens(p)} item(ns)`}${p.entregadorId ? ' · 🛵 ' + esc(nomePessoa(p.entregadorId).split(' ')[0]) : ''}</small>
         <footer><span>${brl(p.total)}</span><small>${esc(formasDoPedido(p))}</small></footer>
         ${pedidoAtrasado(p) ? `<em>Passou do horário (${horaDe(p.prometidoPara)})</em>` : `<em class="ok">Previsto ${horaDe(p.prometidoPara)}</em>`}
+        ${proximaEtapa(p) ? `<button class="btn-avancar" data-acao="avancarPedido" data-id="${p.id}">${rotuloAvancar(proximaEtapa(p))} →</button>` : ''}
       </article>`;
     };
     const colunas = COLUNAS_PEDIDO.map(c => {
@@ -1160,7 +1172,44 @@ function detalhePedido(p) {
       ${Number(p.trocoPara) ? linhaTotal('Troco para ' + brl(p.trocoPara), 'levar ' + brl(Number(p.trocoPara) - soma((p.pagamentos || []).filter(x => x.forma === 'Dinheiro'), x => x.valor))) : ''}
     </div>
     <h3>Linha do tempo</h3>
-    <div class="resumo-linhas" style="border:0;margin:0;padding:0">${STATUS_PEDIDO.filter(st => p.horarios && p.horarios[st]).map(st => linhaTotal(st, horaDe(p.horarios[st]))).join('')}</div>`;
+    <div class="resumo-linhas" style="border:0;margin:0;padding:0">${STATUS_PEDIDO.filter(st => p.horarios && p.horarios[st]).map(st => linhaTotal(st, horaDe(p.horarios[st]))).join('')}</div>
+    ${botoesPedidoHTML(p)}`;
+}
+function botoesPedidoHTML(p) {
+  const prox = proximaEtapa(p), ant = etapaAnterior(p);
+  const larg = 'style="width:100%;justify-content:center;margin-top:8px"';
+  return `<div class="acoes-pedido">
+    ${prox ? `<button class="btn-pri" data-acao="avancarPedido" data-id="${p.id}">${rotuloAvancar(prox)} →</button>` : ''}
+    ${p.status === 'Cancelado' ? `<button class="btn-sec" ${larg} data-acao="voltarPedido" data-id="${p.id}">Reabrir pedido</button>` : ant ? `<button class="btn-sec" ${larg} data-acao="voltarPedido" data-id="${p.id}">← Voltar para "${ant}"</button>` : ''}
+    ${pedidoAberto(p) ? `<button class="btn-sec" ${larg} data-acao="editarPedido" data-id="${p.id}">Editar itens e pagamento</button>` : ''}
+    ${podeCancelar(p) ? `<button class="btn-sec" ${larg} style="width:100%;justify-content:center;margin-top:8px;color:var(--vermelho)" data-acao="cancelarPedido" data-id="${p.id}">✕ Cancelar pedido</button>` : ''}
+  </div>`;
+}
+// Muda a situação do pedido e anota o horário.
+function mudarEtapa(p, nova) {
+  const voltando = p.status === 'Cancelado' || STATUS_PEDIDO.indexOf(nova) < STATUS_PEDIDO.indexOf(p.status);
+  if (p.status === 'Finalizado') desfazerFinalizacao(p);
+  if (voltando) { delete p.horarios[p.status]; if (p.status === 'Cancelado') p.motivoCancelamento = ''; } // apaga o horário da etapa desfeita
+  else p.horarios[nova] = new Date().toISOString();
+  p.status = nova;
+  if (nova === 'Finalizado') finalizarPedido(p);
+}
+function finalizarPedido() {}
+function desfazerFinalizacao() {}
+// Janela simples que pede um texto (ex.: motivo do cancelamento).
+function pedirTexto(titulo, rotulo, textoOk, acao) {
+  janela.classList.remove('confirmacao');
+  document.getElementById('janelaTitulo').textContent = titulo;
+  document.getElementById('janelaCorpo').innerHTML = `<div class="campo largo"><label for="textoJanela">${rotulo} <span class="obrig">*</span></label><textarea id="textoJanela" rows="3"></textarea></div>`;
+  document.getElementById('janelaErro').textContent = '';
+  document.getElementById('janelaOk').textContent = textoOk;
+  aoConfirmarJanela = () => {
+    const t = document.getElementById('textoJanela').value.trim();
+    if (!t) return 'Escreva o motivo.';
+    acao(t); return null;
+  };
+  janela.showModal();
+  document.getElementById('textoJanela').focus();
 }
 // O "carrinho" do Novo pedido, no painel da direita.
 function carrinhoHTML(r) {
@@ -1495,6 +1544,7 @@ function irPara(pagina) {
   document.getElementById('conteudo').scrollTop = 0;
   window.scrollTo(0, 0);
 }
+function antesDeAvancar() { return ''; }
 function aoMudarTipoRascunho(r) {
   if (r.tipo === 'Delivery') {
     const c = r.clienteId && buscarPor('clientes', r.clienteId);
@@ -1587,6 +1637,38 @@ const ACOES = {
     aoMudarTipoRascunho(r);
     calcularTotais(r);
     renderizar();
+  },
+  avancarPedido: el => {
+    const p = buscarPor('pedidos', el.dataset.id); if (!p) return;
+    const prox = proximaEtapa(p); if (!prox) return;
+    const erro = antesDeAvancar(p, prox);
+    if (erro) { estado.selecionado = { tipo: 'pedidos', id: p.id }; renderizar(); return avisar(erro, true); }
+    mudarEtapa(p, prox); salvar(); renderizar();
+    avisar(`Pedido nº ${p.numero}: ${prox.toLowerCase()}.`);
+  },
+  voltarPedido: el => {
+    const p = buscarPor('pedidos', el.dataset.id); if (!p) return;
+    const ant = etapaAnterior(p); if (!ant) return;
+    const fazer = () => { mudarEtapa(p, ant); salvar(); renderizar(); avisar(`Pedido nº ${p.numero} voltou para "${ant}".`); };
+    if (p.status === 'Finalizado') confirmar('Desfazer finalização?', `O pedido nº ${p.numero} volta para o quadro e o lançamento dele sai do Faturamento.`, 'Sim, desfazer', fazer);
+    else fazer();
+  },
+  cancelarPedido: el => {
+    const p = buscarPor('pedidos', el.dataset.id); if (!p || !podeCancelar(p)) return;
+    pedirTexto(`Cancelar pedido nº ${p.numero}?`, 'Motivo do cancelamento', 'Cancelar pedido', motivo => {
+      mudarEtapa(p, 'Cancelado'); p.motivoCancelamento = motivo; salvar(); renderizar(); avisar(`Pedido nº ${p.numero} cancelado.`);
+    });
+  },
+  editarPedido: el => {
+    const p = buscarPor('pedidos', el.dataset.id); if (!p || !pedidoAberto(p)) return;
+    const [p1, p2] = p.pagamentos || [];
+    estado.rascunho = {
+      ...novoRascunho(p.tipo), tipo: p.tipo, clienteId: p.clienteId, nomeAvulso: p.nomeAvulso || '', telefoneAvulso: p.telefoneAvulso || '',
+      endereco: { ...novoRascunho().endereco, ...(p.endereco || {}) }, itens: p.itens.map(i => ({ ...i })),
+      taxaEntrega: p.taxaEntrega, desconto: p.desconto, acrescimo: p.acrescimo, motivoAjuste: p.motivoAjuste || '',
+      forma: p1 ? p1.forma : formasDoTipo(p.tipo)[0], forma2: p2 ? p2.forma : '', valor2: p2 ? p2.valor : 0, trocoPara: p.trocoPara || 0, obs: p.obs || '', editandoId: p.id
+    };
+    irPara('novoPedido');
   },
   escolherCliente: el => { const c = buscarPor('clientes', el.dataset.id); if (c) { escolherClienteRasc(rasc(), c); renderizar(); } },
   trocarCliente: () => { const r = rasc(); r.clienteId = ''; renderizar(); setTimeout(() => { const i = document.getElementById('buscaClienteRasc'); if (i) i.focus(); }, 0); },
