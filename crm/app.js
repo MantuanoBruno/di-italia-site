@@ -189,6 +189,15 @@ const clsStatusReserva = s => ({ Confirmada: 'ok', Pendente: 'atencao', Cancelad
 const clsFalta = t => ({ Falta: 'ruim', 'Falta justificada': 'neutro', Atraso: 'atencao', 'Saída antecipada': 'atencao' }[t] || 'neutro');
 const nomeCliente = id => (buscarPor('clientes', id) || {}).nome || '(cliente removido)';
 const nomePessoa = id => (buscarPor('equipe', id) || {}).nome || '(pessoa removida)';
+const nomeBairro = id => (id && (buscarPor('bairros', id) || {}).nome) || '';
+// Opções do campo "Bairro": os atendidos, mais o que já estava escolhido (mesmo se pausado).
+const opcoesBairro = item => [['', 'Escolha o bairro...'], ...db.bairros.filter(b => b.ativo || b.id === item?.bairroId)
+  .sort((a, b) => a.nome.localeCompare(b.nome)).map(b => [b.id, `${b.nome} · taxa ${brl(b.taxa)}`])];
+// "Rua das Flores, 12 - casa 2 - Itaocaia"
+function enderecoTexto(e) {
+  if (!e || !e.rua) return '';
+  return [[e.rua, e.numeroCasa].filter(Boolean).join(', '), e.complemento, nomeBairro(e.bairroId)].filter(Boolean).join(' - ');
+}
 
 // Faturamento: soma das vendas num intervalo de datas [inicio, fim].
 const faturado = (ini, fim) => soma(db.vendas.filter(v => v.data >= ini && v.data <= fim), v => v.valor);
@@ -202,6 +211,11 @@ const ENT = {
       { k: 'nome', label: 'Nome completo', tipo: 'text', obrig: true, largo: true },
       { k: 'telefone', label: 'Telefone / WhatsApp', tipo: 'tel', ajuda: 'Ex.: (21) 99999-0000' },
       { k: 'email', label: 'E-mail', tipo: 'email' },
+      { k: 'rua', label: 'Endereço de entrega (rua)', tipo: 'text', largo: true, ajuda: 'Usado nos pedidos de delivery.' },
+      { k: 'numeroCasa', label: 'Número', tipo: 'text' },
+      { k: 'complemento', label: 'Complemento', tipo: 'text', ajuda: 'Ex.: casa 2, lote 5, quadra 10' },
+      { k: 'bairroId', label: 'Bairro', tipo: 'select', opcoes: opcoesBairro },
+      { k: 'referencia', label: 'Ponto de referência', tipo: 'text', ajuda: 'Ex.: em frente à padaria' },
       { k: 'aniversario', label: 'Aniversário', tipo: 'date' },
       { k: 'origem', label: 'Como conheceu', tipo: 'select', opcoes: ['', 'Instagram', 'Indicação', 'Google', 'iFood', 'Passou na frente', 'Outro'] },
       { k: 'preferencias', label: 'Preferências e observações', tipo: 'textarea', largo: true, ajuda: 'Ex.: alergia a camarão, gosta da mesa perto da fonte.' }
@@ -214,7 +228,7 @@ const ENT = {
     },
     aoExcluir(item) { db.reservas = db.reservas.filter(r => r.clienteId !== item.id); },
     avisoExcluir(item) { const n = db.reservas.filter(r => r.clienteId === item.id).length; return n ? `As ${n} reserva(s) desse cliente também serão apagadas.` : ''; },
-    texto: c => [c.nome, c.telefone, c.email, c.preferencias, c.origem].join(' ')
+    texto: c => [c.nome, c.telefone, c.email, c.preferencias, c.origem, c.rua, nomeBairro(c.bairroId)].join(' ')
   },
   reservas: {
     nome: 'reserva', artigo: 'Nova',
@@ -968,6 +982,7 @@ function detalheCliente(c) {
       <dl>
         <dt>WhatsApp</dt><dd>${linkWhats(c.telefone)}</dd>
         <dt>E-mail</dt><dd>${esc(c.email || '—')}</dd>
+        <dt>Endereço</dt><dd>${esc(enderecoTexto(c) || '—')}${c.referencia ? `<br><small>Ref.: ${esc(c.referencia)}</small>` : ''}</dd>
         <dt>Aniversário</dt><dd>${c.aniversario ? dataBR(c.aniversario) : '—'}</dd>
         <dt>Conheceu por</dt><dd>${esc(c.origem || '—')}</dd>
         <dt>Preferências</dt><dd>${esc(c.preferencias || '—')}</dd>
@@ -1349,6 +1364,20 @@ function dadosDeExemplo() {
   ].map(([nome, telefone, email, aniversario, origem, preferencias]) => ({ id: id(), nome, telefone, email, aniversario, origem, preferencias }));
   d.clientes = clientes;
   d.bairros = bairrosIniciais();
+  const enderecos = [
+    ['Rua Doutor Franco Montoro', '69', '', 'Jardim Atlântico Central', 'Perto da praça'],
+    ['Rua Dois', '14', 'Lote 3', 'Jardim Atlântico Oeste', ''],
+    ['Avenida Carlos Marighella', '1200', 'Casa 2', 'Itaocaia', 'Em frente ao mercado'],
+    ['Rua 46', '88', '', 'Recanto', ''],
+    ['Estrada de Itaipuaçu', '501', '', 'Cajueiros', 'Portão verde'],
+    ['Rua Cinco', '7', 'Quadra 12', 'Morada das Águias', ''],
+    ['', '', '', '', ''],
+    ['Rua Trinta e Dois', '250', '', 'São Bento', '']
+  ];
+  clientes.forEach((c, i) => {
+    const [rua, numeroCasa, complemento, bairro, referencia] = enderecos[i];
+    Object.assign(c, { rua, numeroCasa, complemento, referencia, bairroId: (d.bairros.find(b => b.nome === bairro) || {}).id || '' });
+  });
 
   const resv = [
     [0, 0, '20:00', 2, '7', 'Confirmada', 'Jantar romântico'], [1, 0, '20:30', 4, '12', 'Confirmada', ''],
