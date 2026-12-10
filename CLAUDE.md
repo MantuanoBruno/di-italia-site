@@ -1,0 +1,86 @@
+# CLAUDE.md — Site Di Itália Itaipuaçu
+
+Este arquivo guarda as regras do projeto e explica como ele funciona.
+O Claude lê este arquivo no início de cada conversa. Mantenha-o curto (máximo 200 linhas):
+se um assunto crescer muito, crie um arquivo em `docs/` e apenas aponte para ele aqui.
+
+## Sobre o projeto
+
+- Site institucional do restaurante **Di Itália**, cantina italiana em Itaipuaçu (Maricá, RJ).
+- Dono do projeto: Bruno (GitHub `MantuanoBruno`), iniciante em programação, estudando para migrar de carreira.
+- Site no ar: https://diitalia-itaipuacu.netlify.app
+- Repositório: https://github.com/MantuanoBruno/di-italia-site
+
+## Regras do projeto
+
+1. **Toda nova funcionalidade ou alteração vira um commit no GitHub.**
+   Ao terminar uma mudança, faça o commit e o `git push` para a branch `main`
+   (ou abra um Pull Request, se o Bruno pedir revisão antes).
+2. **Mensagens de commit em português**, curtas e no imperativo, dizendo *o que* mudou.
+   Ex.: `Adiciona seção de avaliações`, `Corrige link do WhatsApp no rodapé`.
+3. **Um commit por assunto.** Não misture várias mudanças sem relação no mesmo commit.
+4. **Fale com o Bruno em português e de forma didática**: explique o porquê das escolhas,
+   em linguagem simples, como para alguém que está aprendendo.
+5. **Mantenha o site simples**: HTML, CSS e JavaScript puros, sem frameworks nem etapa de build,
+   a menos que o Bruno peça outra coisa.
+6. **Teste antes de publicar**: abra o `index.html` no navegador (computador e celular)
+   e confira se nada quebrou.
+7. **Atualize este CLAUDE.md** quando uma regra ou o funcionamento do projeto mudar.
+
+## Como o projeto está organizado
+
+```
+di-italia-site/
+├── index.html   # o site inteiro: HTML + CSS (<style>) + JavaScript (<script>)
+├── CLAUDE.md    # este arquivo: regras e instruções do projeto
+└── README.md    # apresentação do projeto para quem visita o repositório
+```
+
+- **Arquivo único**: todo o site está em `index.html`.
+- **Imagens embutidas**: as fotos estão dentro do HTML em formato *data URI* (`data:image/...;base64,...`).
+  Por isso o arquivo é grande (~850 KB). Cuidado ao abrir/editar: procure pelo texto, não role o arquivo.
+  Se for adicionar muitas imagens novas, considere criar uma pasta `img/` e usar arquivos separados.
+
+### Seções da página (ids usados no menu)
+
+| id            | Conteúdo                                   |
+|---------------|--------------------------------------------|
+| `inicio`      | Destaque inicial (hero)                     |
+| `sobre`       | História do restaurante                     |
+| `cardapio`    | Cardápio                                    |
+| `experiencia` | A experiência no restaurante                |
+| `galeria`     | Galeria de fotos                            |
+| `contato`     | Endereço, horários e contato                |
+
+### Identidade visual (variáveis CSS em `:root`)
+
+- Cores: `--creme #f7f1e8`, `--tinta #1d1a17`, `--verde #2f4a3a`, `--vermelho #9e2b25`, `--ouro #b8925a`.
+- Fontes: `--serif` (títulos) e `--sans` (textos).
+- Use sempre as variáveis em vez de escrever as cores direto no código.
+
+### Contatos usados no site
+
+- WhatsApp: `wa.me/5521989924294` (os links já levam mensagens prontas no parâmetro `?text=`).
+- Instagram: `instagram.com/ditaliaitaipuacu`.
+
+## Como publicar (deploy)
+
+Hoje a publicação é **manual** no Netlify:
+
+1. Faça o commit e o push da mudança no GitHub (regra 1).
+2. Entre em https://app.netlify.com, abra o projeto **diitalia-itaipuacu**.
+3. Vá na aba **Deploys** e use **"Drop new files"**, arrastando a pasta com o `index.html`.
+4. Abra https://diitalia-itaipuacu.netlify.app e confira se a mudança apareceu.
+
+> Melhoria possível: conectar o Netlify a este repositório. Assim, cada push na `main`
+> publica o site sozinho, sem precisar arrastar arquivos.
+
+## Comandos Git do dia a dia
+
+```bash
+git status                      # ver o que mudou
+git add index.html              # escolher o que vai no commit
+git commit -m "Descreve a mudança"
+git push                        # enviar para o GitHub
+git log --oneline               # ver o histórico de commits
+```
