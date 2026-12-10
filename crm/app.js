@@ -91,6 +91,8 @@ const ORIGENS = ['Maquininha', 'iFood', '99Food'];
 const classeOrigem = o => 'orig-' + semAcento(o).replace(/[^a-z0-9]/g, '');
 const siglaOrigem = o => ({ Maquininha: 'POS', iFood: 'iF', '99Food': '99' }[o] || '•');
 
+const NOVO_CLIENTE = '__novo__'; // valor especial do select de clientes na reserva
+
 const CONFIG_PADRAO = {
   // Em quantos dias cada pagamento "cai" na conta, e a taxa cobrada (%).
   // São valores de exemplo: ajuste conforme o contrato do restaurante.
@@ -201,7 +203,7 @@ const ENT = {
   reservas: {
     nome: 'reserva', artigo: 'Nova',
     campos: [
-      { k: 'clienteId', label: 'Cliente', tipo: 'select', obrig: true, largo: true, opcoes: () => [['', 'Escolha o cliente...'], ...[...db.clientes].sort((a, b) => a.nome.localeCompare(b.nome)).map(c => [c.id, c.nome])], ajuda: 'Cliente novo? Cadastre primeiro em Clientes.' },
+      { k: 'clienteId', label: 'Cliente', tipo: 'select', obrig: true, largo: true, opcoes: () => [['', 'Escolha o cliente...'], [NOVO_CLIENTE, '+ Cadastrar cliente novo'], ...[...db.clientes].sort((a, b) => a.nome.localeCompare(b.nome)).map(c => [c.id, c.nome])], ajuda: 'Não está na lista? Escolha "+ Cadastrar cliente novo" e preencha aqui mesmo.' },
       { k: 'data', label: 'Data', tipo: 'date', obrig: true, padrao: hoje },
       { k: 'hora', label: 'Horário', tipo: 'time', obrig: true, padrao: () => '20:00' },
       { k: 'pessoas', label: 'Nº de pessoas', tipo: 'number', obrig: true, min: 1, step: 1, padrao: () => 2 },
@@ -218,7 +220,37 @@ const ENT = {
         if (choque) return `A mesa ${d.mesa} já está reservada para ${nomeCliente(choque.clienteId)} nesse dia e horário.`;
       }
     },
-    texto: r => [nomeCliente(r.clienteId), r.mesa, r.status, r.obs, r.ocasiao, dataBR(r.data)].join(' ')
+    texto: r => [nomeCliente(r.clienteId), r.mesa, r.status, r.obs, r.ocasiao, dataBR(r.data)].join(' '),
+    // Bloco extra do formulário: cadastrar o cliente sem sair da reserva.
+    extraHTML: aberto => `
+      <div class="novo-cliente" id="blocoNovoCliente" ${aberto ? '' : 'hidden'}>
+        <p class="titulo">Novo cliente (vai aparecer também na tela Clientes)</p>
+        <div class="campo"><label for="nc-nome">Nome completo <span class="obrig">*</span></label><input id="nc-nome" type="text"></div>
+        <div class="campo"><label for="nc-telefone">Telefone / WhatsApp</label><input id="nc-telefone" type="tel" placeholder="(21) 99999-0000"></div>
+        <div class="campo largo"><label for="nc-email">E-mail</label><input id="nc-email" type="email"></div>
+      </div>`,
+    // Antes das validações da reserva: confere os dados do cliente novo.
+    antesValidar(d) {
+      if (d.clienteId !== NOVO_CLIENTE) return;
+      const cli = {
+        nome: document.getElementById('nc-nome').value.trim(),
+        telefone: document.getElementById('nc-telefone').value.trim(),
+        email: document.getElementById('nc-email').value.trim(),
+        aniversario: '', origem: '', preferencias: ''
+      };
+      if (!cli.nome) { document.getElementById('nc-nome').focus(); return 'Preencha o nome do cliente novo.'; }
+      const erro = ENT.clientes.validar(cli, null);
+      if (erro) return 'Cliente novo: ' + erro;
+      d.novoCliente = cli;
+    },
+    // Tudo certo com a reserva: agora sim cria o cliente e liga à reserva.
+    depoisValidar(d) {
+      if (!d.novoCliente) return;
+      const cli = { id: novoId(), criadoEm: new Date().toISOString(), ...d.novoCliente };
+      db.clientes.push(cli);
+      d.clienteId = cli.id;
+      delete d.novoCliente;
+    }
   },
   cardapio: {
     nome: 'prato', artigo: 'Novo',
@@ -970,11 +1002,15 @@ function abrirFormulario(tipo, item, valoresIniciais = {}) {
   janela.classList.remove('confirmacao');
   document.getElementById('janelaTitulo').textContent = (novo ? def.artigo + ' ' : 'Editar ') + def.nome;
   document.getElementById('janelaOk').textContent = novo ? 'Cadastrar' : 'Salvar alterações';
-  document.getElementById('janelaCorpo').innerHTML = def.campos.map(c => {
+  // Reserva nova e nenhum cliente cadastrado: já abre o cadastro de cliente novo.
+  if (novo && tipo === 'reservas' && !db.clientes.length && !valoresIniciais.clienteId) valoresIniciais = { ...valoresIniciais, clienteId: NOVO_CLIENTE };
+  const partes = def.campos.map(c => {
     let v = base[c.k];
     if (novo) v = valoresIniciais[c.k] ?? (c.padrao ? c.padrao() : (c.tipo === 'select' && !c.obrig ? '' : (c.tipo === 'select' ? (typeof c.opcoes === 'function' ? '' : c.opcoes[0]) : '')));
     return campoHTML(c, v, item);
-  }).join('');
+  });
+  if (def.extraHTML) partes.splice(1, 0, def.extraHTML(valoresIniciais.clienteId === NOVO_CLIENTE));
+  document.getElementById('janelaCorpo').innerHTML = partes.join('');
   document.getElementById('janelaErro').textContent = '';
 
   aoConfirmarJanela = () => {
@@ -990,15 +1026,19 @@ function abrirFormulario(tipo, item, valoresIniciais = {}) {
       if (c.tipo === 'number' && dados[c.k] !== '' && c.min !== undefined && dados[c.k] < c.min) { el.focus(); return `"${c.label}" deve ser no mínimo ${String(c.min).replace('.', ',')}.`; }
       if (c.tipo === 'number' && el.validity && el.validity.badInput) { el.focus(); return `"${c.label}" precisa ser um número.`; }
     }
+    const erroAntes = def.antesValidar && def.antesValidar(dados, item);
+    if (erroAntes) return erroAntes;
     const erro = def.validar && def.validar(dados, item);
     if (erro) return erro;
+    const criouCliente = !!dados.novoCliente;
+    if (def.depoisValidar) def.depoisValidar(dados, item);
     let registro;
     if (novo) { registro = { id: novoId(), criadoEm: new Date().toISOString(), ...dados }; db[tipo].push(registro); }
     else { registro = Object.assign(item, dados); }
     if (def.depoisSalvar) def.depoisSalvar(registro);
     salvar();
     renderizar();
-    avisar(novo ? 'Cadastrado com sucesso!' : 'Alterações salvas!');
+    avisar(criouCliente ? 'Reserva e cliente novo cadastrados!' : novo ? 'Cadastrado com sucesso!' : 'Alterações salvas!');
     return null;
   };
   janela.showModal();
@@ -1144,6 +1184,12 @@ janela.addEventListener('click', e => { if (e.target === janela) { aoConfirmarJa
 // Mudanças em filtros, configurações e situação da reserva.
 document.addEventListener('change', e => {
   const el = e.target;
+  if (el.id === 'campo-clienteId') {
+    // Mostra ou esconde o mini cadastro de cliente dentro da reserva.
+    const bloco = document.getElementById('blocoNovoCliente');
+    if (bloco) { bloco.hidden = el.value !== NOVO_CLIENTE; if (!bloco.hidden) document.getElementById('nc-nome').focus(); }
+    return;
+  }
   if (el.dataset.filtro) {
     estado.filtros[el.dataset.filtro] = el.type === 'checkbox' ? (el.checked ? '1' : '') : el.value;
     renderizar();

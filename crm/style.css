@@ -77,7 +77,7 @@ a { color: var(--verde); }
 .bandeira i:nth-child(2) { background: var(--creme); }
 .bandeira i:nth-child(3) { background: var(--vermelho-2); }
 
-.menu { display: flex; flex-direction: column; gap: 2px; }
+.menu { display: flex; flex-direction: column; gap: 2px; margin-bottom: 52px; }
 .menu .grupo { font-size: 10.5px; letter-spacing: 1px; text-transform: uppercase; opacity: .55; padding: 14px 12px 6px; }
 .menu button {
   display: flex; align-items: center; gap: 12px;
@@ -350,6 +350,11 @@ td small { color: var(--tinta-3); display: block; }
 .campo textarea { min-height: 70px; resize: vertical; }
 .campo.check { flex-direction: row; align-items: center; gap: 8px; }
 .campo.check input { width: 18px; height: 18px; accent-color: var(--verde); }
+.novo-cliente { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 12px 14px; background: var(--ouro-claro); border-radius: 14px; padding: 12px 14px; }
+.novo-cliente[hidden] { display: none; }
+.novo-cliente .titulo { grid-column: 1 / -1; margin: 0; font-weight: 600; font-size: 13px; color: #6b5126; }
+.link-novo { background: none; border: 0; padding: 0; color: var(--vermelho); font-weight: 600; font-size: 12.5px; text-align: left; }
+.link-novo:hover { text-decoration: underline; }
 .campo .ajuda { font-size: 11.5px; color: var(--tinta-3); }
 .janela .erro { color: var(--vermelho); margin: 0; padding: 0 22px; font-size: 13px; font-weight: 600; min-height: 4px; }
 .janela footer { display: flex; justify-content: flex-end; gap: 10px; padding: 14px 22px 20px; }
@@ -399,6 +404,7 @@ td small { color: var(--tinta-3); display: block; }
   .banner h1 { font-size: 28px; }
   .duas-colunas { grid-template-columns: 1fr; }
   .janela-corpo { grid-template-columns: 1fr; }
+  .novo-cliente { grid-template-columns: 1fr; }
   .titulo-pagina h1 { font-size: 27px; }
   .kpis { grid-template-columns: 1fr 1fr; }
   .kpi strong { font-size: 19px; }
