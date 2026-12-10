@@ -70,7 +70,11 @@ const ICONES = {
   ok: '<path d="m5 12 5 5 9-10"/>',
   olho: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   olhoFechado: '<path d="M3 3l18 18M10.6 5.1A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4M6.6 6.6C3.8 8.4 2 12 2 12s3.6 7 10 7a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
-  zap: '<path d="M4 20l1.4-4.2A8 8 0 1 1 8.6 19z"/>'
+  zap: '<path d="M4 20l1.4-4.2A8 8 0 1 1 8.6 19z"/>',
+  pedidos: '<path d="M5 8h14l-1.2 11.2a2 2 0 0 1-2 1.8H8.2a2 2 0 0 1-2-1.8z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/>',
+  mapa: '<path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/>',
+  moto: '<circle cx="6" cy="17" r="3"/><circle cx="18" cy="17" r="3"/><path d="M9 17h6l-2-6h-3M13 11l2-4h3M15 7h-2"/>',
+  relatorio: '<rect x="4" y="3" width="16" height="18" rx="2.5"/><path d="M8 8h8M8 12h8M8 16h5"/>'
 };
 function ico(nome) {
   return `<span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONES[nome] || ''}</svg></span>`;
@@ -93,6 +97,15 @@ const siglaOrigem = o => ({ Maquininha: 'POS', iFood: 'iF', '99Food': '99' }[o] 
 
 const NOVO_CLIENTE = '__novo__'; // valor especial do select de clientes na reserva
 
+// Áreas de entrega que o Di Itália já usava no Saipos (taxa do cliente e valor do entregador, em R$).
+// Valor do entregador 0 = o entregador fica com a taxa de entrega cobrada do cliente.
+const BAIRROS_INICIAIS = [
+  ['Chácara de Inoã', 7, 0], ['Cajueiros', 7, 0], ['Chácara 2', 8, 0], ['Jardim Atlântico Oeste', 4, 0],
+  ['Jardim Atlântico Central', 7, 0], ['Jardim Atlântico Leste', 8, 0], ['Estrada 2', 10, 0], ['Recanto', 7, 0],
+  ['Morada das Águias', 6, 0], ['São Bento', 4, 0], ['São Bento 2', 0, 4], ['Bosque', 0, 0], ['Itaocaia', 9, 0]
+];
+const bairrosIniciais = () => BAIRROS_INICIAIS.map(([nome, taxa, valorEntregador]) => ({ id: novoId(), nome, taxa, valorEntregador, ativo: true }));
+
 const CONFIG_PADRAO = {
   // Em quantos dias cada pagamento "cai" na conta, e a taxa cobrada (%).
   // São valores de exemplo: ajuste conforme o contrato do restaurante.
@@ -104,7 +117,7 @@ const CONFIG_PADRAO = {
 /* ---------- 4. Banco de dados no navegador ---------- */
 let db;
 function bancoVazio() {
-  return { versao: 1, clientes: [], reservas: [], cardapio: [], estoque: [], equipe: [], faltas: [], vendas: [], recebiveis: [], config: structuredClone(CONFIG_PADRAO) };
+  return { versao: 2, clientes: [], reservas: [], cardapio: [], estoque: [], equipe: [], faltas: [], vendas: [], recebiveis: [], bairros: [], pedidos: [], acertos: [], config: structuredClone(CONFIG_PADRAO) };
 }
 function carregar() {
   try {
@@ -114,6 +127,9 @@ function carregar() {
       db.config = Object.assign(structuredClone(CONFIG_PADRAO), salvo.config || {});
       db.config.prazos = Object.assign({}, CONFIG_PADRAO.prazos, (salvo.config || {}).prazos);
       db.config.taxas = Object.assign({}, CONFIG_PADRAO.taxas, (salvo.config || {}).taxas);
+      // Dados de antes dos pedidos (versão 1): ganham os bairros do Saipos como ponto de partida.
+      if (!Array.isArray(salvo.bairros)) db.bairros = bairrosIniciais();
+      db.versao = 2;
       return;
     }
   } catch (e) { console.warn('Não foi possível ler os dados salvos', e); }
@@ -344,6 +360,20 @@ const ENT = {
     },
     texto: v => [v.canal, v.forma, v.obs, dataBR(v.data)].join(' ')
   },
+  bairros: {
+    nome: 'bairro', artigo: 'Novo',
+    campos: [
+      { k: 'nome', label: 'Bairro ou área', tipo: 'text', obrig: true, largo: true },
+      { k: 'taxa', label: 'Taxa de entrega (R$)', tipo: 'number', obrig: true, min: 0, step: 0.01, padrao: () => 0, ajuda: 'O que o cliente paga pela entrega.' },
+      { k: 'valorEntregador', label: 'Valor do entregador (R$)', tipo: 'number', min: 0, step: 0.01, padrao: () => 0, ajuda: 'Deixe 0 para o entregador ficar com a taxa.' },
+      { k: 'ativo', label: 'Atendemos este bairro', tipo: 'checkbox', padrao: () => true }
+    ],
+    validar(d, item) {
+      if (Number(d.taxa) < 0 || Number(d.valorEntregador) < 0) return 'Os valores não podem ser negativos.';
+      if (db.bairros.some(b => b.id !== item?.id && semAcento(b.nome).trim() === semAcento(d.nome).trim())) return 'Já existe um bairro com esse nome.';
+    },
+    texto: b => b.nome
+  },
   recebiveis: {
     nome: 'pagamento a receber', artigo: 'Novo',
     campos: [
@@ -384,6 +414,8 @@ const MENU = [
   ['Atendimento'],
   ['clientes', 'Clientes', 'clientes'],
   ['reservas', 'Reservas', 'reservas', () => db.reservas.filter(r => r.data === hoje() && r.status !== 'Cancelada').length || ''],
+  ['Pedidos e entregas'],
+  ['bairros', 'Bairros e taxas', 'mapa'],
   ['Cozinha'],
   ['cardapio', 'Cardápio', 'cardapio'],
   ['estoque', 'Estoque', 'estoque', () => db.estoque.filter(i => statusEstoque(i).cls !== 'ok').length || ''],
@@ -816,6 +848,26 @@ const PAGINAS = {
       (lista.length > 300 ? `<p class="nota" style="margin-top:10px">Mostrando os 300 primeiros de ${lista.length}. Use os filtros para refinar.</p>` : '');
   },
 
+  bairros() {
+    const lista = filtrarBusca('bairros', [...db.bairros]).sort((a, b) => a.nome.localeCompare(b.nome));
+    const ativos = db.bairros.filter(b => b.ativo);
+    const linhas = lista.map(b => `<tr>
+      <td><b>${esc(b.nome)}</b></td>
+      <td class="num">${brl(b.taxa)}</td>
+      <td class="num">${Number(b.valorEntregador) > 0 ? brl(b.valorEntregador) : `${brl(b.taxa)}<small>fica com a taxa</small>`}</td>
+      <td>${b.ativo ? '<span class="tag ok">Atendido</span>' : '<span class="tag neutro">Pausado</span>'}</td>
+      <td class="acoes">${botoesLinha('bairros', b.id)}</td></tr>`);
+    const taxas = ativos.map(b => Number(b.taxa));
+    return tituloPagina('Bairros e taxas', 'Onde o Di Itália entrega e quanto custa a entrega em cada lugar.', botaoNovo('bairros', 'Novo bairro')) +
+      `<p class="nota">💡 A <b>taxa</b> é cobrada do cliente e entra sozinha no pedido de delivery quando você escolhe o bairro. O <b>valor do entregador</b> é quanto ele ganha por entrega naquele bairro (usado no acerto). Com valor 0, ele fica com a própria taxa.</p>
+      <div class="kpis" style="margin-bottom:18px">
+        ${kpi('Bairros atendidos', ativos.length, `${db.bairros.length - ativos.length} pausado(s)`)}
+        ${kpi('Menor taxa', taxas.length ? brl(Math.min(...taxas)) : '—')}
+        ${kpi('Maior taxa', taxas.length ? brl(Math.max(...taxas)) : '—')}
+      </div>` +
+      tabela(['Bairro', '#Taxa do cliente', '#Entregador recebe', 'Situação', ''], linhas, 'Cadastre os bairros atendidos no botão acima.');
+  },
+
   configuracoes() {
     const c = db.config;
     const campo = (k, rotulo, v, extra = '') => `<div class="campo"><label for="cfg-${k}">${rotulo}</label><input id="cfg-${k}" type="number" min="0" step="0.01" data-config="${k}" value="${v}" ${extra}></div>`;
@@ -969,7 +1021,7 @@ function renderizar() {
   desenharDetalhes();
   document.getElementById('btnNovoTopo').hidden = !TIPO_DA_PAGINA[estado.pagina];
 }
-const TIPO_DA_PAGINA = { clientes: 'clientes', reservas: 'reservas', cardapio: 'cardapio', estoque: 'estoque', equipe: 'equipe', faltas: 'faltas', faturamento: 'vendas', recebiveis: 'recebiveis', painel: 'vendas' };
+const TIPO_DA_PAGINA = { bairros: 'bairros', clientes: 'clientes', reservas: 'reservas', cardapio: 'cardapio', estoque: 'estoque', equipe: 'equipe', faltas: 'faltas', faturamento: 'vendas', recebiveis: 'recebiveis', painel: 'vendas' };
 
 /* ---------- 13. Formulário genérico (janela) ---------- */
 const janela = document.getElementById('janela');
@@ -1164,8 +1216,8 @@ const ACOES = {
   exemplo: () => confirmar('Recarregar exemplo?', 'Isso <b>substitui todos os dados atuais</b> pelos dados de exemplo. Baixe uma cópia antes se precisar.', 'Recarregar', () => {
     db = dadosDeExemplo(); salvar(); irPara('painel'); avisar('Dados de exemplo carregados.');
   }),
-  apagarTudo: () => confirmar('Apagar tudo?', 'Todos os clientes, reservas, estoque, equipe e lançamentos serão apagados <b>deste navegador</b>. As configurações são mantidas.', 'Apagar tudo', () => {
-    const cfg = db.config; db = bancoVazio(); db.config = cfg; salvar(); irPara('painel'); avisar('Dados apagados.');
+  apagarTudo: () => confirmar('Apagar tudo?', 'Todos os clientes, reservas, pedidos, estoque, equipe e lançamentos serão apagados <b>deste navegador</b>. As configurações e os bairros são mantidos.', 'Apagar tudo', () => {
+    const cfg = db.config, bairros = db.bairros; db = bancoVazio(); db.config = cfg; db.bairros = bairros; salvar(); irPara('painel'); avisar('Dados apagados.');
   })
 };
 
@@ -1229,9 +1281,12 @@ function validarCopia(d) {
     equipe: x => typeof x.nome === 'string' && x.nome,
     faltas: x => ehData(x.data) && x.funcionarioId,
     vendas: x => ehData(x.data) && ehNum(x.valor),
-    recebiveis: x => ehData(x.dataPrevista) && ehNum(x.valor)
+    recebiveis: x => ehData(x.dataPrevista) && ehNum(x.valor),
+    bairros: x => typeof x.nome === 'string' && x.nome && ehNum(x.taxa)
   };
   for (const [lista, ok] of Object.entries(regras)) {
+    if (d[lista] === undefined && ['bairros', 'pedidos', 'acertos'].includes(lista)) continue; // cópias antigas não têm
+    if (!Array.isArray(d[lista])) throw new Error(`a lista "${lista}" está com formato inválido`);
     const i = d[lista].findIndex(x => !x || typeof x !== 'object' || !x.id || !ok(x));
     if (i >= 0) throw new Error(`registro ${i + 1} de "${lista}" está incompleto ou com data/valor inválido`);
   }
@@ -1293,6 +1348,7 @@ function dadosDeExemplo() {
     ['Patrícia Gomes', '(21) 98345-6677', '', '1971-12-05', 'Instagram', '']
   ].map(([nome, telefone, email, aniversario, origem, preferencias]) => ({ id: id(), nome, telefone, email, aniversario, origem, preferencias }));
   d.clientes = clientes;
+  d.bairros = bairrosIniciais();
 
   const resv = [
     [0, 0, '20:00', 2, '7', 'Confirmada', 'Jantar romântico'], [1, 0, '20:30', 4, '12', 'Confirmada', ''],
