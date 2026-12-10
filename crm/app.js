@@ -498,6 +498,7 @@ const MENU = [
   ['pedidos', 'Pedidos', 'pedidos', () => db.pedidos.filter(pedidoAberto).length || ''],
   ['bairros', 'Bairros e taxas', 'mapa'],
   ['acerto', 'Acerto de entregadores', 'moto'],
+  ['relPedidos', 'Relatório de pedidos', 'relatorio'],
   ['Cozinha'],
   ['cardapio', 'Cardápio', 'cardapio'],
   ['estoque', 'Estoque', 'estoque', () => db.estoque.filter(i => statusEstoque(i).cls !== 'ok').length || ''],
@@ -641,8 +642,9 @@ const PAGINAS = {
       <div class="banner">
         <div>
           <h1>Buongiorno, Bruno!</h1>
-          <p>Hoje, ${DIAS_SEM[dH.getDay()]} ${dataBR(h)}: <b>${resHoje.length} reserva(s)</b> para <b>${pessoasHoje} pessoa(s)</b>. ${baixos.length ? `${baixos.length} item(ns) de estoque pedem atenção.` : 'Estoque em dia.'}</p>
-          <button class="btn-claro" data-acao="novo" data-tipo="reservas">+ Nova reserva</button>
+          <p>Hoje, ${DIAS_SEM[dH.getDay()]} ${dataBR(h)}: <b>${resHoje.length} reserva(s)</b> para <b>${pessoasHoje} pessoa(s)</b>. <b>${db.pedidos.filter(pedidoAberto).length} pedido(s)</b> em andamento. ${baixos.length ? `${baixos.length} item(ns) de estoque pedem atenção.` : 'Estoque em dia.'}</p>
+          <button class="btn-claro" data-acao="ir" data-pagina="novoPedido">+ Novo pedido</button>
+          <button class="btn-claro" data-acao="novo" data-tipo="reservas" style="margin-left:6px">+ Nova reserva</button>
           <button class="btn-claro" data-acao="novo" data-tipo="vendas" style="margin-left:6px">+ Lançar faturamento</button>
         </div>
         <img src="img/pizza.jpg" alt="Pizza artesanal do Di Itália">
@@ -1036,6 +1038,42 @@ const PAGINAS = {
       tabela(['Entregador', 'Período', '#Entregas', '#Valor', ''], linhasFeitos, 'Nenhum acerto registrado ainda.');
   },
 
+  relPedidos() {
+    const mes = f('relMes', '') || mesDe(hoje());
+    const doMes = db.pedidos.filter(p => mesDe(p.data) === mes);
+    const validos = doMes.filter(p => p.status !== 'Cancelado');
+    const cancelados = doMes.filter(p => p.status === 'Cancelado');
+    const total = soma(validos, p => p.total);
+    // Tempo de entrega: da criação até "Entregue", só delivery.
+    const tempos = validos.filter(p => p.tipo === 'Delivery' && p.horarios && p.horarios.Entregue).map(p => (new Date(p.horarios.Entregue) - new Date(p.criadoEm)) / 60000).filter(m => m >= 0 && m < 600);
+    const tempoMedio = tempos.length ? Math.round(soma(tempos, m => m) / tempos.length) : 0;
+    const porBairro = Object.values(validos.filter(p => p.tipo === 'Delivery').reduce((o, p) => {
+      const k = (p.endereco && p.endereco.bairroId) || '';
+      o[k] ||= { nome: nomeBairro(k) || '(sem bairro)', n: 0, v: 0, taxa: 0 };
+      o[k].n++; o[k].v += p.total; o[k].taxa += Number(p.taxaEntrega) || 0; return o;
+    }, {})).sort((a, b) => b.v - a.v);
+    const itens = Object.values(validos.flatMap(p => p.itens || []).reduce((o, i) => {
+      o[i.nome] ||= { nome: i.nome, qtd: 0, v: 0 }; o[i.nome].qtd += Number(i.qtd); o[i.nome].v += i.preco * i.qtd; return o;
+    }, {})).sort((a, b) => b.qtd - a.qtd || b.v - a.v).slice(0, 10);
+    const motivos = Object.entries(cancelados.reduce((o, p) => ((o[p.motivoCancelamento || '(sem motivo)'] = (o[p.motivoCancelamento || '(sem motivo)'] || 0) + 1), o), {})).sort((a, b) => b[1] - a[1]);
+    return tituloPagina('Relatório de pedidos', 'Como foram os pedidos no mês: tipos, bairros, pratos e tempo de entrega.') +
+      `<div class="filtros">${seletorMes('relMes')}</div>
+      <div class="kpis" style="margin-bottom:18px">
+        ${kpi('Pedidos', validos.length, `${cancelados.length} cancelado(s)`, 'destaque')}
+        ${kpi('Vendido em pedidos', brl(total))}
+        ${kpi('Ticket médio', validos.length ? brl(total / validos.length) : '—')}
+        ${kpi('Tempo médio do delivery', tempoMedio ? tempoMedio + ' min' : '—', tempos.length ? `do pedido até a entrega (${tempos.length} entregas)` : 'sem entregas no mês')}
+      </div>
+      <div class="duas-colunas" style="margin-bottom:18px">
+        <div class="caixa"><h3>Vendido por tipo de pedido</h3>${validos.length ? barrasH(agrupar(validos, 'tipo', p => p.total, TIPOS_PEDIDO)) : '<p class="vazio">Sem pedidos neste mês.</p>'}</div>
+        <div class="caixa"><h3>Cancelamentos</h3>${motivos.length ? `<div class="resumo-linhas" style="border:0;margin:0;padding:0">${motivos.map(([m, n]) => `<div><span>${esc(m)}</span><span>${n}</span></div>`).join('')}</div>` : '<p class="vazio">Nenhum cancelamento. 👏</p>'}</div>
+      </div>
+      <div class="secao-titulo"><h2>Delivery por bairro</h2></div>` +
+      tabela(['Bairro', '#Pedidos', '#Vendido', '#Taxas cobradas'], porBairro.map(b => `<tr><td><b>${esc(b.nome)}</b></td><td class="num">${b.n}</td><td class="num">${brl(b.v)}</td><td class="num">${brl(b.taxa)}</td></tr>`), 'Nenhum delivery neste mês.') +
+      `<div class="secao-titulo"><h2>Pratos mais pedidos</h2></div>` +
+      tabela(['Prato', '#Quantidade', '#Vendido'], itens.map(i => `<tr><td><b>${esc(i.nome)}</b></td><td class="num">${num(i.qtd)}</td><td class="num">${brl(i.v)}</td></tr>`), 'Nenhum pedido neste mês.');
+  },
+
   bairros() {
     const lista = filtrarBusca('bairros', [...db.bairros]).sort((a, b) => a.nome.localeCompare(b.nome));
     const ativos = db.bairros.filter(b => b.ativo);
@@ -1076,6 +1114,16 @@ const PAGINAS = {
         </div>
         <div class="caixa"><h3>Meta</h3>
           ${campo('metaMensal', 'Meta de faturamento mensal (R$)', c.metaMensal)}
+        </div>
+        <div class="caixa"><h3>Espaço e pedidos antigos</h3>
+          ${(() => {
+            const usado = new Blob([JSON.stringify(db)]).size, limite = 5 * 1024 * 1024;
+            const antigos = pedidosParaArquivar();
+            return `<p style="margin-top:0;color:var(--tinta-2);font-size:13px">O navegador guarda cerca de <b>5 MB</b> por site. Usado agora: <b>${num(usado / 1024 / 1024)} MB</b> (${Math.round((usado / limite) * 100)}%).</p>
+              <div class="barras-h" style="margin-bottom:12px"><div class="linha" style="grid-template-columns:1fr"><div class="trilho"><i style="width:${Math.min(100, (usado / limite) * 100)}%;${usado / limite > 0.8 ? 'background:var(--vermelho)' : ''}"></i></div></div></div>
+              <p style="margin:0 0 10px;color:var(--tinta-2);font-size:13px">Pedidos encerrados antes de ${dataBR(inicioArquivo())}: <b>${antigos.length}</b>. Arquivar baixa uma cópia deles e tira do CRM. O Faturamento não muda.</p>
+              <button class="btn-sec" data-acao="arquivarPedidos" ${antigos.length ? '' : 'disabled'}>🗄 Arquivar pedidos antigos</button>`;
+          })()}
         </div>
         <div class="caixa"><h3>Cópia de segurança</h3>
           <p style="margin-top:0;color:var(--tinta-2);font-size:13px">Os dados ficam salvos <b>só neste navegador</b>. Baixe uma cópia de vez em quando (ou para levar a outro computador).</p>
@@ -1679,6 +1727,17 @@ function irPara(pagina) {
   document.getElementById('conteudo').scrollTop = 0;
   window.scrollTo(0, 0);
 }
+// Arquivo: pedidos encerrados há mais de 3 meses saem do CRM (o navegador tem pouco espaço).
+const inicioArquivo = () => { const d = deISO(hoje()); return isoDe(new Date(d.getFullYear(), d.getMonth() - 3, 1)); };
+const pedidosParaArquivar = () => db.pedidos.filter(p => !pedidoAberto(p) && p.data < inicioArquivo());
+function baixarJSON(dados, nome) {
+  const blob = new Blob([JSON.stringify(dados, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = nome;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
 // Acerto: para cada entregador, as entregas do período que ainda não foram pagas.
 function calcularAcertos(de, ate) {
   if (de > ate) [de, ate] = [ate, de];
@@ -1868,14 +1927,15 @@ const ACOES = {
   imprimirPedido: el => { const p = buscarPor('pedidos', el.dataset.id); if (p) imprimir(comandaHTML(p, el.dataset.via)); },
   verCarrinho: () => document.getElementById('detalhes').scrollIntoView({ behavior: 'smooth' }),
   fecharJanela: () => { aoConfirmarJanela = null; janela.close(); },
-  exportar: () => {
-    const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `crm-di-italia-${hoje()}.json`;
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-    avisar('Cópia baixada.');
+  exportar: () => { baixarJSON(db, `crm-di-italia-${hoje()}.json`); avisar('Cópia baixada.'); },
+  arquivarPedidos: () => {
+    const antigos = pedidosParaArquivar(); if (!antigos.length) return;
+    confirmar('Arquivar pedidos antigos?', `${antigos.length} pedido(s) encerrados antes de ${dataBR(inicioArquivo())} serão <b>baixados num arquivo</b> e tirados do CRM. Guarde o arquivo. O Faturamento e os acertos continuam iguais.`, 'Baixar e arquivar', () => {
+      baixarJSON({ tipo: 'arquivo-de-pedidos', geradoEm: new Date().toISOString(), pedidos: antigos }, `pedidos-arquivados-ate-${inicioArquivo()}.json`);
+      const ids = new Set(antigos.map(p => p.id));
+      db.pedidos = db.pedidos.filter(p => !ids.has(p.id));
+      salvar(); renderizar(); avisar(`${antigos.length} pedido(s) arquivados.`);
+    });
   },
   importar: () => document.getElementById('arquivoImportar').click(),
   exemplo: () => confirmar('Recarregar exemplo?', 'Isso <b>substitui todos os dados atuais</b> pelos dados de exemplo. Baixe uma cópia antes se precisar.', 'Recarregar', () => {
