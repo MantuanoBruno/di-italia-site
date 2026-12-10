@@ -497,6 +497,7 @@ const MENU = [
   ['Pedidos e entregas'],
   ['pedidos', 'Pedidos', 'pedidos', () => db.pedidos.filter(pedidoAberto).length || ''],
   ['bairros', 'Bairros e taxas', 'mapa'],
+  ['acerto', 'Acerto de entregadores', 'moto'],
   ['Cozinha'],
   ['cardapio', 'Cardápio', 'cardapio'],
   ['estoque', 'Estoque', 'estoque', () => db.estoque.filter(i => statusEstoque(i).cls !== 'ok').length || ''],
@@ -1002,6 +1003,37 @@ const PAGINAS = {
         </button>`;
       }).join('')}</div>` : tabela([], [], 'Nenhum prato encontrado.')) +
       `<button class="barra-carrinho" data-acao="verCarrinho">Ver pedido · ${num(qtdItens(r))} item(ns) · <b>${brl(r.total)}</b></button>`;
+  },
+
+  acerto() {
+    const h = hoje();
+    const de = f('acDe', h), ate = f('acAte', h);
+    const linhas = calcularAcertos(de, ate).map(a => `<tr>
+      <td><button class="link" style="font-size:13.5px;color:var(--tinta)" data-acao="detalhe" data-tipo="equipe" data-id="${a.pessoa.id}"><b>${esc(a.pessoa.nome)}</b></button><small>${a.pessoa.vinculo === 'Prestador de serviço' ? `diária ${brl(a.pessoa.valor)}` : 'fixo (sem diária)'}</small></td>
+      <td class="num">${a.entregas}</td>
+      <td class="num">${brl(a.porEntrega)}</td>
+      <td class="num">${a.dias.length}<small>${brl(a.diarias)}</small></td>
+      <td class="num">${a.dinheiro ? '− ' + brl(a.dinheiro) : brl(0)}</td>
+      <td class="num"><b style="color:${a.total < 0 ? 'var(--vermelho)' : 'inherit'}">${brl(a.total)}</b><small>${a.total < 0 ? 'ele devolve ao caixa' : ''}</small></td>
+      <td class="acoes">${a.entregas ? `<button class="btn-mini" data-acao="registrarAcerto" data-id="${a.pessoa.id}">${ico('ok')} Registrar pagamento</button>` : ''}</td></tr>`);
+    const feitos = [...db.acertos].sort((a, b) => b.criadoEm.localeCompare(a.criadoEm)).slice(0, 50);
+    const linhasFeitos = feitos.map(a => `<tr>
+      <td><b>${esc(nomePessoa(a.entregadorId))}</b><small>pago em ${dataBR(a.criadoEm.slice(0, 10))}</small></td>
+      <td>${a.de === a.ate ? dataBR(a.de) : `${dataCurta(a.de)} a ${dataBR(a.ate)}`}</td>
+      <td class="num">${a.entregas}</td>
+      <td class="num"><b>${brl(a.total)}</b></td>
+      <td class="acoes"><button class="btn-mini perigo" data-acao="desfazerAcerto" data-id="${a.id}">Desfazer</button></td></tr>`);
+    const atalhos = [['Hoje', h, h], ['Ontem', somaDias(h, -1), somaDias(h, -1)], ['Esta semana', inicioSemana(h), h], ['Este mês', h.slice(0, 8) + '01', h]];
+    return tituloPagina('Acerto de entregadores', 'Quanto pagar a cada entregador: diária + valor por entrega − dinheiro que ele recebeu na rua.') +
+      `<p class="nota">💡 Entram as entregas <b>entregues ou finalizadas</b> no período que ainda não foram acertadas. O valor por entrega vem do bairro (veja <button class="link" style="color:inherit;text-decoration:underline" data-acao="ir" data-pagina="bairros">Bairros e taxas</button>). A diária vale para prestadores e conta 1 por dia trabalhado. O dinheiro que o cliente pagou ao entregador é descontado, porque ficou com ele.</p>
+      <div class="filtros">
+        <div class="abas">${atalhos.map(([t, a, b]) => `<button class="${de === a && ate === b ? 'ativo' : ''}" data-acao="periodoAcerto" data-de="${a}" data-ate="${b}">${t}</button>`).join('')}</div>
+        <label>De <input type="date" data-filtro="acDe" value="${de}"></label>
+        <label>Até <input type="date" data-filtro="acAte" value="${ate}"></label>
+      </div>` +
+      tabela(['Entregador', '#Entregas', '#Por entrega', '#Diárias', '#Dinheiro em mãos', '#A pagar', ''], linhas, 'Cadastre entregadores em Funcionários (função "Entregador").') +
+      `<div class="secao-titulo"><h2>Pagamentos registrados</h2></div>` +
+      tabela(['Entregador', 'Período', '#Entregas', '#Valor', ''], linhasFeitos, 'Nenhum acerto registrado ainda.');
   },
 
   bairros() {
@@ -1647,6 +1679,21 @@ function irPara(pagina) {
   document.getElementById('conteudo').scrollTop = 0;
   window.scrollTo(0, 0);
 }
+// Acerto: para cada entregador, as entregas do período que ainda não foram pagas.
+function calcularAcertos(de, ate) {
+  if (de > ate) [de, ate] = [ate, de];
+  const doPeriodo = db.pedidos.filter(p => p.entregadorId && !p.acertoId && (p.status === 'Entregue' || p.status === 'Finalizado') && p.data >= de && p.data <= ate);
+  const pessoas = [...new Set([...entregadoresAtivos().map(x => x.id), ...doPeriodo.map(p => p.entregadorId)])].map(id => buscarPor('equipe', id)).filter(Boolean);
+  return pessoas.map(pessoa => {
+    const ps = doPeriodo.filter(p => p.entregadorId === pessoa.id);
+    const dias = [...new Set(ps.map(p => p.data))].sort();
+    const porEntrega = arred(soma(ps, p => p.valorEntregador));
+    const diarias = pessoa.vinculo === 'Prestador de serviço' ? arred(dias.length * (Number(pessoa.valor) || 0)) : 0;
+    // Dinheiro que o cliente do delivery pagou na mão do entregador.
+    const dinheiro = arred(soma(ps.filter(p => p.tipo === 'Delivery'), p => soma((p.pagamentos || []).filter(x => x.forma === 'Dinheiro'), x => x.valor)));
+    return { pessoa, pedidos: ps, entregas: ps.length, dias, porEntrega, diarias, dinheiro, total: arred(porEntrega + diarias - dinheiro), de, ate };
+  }).sort((a, b) => b.entregas - a.entregas || a.pessoa.nome.localeCompare(b.pessoa.nome));
+}
 function antesDeAvancar(p, prox) {
   if (prox === 'Saiu para entrega' && !p.entregadorId) return `Escolha o entregador do pedido nº ${p.numero} no painel ao lado.`;
   return '';
@@ -1798,6 +1845,26 @@ const ACOES = {
     });
   },
   confirmarPedido: () => { const erro = confirmarRascunho(); if (erro) avisar(erro, true); },
+  periodoAcerto: el => { estado.filtros.acDe = el.dataset.de; estado.filtros.acAte = el.dataset.ate; renderizar(); },
+  registrarAcerto: el => {
+    const a = calcularAcertos(f('acDe', hoje()), f('acAte', hoje())).find(x => x.pessoa.id === el.dataset.id);
+    if (!a || !a.entregas) return;
+    const msg = `${a.entregas} entrega(s): ${brl(a.porEntrega)} + ${a.dias.length} diária(s) ${brl(a.diarias)}${a.dinheiro ? ` − ${brl(a.dinheiro)} em dinheiro que ficou com ele` : ''} = <b>${brl(a.total)}</b>.<br><br>${a.total < 0 ? `${esc(a.pessoa.nome)} deve devolver <b>${brl(-a.total)}</b> ao caixa.` : `Confirme depois de pagar ${esc(a.pessoa.nome)}.`} Essas entregas não entram mais nos próximos acertos.`;
+    confirmar(`Acerto de ${a.pessoa.nome}`, msg, 'Registrar pagamento', () => {
+      const reg = { id: novoId(), criadoEm: new Date().toISOString(), entregadorId: a.pessoa.id, de: a.de, ate: a.ate, entregas: a.entregas, porEntrega: a.porEntrega, dias: a.dias.length, diarias: a.diarias, dinheiroEmMaos: a.dinheiro, total: a.total, pedidoIds: a.pedidos.map(p => p.id) };
+      db.acertos.push(reg);
+      a.pedidos.forEach(p => { p.acertoId = reg.id; });
+      salvar(); renderizar(); avisar(`Acerto de ${a.pessoa.nome} registrado.`);
+    });
+  },
+  desfazerAcerto: el => {
+    const a = buscarPor('acertos', el.dataset.id); if (!a) return;
+    confirmar('Desfazer acerto?', `As ${a.entregas} entrega(s) de ${esc(nomePessoa(a.entregadorId))} voltam a aparecer como não pagas.`, 'Desfazer', () => {
+      db.pedidos.forEach(p => { if (p.acertoId === a.id) p.acertoId = ''; });
+      db.acertos = db.acertos.filter(x => x !== a);
+      salvar(); renderizar(); avisar('Acerto desfeito.');
+    });
+  },
   imprimirPedido: el => { const p = buscarPor('pedidos', el.dataset.id); if (p) imprimir(comandaHTML(p, el.dataset.via)); },
   verCarrinho: () => document.getElementById('detalhes').scrollIntoView({ behavior: 'smooth' }),
   fecharJanela: () => { aoConfirmarJanela = null; janela.close(); },
@@ -1918,7 +1985,9 @@ function validarCopia(d) {
     faltas: x => ehData(x.data) && x.funcionarioId,
     vendas: x => ehData(x.data) && ehNum(x.valor),
     recebiveis: x => ehData(x.dataPrevista) && ehNum(x.valor),
-    bairros: x => typeof x.nome === 'string' && x.nome && ehNum(x.taxa)
+    bairros: x => typeof x.nome === 'string' && x.nome && ehNum(x.taxa),
+    pedidos: x => ehData(x.data) && ehNum(x.total) && Array.isArray(x.itens) && STATUS_PEDIDO.includes(x.status),
+    acertos: x => x.entregadorId && ehNum(x.total)
   };
   for (const [lista, ok] of Object.entries(regras)) {
     if (d[lista] === undefined && ['bairros', 'pedidos', 'acertos'].includes(lista)) continue; // cópias antigas não têm
@@ -2171,6 +2240,18 @@ function pedidosDeExemplo(d) {
   const semEnd = lista[lista.length - 1];
   semEnd.endereco = { rua: 'Rua Vinte', numeroCasa: '33', complemento: '', referencia: '', bairroId: d.bairros.find(b => b.nome === 'Bosque').id };
   d.config.dataNumero = hoje(); d.config.proximoNumero = hj.length + 1;
+  // Entregas de mais de uma semana atrás já foram acertadas (pagas).
+  const limite = somaDias(hoje(), -7);
+  ent.forEach(pe => {
+    const ps = lista.filter(p => p.entregadorId === pe.id && p.status === 'Finalizado' && p.data < limite);
+    if (!ps.length) return;
+    const dias = new Set(ps.map(p => p.data)).size;
+    const porEntrega = arred(soma(ps, p => p.valorEntregador)), diarias = dias * pe.valor;
+    const dinheiro = arred(soma(ps.filter(p => p.tipo === 'Delivery'), p => soma(p.pagamentos.filter(x => x.forma === 'Dinheiro'), x => x.valor)));
+    const a = { id: novoId(), criadoEm: new Date(Date.now() - 7 * 86400000).toISOString(), entregadorId: pe.id, de: ps[0].data, ate: ps[ps.length - 1].data, entregas: ps.length, porEntrega, dias, diarias, dinheiroEmMaos: dinheiro, total: arred(porEntrega + diarias - dinheiro), pedidoIds: ps.map(p => p.id) };
+    d.acertos.push(a);
+    ps.forEach(p => { p.acertoId = a.id; });
+  });
   return lista;
 }
 
