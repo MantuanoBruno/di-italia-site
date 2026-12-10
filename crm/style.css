@@ -27,7 +27,8 @@
 }
 
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; }
+html, body { margin: 0; }
+.app > * { min-height: 0; }
 body {
   font-family: var(--sans);
   font-size: 14px;
@@ -45,6 +46,9 @@ a { color: var(--verde); }
 .app {
   display: grid;
   grid-template-columns: 236px minmax(0, 1fr) 330px;
+  /* minmax(0, 1fr): a linha tem a altura da tela e cada coluna rola por dentro.
+     Sem isso a coluna crescia além da tela e o final ficava cortado. */
+  grid-template-rows: minmax(0, 1fr);
   max-width: 1480px;
   height: calc(100vh - 32px);
   margin: 16px auto;
@@ -361,7 +365,7 @@ td small { color: var(--tinta-3); display: block; }
 @media (max-width: 1240px) {
   .app { grid-template-columns: 220px minmax(0, 1fr); }
   .detalhes { grid-column: 2; border-left: 0; border-top: 1px solid var(--linha); }
-  .app { height: auto; min-height: calc(100vh - 32px); }
+  .app { height: auto; min-height: calc(100vh - 32px); grid-template-rows: auto auto; }
   .centro { min-height: 0; }
   .conteudo { overflow: visible; }
   .lateral { position: sticky; top: 0; height: calc(100vh - 32px); grid-column: 1; grid-row: 1 / span 2; }
