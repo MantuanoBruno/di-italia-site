@@ -79,8 +79,14 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
 - Layout em 3 colunas como a referência do Bruno: menu verde, centro, painel "Detalhes" à direita.
 - `app.js`: cada cadastro é descrito no objeto `ENT` (campos + validações); cada página é uma função
   em `PAGINAS`; botões usam `data-acao` e as ações ficam em `ACOES`. Para um campo novo, edite `ENT`.
-- Regra dos recebíveis: venda em Crédito, Débito, Repasse iFood ou Repasse 99Food cria um
-  pagamento a receber com data = venda + prazo e valor líquido = bruto − taxa (prazos/taxas em Configurações).
+- **Produto geral**: o CRM vai servir a vários restaurantes. Nada fixo no padrão do Di Itália:
+  formas de pagamento, caixa, cardápio etc. devem ser configuráveis (o Saipos é a referência).
+- **Formas de pagamento** (`db.formas`, página `#formas`): principais já prontas + personalizadas.
+  Cada forma tem `usos` (tipos de pedido), `recebivel`/`origem`/`prazo`/`taxa` e `conferir` (entra no caixa).
+  Venda numa forma `recebivel` cria um pagamento a receber: data = venda + prazo, líquido = bruto − taxa.
+- **Caixa do dia** (`db.caixas`, página `#caixa`): abertura com troco, sangria, reforço e fechamento
+  contando cada forma `conferir` (diferença = contado − esperado). Venda finalizada ganha `caixaId`.
+  Config: `caixaObrigatorio` (bloqueia pedido novo e finalizar sem caixa), `fechamentoCego`, `trocoInicial`.
 - Testar: abrir `crm/index.html` no navegador (computador e celular, onde as tabelas viram cartões).
 - No Netlify, o CRM fica em `/crm/` (marcado `noindex`). Não há login: quem tiver o link vê a tela,
   mas os dados de cada navegador não saem dele.
