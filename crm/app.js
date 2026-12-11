@@ -336,6 +336,10 @@ const CONFIG_PADRAO = {
   pedidoMinimoDelivery: 0,   // valor mínimo em itens para aceitar delivery (0 = sem mínimo)
   freteGratisAcima: 0,       // itens a partir deste valor não pagam entrega (0 = nunca)
   aceitarAgendamento: true,  // permite marcar dia e hora para o pedido (encomendas)
+  // Segmentos de clientes (cada restaurante ajusta os números).
+  pedidosFiel: 4,      // a partir de quantos pedidos o cliente é "Fiel"
+  diasEmRisco: 45,     // sem comprar há mais que isso = "Em risco"
+  diasPerdido: 90,     // sem comprar há mais que isso = "Perdido"
   imprimirAoConfirmar: false, // imprime a comanda da cozinha assim que o pedido é confirmado
   // Caixa do dia: cada restaurante escolhe se é obrigatório abrir o caixa para lançar pedidos.
   caixaObrigatorio: true,
@@ -466,6 +470,26 @@ function resumoCliente(c) {
   const total = soma(ps, p => p.total);
   return { n: ps.length, total, ticket: ps.length ? total / ps.length : 0, ultima: ps.map(p => p.data).sort().pop() || '' };
 }
+// Segmento do cliente, pelo número de pedidos e pelos dias sem comprar.
+// Serve para saber com quem falar: agradecer os fiéis, chamar de volta quem sumiu.
+const SEGMENTOS = [
+  ['Contato', 'neutro', 'Cadastrado, mas ainda não fez pedido'],
+  ['Novato', 'atencao', 'Fez 1 pedido'],
+  ['Recorrente', 'ok', 'Voltou a comprar, mas ainda não é fiel'],
+  ['Fiel', 'ok', 'Compra sempre'],
+  ['Em risco', 'atencao', 'Está demorando a voltar'],
+  ['Perdido', 'ruim', 'Faz tempo que não compra'],
+];
+function segmentoCliente(c, rc = resumoCliente(c)) {
+  if (!rc.n) return 'Contato';
+  const dias = Math.round((deISO(hoje()) - deISO(rc.ultima)) / 86400000);
+  const cfg = db.config;
+  if (dias > Number(cfg.diasPerdido || 90)) return 'Perdido';
+  if (dias > Number(cfg.diasEmRisco || 45)) return 'Em risco';
+  if (rc.n >= Number(cfg.pedidosFiel || 4)) return 'Fiel';
+  return rc.n === 1 ? 'Novato' : 'Recorrente';
+}
+const tagSegmento = s => { const x = SEGMENTOS.find(y => y[0] === s) || SEGMENTOS[0]; return `<span class="tag ${x[1]}" title="${x[2]}">${s}</span>`; };
 // "Rua das Flores, 12 - casa 2 - Itaocaia"
 function enderecoTexto(e) {
   if (!e || !e.rua) return '';
@@ -1226,7 +1250,9 @@ const PAGINAS = {
   },
 
   clientes() {
-    const lista = filtrarBusca('clientes', [...db.clientes]).sort((a, b) => a.nome.localeCompare(b.nome));
+    const segF = f('cliSeg', '');
+    const segDe = new Map(db.clientes.map(c => [c.id, segmentoCliente(c)]));
+    const lista = filtrarBusca('clientes', db.clientes.filter(c => !segF || segDe.get(c.id) === segF)).sort((a, b) => a.nome.localeCompare(b.nome));
     const h = hoje();
     const mesAtual = h.slice(5, 7);
     const aniversariantes = db.clientes.filter(c => c.aniversario && c.aniversario.slice(5, 7) === mesAtual);
@@ -1236,6 +1262,7 @@ const PAGINAS = {
       const rc = resumoCliente(c);
       return `<tr class="clicavel" data-acao="detalhe" data-tipo="clientes" data-id="${c.id}">
         <td><b>${esc(c.nome)}</b><small>${esc(c.email || '')}</small></td>
+        <td>${tagSegmento(segDe.get(c.id))}</td>
         <td>${linkWhats(c.telefone)}</td>
         <td>${c.aniversario ? dataCurta(c.aniversario) : '—'}</td>
         <td class="num">${res.length}</td>
@@ -1250,8 +1277,14 @@ const PAGINAS = {
         ${kpi('Aniversariantes do mês', aniversariantes.length, aniversariantes.slice(0, 3).map(c => esc(c.nome.split(' ')[0])).join(', '))}
         ${kpi('Com reserva futura', new Set(db.reservas.filter(r => r.data >= h && r.status !== 'Cancelada').map(r => r.clienteId)).size)}
       </div>` +
-      `<div class="filtros"><button class="btn-sec" data-acao="exportarClientes">⬇ Baixar planilha (CSV)</button><span class="ajuda">Abre no Excel ou no Google Planilhas.</span></div>` +
-      tabela(['Cliente', 'WhatsApp', 'Aniversário', '#Reservas', '#Pedidos', '#Ticket médio', 'Última compra', ''], linhas, 'Cadastre o primeiro cliente no botão acima.');
+      `<div class="chips">${[['', 'Todos', db.clientes.length], ...SEGMENTOS.map(([s]) => [s, s, [...segDe.values()].filter(x => x === s).length])].map(([k, t, n]) => `<button class="chip ${segF === k ? 'ativo' : ''}" data-acao="filtro" data-chave="cliSeg" data-valor="${k}" title="${esc((SEGMENTOS.find(x => x[0] === k) || [])[2] || 'Todos os clientes')}">${t} <small>(${n})</small></button>`).join('')}</div>
+      <div class="filtros"><button class="btn-sec" data-acao="exportarClientes">⬇ Baixar planilha (CSV)</button><span class="ajuda">Abre no Excel ou no Google Planilhas. Baixa só o segmento escolhido.</span>
+        <details class="ajuste-seg"><summary>Regras dos segmentos</summary>
+          <label>Fiel a partir de <input type="number" min="2" step="1" data-config="pedidosFiel" value="${db.config.pedidosFiel}" style="width:60px"> pedidos</label>
+          <label>Em risco após <input type="number" min="1" step="1" data-config="diasEmRisco" value="${db.config.diasEmRisco}" style="width:60px"> dias sem comprar</label>
+          <label>Perdido após <input type="number" min="1" step="1" data-config="diasPerdido" value="${db.config.diasPerdido}" style="width:60px"> dias</label>
+        </details></div>` +
+      tabela(['Cliente', 'Segmento', 'WhatsApp', 'Aniversário', '#Reservas', '#Pedidos', '#Ticket médio', 'Última compra', ''], linhas, 'Cadastre o primeiro cliente no botão acima.');
   },
 
   reservas() {
@@ -2001,6 +2034,7 @@ function detalheCliente(c) {
       <div class="avatar-g">${esc(c.nome[0] || '?')}</div>
       <h4>${esc(c.nome)}</h4>
       <dl>
+        <dt>Segmento</dt><dd>${tagSegmento(segmentoCliente(c))}</dd>
         <dt>WhatsApp</dt><dd>${linkWhats(c.telefone)}</dd>
         <dt>E-mail</dt><dd>${esc(c.email || '—')}</dd>
         <dt>Endereço</dt><dd>${esc(enderecoTexto(c) || '—')}${c.referencia ? `<br><small>Ref.: ${esc(c.referencia)}</small>` : ''}${(c.outrosEnderecos || []).map(e => `<br><small>${e.apelido ? '<b>' + esc(e.apelido) + ':</b> ' : ''}${esc(enderecoTexto(e))}</small>`).join('')}</dd>
@@ -3135,16 +3169,18 @@ const ACOES = {
     // Planilha com ";" e acentos (BOM) para abrir certo no Excel em português.
     const cel = v => { const t = String(v ?? ''); return /[";\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
     const num2 = v => String(arred(v)).replace('.', ',');
-    const cab = ['Nome', 'Telefone', 'E-mail', 'Endereço', 'Bairro', 'Outros endereços', 'Aniversário', 'Como conheceu', 'Pedidos', 'Total gasto', 'Ticket médio', 'Última compra', 'Reservas', 'Preferências'];
-    const linhas = [...db.clientes].sort((a, b) => a.nome.localeCompare(b.nome)).map(c => {
+    const segF = f('cliSeg', '');
+    const cab = ['Nome', 'Segmento', 'Telefone', 'E-mail', 'Endereço', 'Bairro', 'Outros endereços', 'Aniversário', 'Como conheceu', 'Pedidos', 'Total gasto', 'Ticket médio', 'Última compra', 'Reservas', 'Preferências'];
+    const lista = db.clientes.filter(c => !segF || segmentoCliente(c) === segF);
+    const linhas = [...lista].sort((a, b) => a.nome.localeCompare(b.nome)).map(c => {
       const rc = resumoCliente(c);
-      return [c.nome, c.telefone, c.email, enderecoTexto({ ...c, bairroId: '' }), nomeBairro(c.bairroId), (c.outrosEnderecos || []).map(enderecoTexto).join(' / '), c.aniversario ? dataBR(c.aniversario) : '', c.origem,
+      return [c.nome, segmentoCliente(c, rc), c.telefone, c.email, enderecoTexto({ ...c, bairroId: '' }), nomeBairro(c.bairroId), (c.outrosEnderecos || []).map(enderecoTexto).join(' / '), c.aniversario ? dataBR(c.aniversario) : '', c.origem,
         rc.n, num2(rc.total), num2(rc.ticket), rc.ultima ? dataBR(rc.ultima) : '', db.reservas.filter(r => r.clienteId === c.id && r.status !== 'Cancelada').length, c.preferencias].map(cel).join(';');
     });
     const blob = new Blob(['\ufeff' + [cab.join(';'), ...linhas].join('\r\n')], { type: 'text/csv;charset=utf-8' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `clientes-${hoje()}.csv`;
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-    avisar(`Planilha com ${db.clientes.length} cliente(s) baixada.`);
+    avisar(`Planilha com ${lista.length} cliente(s) baixada.`);
   },
   exportar: () => { baixarJSON(db, `crm-${semAcento(nomeLoja()).replace(/[^a-z0-9]+/g, '-')}-${hoje()}.json`); avisar('Cópia baixada.'); },
   arquivarPedidos: () => {
@@ -3276,6 +3312,10 @@ document.addEventListener('change', e => {
     else if (g.startsWith('tempo') && (!Number.isInteger(v) || v > 600)) erro = 'Use um número inteiro de minutos (0 a 600).';
     else if (g === 'descontoLivre' && temPin() && !estado.pinLiberado) { renderizar(); return; }
     else if (g === 'descontoLivre' && v > 100) erro = 'O desconto livre deve ficar entre 0 e 100%.';
+    else if (['pedidosFiel', 'diasEmRisco', 'diasPerdido'].includes(g) && (!Number.isInteger(v) || v < 1 || v > 3650)) erro = 'Use um número inteiro maior que zero.';
+    else if (g === 'pedidosFiel' && v < 2) erro = 'Para ser fiel, o cliente precisa de pelo menos 2 pedidos.';
+    else if (g === 'diasEmRisco' && v >= Number(db.config.diasPerdido)) erro = '"Em risco" precisa ser menor que "Perdido".';
+    else if (g === 'diasPerdido' && v <= Number(db.config.diasEmRisco)) erro = '"Perdido" precisa ser maior que "Em risco".';
     if (erro) { avisar(erro, true); renderizar(); return; }
     if (k) db.config[g][k] = v; else db.config[g] = v;
     salvar(); avisar('Configuração salva.');

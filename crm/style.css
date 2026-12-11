@@ -599,3 +599,7 @@ fieldset.campo.lista legend { font-size: 12.5px; font-weight: 600; padding: 0 4p
 
 /* Abas do Cardápio (Produtos, Categorias, Complementos) */
 .abas-cardapio { margin: 0 0 16px; }
+/* Regras dos segmentos de clientes (fica fechado até clicar) */
+.ajuste-seg { font-size: 13px; color: var(--tinta-2); }
+.ajuste-seg summary { cursor: pointer; }
+.ajuste-seg[open] { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
