@@ -217,6 +217,29 @@ function canaisDoTipo(t) {
 }
 const origemDoPedido = p => p.canal || (ehApp(p.tipo) ? p.tipo : '(não informado)');
 
+/* Cupons de desconto: código, % ou R$ sobre os itens, pedido mínimo, validade, limite de usos,
+   1 por cliente e só no primeiro pedido. Os usos são contados nos pedidos (cancelados não contam). */
+const normCupom = c => String(c || '').toUpperCase().replace(/\s+/g, '');
+const cupomPorCodigo = c => (db.cupons || []).find(x => x.codigo === normCupom(c));
+const valorCupom = (c, subtotal) => (!c ? 0 : arred(Math.min(subtotal, c.tipoDesconto === '%' ? subtotal * Number(c.valor) / 100 : Number(c.valor))));
+const usosCupom = (codigo, excetoId = '') => db.pedidos.filter(p => p.cupomCodigo === codigo && p.status !== 'Cancelado' && p.id !== excetoId);
+const regraCupomTexto = c => [c.tipoDesconto === '%' ? `${num(c.valor)}% nos itens` : `${brl(c.valor)} nos itens`, Number(c.minimo) ? `mínimo ${brl(c.minimo)}` : '', c.primeiroPedido ? 'só 1º pedido' : '', c.umPorCliente ? '1 por cliente' : ''].filter(Boolean).join(' · ');
+function erroCupom(codigo, r) {
+  const c = cupomPorCodigo(codigo);
+  if (!c) return `Cupom "${normCupom(codigo)}" não existe.`;
+  if (!c.ativo) return `O cupom ${c.codigo} está desativado.`;
+  if (c.validade && c.validade < hoje()) return `O cupom ${c.codigo} venceu em ${dataBR(c.validade)}.`;
+  if (!(c.usos || []).includes(r.tipo)) return `O cupom ${c.codigo} não vale para pedidos ${r.tipo}.`;
+  if (Number(c.minimo) && r.subtotal < Number(c.minimo)) return `O cupom ${c.codigo} pede no mínimo ${brl(c.minimo)} em itens.`;
+  if (Number(c.limite) && usosCupom(c.codigo, r.editandoId).length >= Number(c.limite)) return `O cupom ${c.codigo} já foi usado ${c.limite} vez(es), que é o limite.`;
+  if (c.umPorCliente || c.primeiroPedido) {
+    if (!r.clienteId) return `O cupom ${c.codigo} precisa de um cliente cadastrado no pedido.`;
+    if (c.umPorCliente && usosCupom(c.codigo, r.editandoId).some(p => p.clienteId === r.clienteId)) return `Esse cliente já usou o cupom ${c.codigo}.`;
+    if (c.primeiroPedido && db.pedidos.some(p => p.clienteId === r.clienteId && p.status !== 'Cancelado' && p.id !== r.editandoId)) return `O cupom ${c.codigo} é só para o primeiro pedido do cliente.`;
+  }
+  return '';
+}
+
 /* Senha (PIN) do gerente: uma trava simples para ações sensíveis. Fica salva só neste navegador. */
 const temPin = () => /^\d{4,8}$/.test(String(db.config.pinGerente || ''));
 const pedePin = acao => temPin() && !!db.config[acao === 'cancelar' ? 'pinCancelar' : 'pinDesconto'];
@@ -263,7 +286,7 @@ const CONFIG_PADRAO = {
 /* ---------- 4. Banco de dados no navegador ---------- */
 let db;
 function bancoVazio() {
-  return { versao: 3, clientes: [], reservas: [], cardapio: [], estoque: [], equipe: [], faltas: [], vendas: [], recebiveis: [], bairros: [], pedidos: [], acertos: [], formas: [], caixas: [], categorias: [], grupos: [], canais: [], config: structuredClone(CONFIG_PADRAO) };
+  return { versao: 3, clientes: [], reservas: [], cardapio: [], estoque: [], equipe: [], faltas: [], vendas: [], recebiveis: [], bairros: [], pedidos: [], acertos: [], formas: [], caixas: [], categorias: [], grupos: [], canais: [], cupons: [], config: structuredClone(CONFIG_PADRAO) };
 }
 function carregar() {
   try {
@@ -280,6 +303,7 @@ function carregar() {
       if (!Array.isArray(salvo.formas) || !salvo.formas.length) db.formas = formasIniciais(db.config);
       if (!Array.isArray(db.caixas)) db.caixas = [];
       if (!Array.isArray(db.grupos)) db.grupos = [];
+      if (!Array.isArray(db.cupons)) db.cupons = [];
       if (!Array.isArray(salvo.canais) || !salvo.canais.length) db.canais = canaisIniciais();
       // Antes das categorias configuráveis: cria as iniciais (mais as que já estavam nos pratos).
       if (!Array.isArray(salvo.categorias) || !salvo.categorias.length) db.categorias = categoriasIniciais([...new Set(db.cardapio.map(p => p.categoria))]);
@@ -365,7 +389,9 @@ const qtdItens = p => soma(p.itens || [], i => i.qtd);
 // Soma o pedido: itens + taxa de entrega + acréscimo − desconto. Nunca fica negativo.
 function calcularTotais(p) {
   p.subtotal = arred(soma(p.itens || [], i => Number(i.preco) * Number(i.qtd)));
-  p.total = Math.max(0, arred(p.subtotal + Number(p.taxaEntrega || 0) + Number(p.acrescimo || 0) - Number(p.desconto || 0)));
+  // Cupom: no pedido sendo montado (sem número) o desconto é recalculado; no pedido salvo fica o valor gravado.
+  if (!p.numero) p.descontoCupom = p.cupomCodigo ? valorCupom(cupomPorCodigo(p.cupomCodigo), p.subtotal) : 0;
+  p.total = Math.max(0, arred(p.subtotal + Number(p.taxaEntrega || 0) + Number(p.acrescimo || 0) - Number(p.desconto || 0) - Number(p.descontoCupom || 0)));
   return p;
 }
 // Número do pedido: 1, 2, 3... e volta a 1 no dia seguinte (como nos sistemas de restaurante).
@@ -740,6 +766,34 @@ const ENT = {
     },
     texto: x => [x.nome, x.origem, (x.usos || []).join(' ')].join(' ')
   },
+  cupons: {
+    nome: 'cupom', artigo: 'Novo',
+    campos: [
+      { k: 'codigo', label: 'Código', tipo: 'text', obrig: true, ajuda: 'O que o cliente fala ou digita. Ex.: BEMVINDO10.' },
+      { k: 'tipoDesconto', label: 'Tipo de desconto', tipo: 'select', opcoes: [['%', 'Porcentagem (%)'], ['R$', 'Valor fixo (R$)']], padrao: () => '%' },
+      { k: 'valor', label: 'Desconto (% ou R$)', tipo: 'number', obrig: true, min: 0.01, step: 0.01 },
+      { k: 'minimo', label: 'Pedido mínimo em itens (R$)', tipo: 'number', min: 0, step: 0.01, padrao: () => 0 },
+      { k: 'validade', label: 'Válido até', tipo: 'date', ajuda: 'Em branco = sem data para acabar.' },
+      { k: 'limite', label: 'Limite de usos', tipo: 'number', min: 0, step: 1, padrao: () => 0, ajuda: '0 = sem limite.' },
+      { k: 'usos', label: 'Vale para pedidos do tipo', tipo: 'multi', opcoes: USOS_CANAL, padrao: () => ['Balcão', 'Delivery'] },
+      { k: 'umPorCliente', label: 'Só 1 uso por cliente', tipo: 'checkbox' },
+      { k: 'primeiroPedido', label: 'Só no primeiro pedido do cliente', tipo: 'checkbox' },
+      { k: 'ativo', label: 'Ativo', tipo: 'checkbox', padrao: () => true },
+      { k: 'descricao', label: 'Descrição (para a equipe)', tipo: 'text', largo: true, ajuda: 'Ex.: campanha do Instagram de dezembro.' }
+    ],
+    validar(d, item) {
+      d.codigo = normCupom(d.codigo);
+      if (!/^[A-Z0-9_-]{3,20}$/.test(d.codigo)) return 'O código deve ter de 3 a 20 letras ou números, sem espaços.';
+      if (db.cupons.some(c => c.id !== item?.id && c.codigo === d.codigo)) return 'Já existe um cupom com esse código.';
+      d.valor = Number(d.valor); d.minimo = Number(d.minimo) || 0; d.limite = Number(d.limite) || 0;
+      if (d.tipoDesconto === '%' && d.valor > 100) return 'A porcentagem deve ficar entre 0 e 100%.';
+      if (!Number.isInteger(d.limite)) return 'O limite de usos deve ser um número inteiro.';
+      if (!d.usos.length) return 'Marque em qual tipo de pedido o cupom vale.';
+    },
+    depoisValidar(d, item) { if (item && item.codigo !== d.codigo) db.pedidos.forEach(p => { if (p.cupomCodigo === item.codigo) p.cupomCodigo = d.codigo; }); },
+    avisoExcluir: c => { const n = usosCupom(c.codigo).length; return n ? `Ele já foi usado em ${n} pedido(s), que continuam no histórico. Dica: desmarque "Ativo" para só desligar.` : ''; },
+    texto: c => [c.codigo, c.descricao].join(' ')
+  },
   canais: {
     nome: 'canal de venda', artigo: 'Novo',
     campos: [
@@ -826,6 +880,7 @@ const MENU = [
   ['bairros', 'Bairros e taxas', 'mapa'],
   ['acerto', 'Acerto de entregadores', 'moto'],
   ['canais', 'Canais de venda', 'mapa'],
+  ['cupons', 'Cupons', 'cartao'],
   ['relPedidos', 'Relatório de pedidos', 'relatorio'],
   ['Cozinha'],
   ['cardapio', 'Cardápio', 'cardapio'],
@@ -1102,6 +1157,23 @@ const PAGINAS = {
             </div>
           </div>
         </article>`).join('')}</div>` : tabela([], [], 'Nenhum prato nesse filtro.'));
+  },
+
+  cupons() {
+    const lista = filtrarBusca('cupons', [...db.cupons]).sort((a, b) => a.codigo.localeCompare(b.codigo));
+    const linhas = lista.map(c => {
+      const usos = usosCupom(c.codigo), vencido = c.validade && c.validade < hoje();
+      return `<tr>
+      <td><b>${esc(c.codigo)}</b>${c.descricao ? `<small>${esc(c.descricao)}</small>` : ''}</td>
+      <td>${regraCupomTexto(c)}<small>${(c.usos || []).map(esc).join(', ')}</small></td>
+      <td class="num">${usos.length}${Number(c.limite) ? ' / ' + c.limite : ''}<small>${brl(soma(usos, p => p.descontoCupom))} em descontos</small></td>
+      <td>${c.validade ? dataBR(c.validade) : 'sem prazo'}</td>
+      <td>${!c.ativo ? '<span class="tag neutro">Desativado</span>' : vencido ? '<span class="tag ruim">Vencido</span>' : Number(c.limite) && usos.length >= c.limite ? '<span class="tag atencao">Esgotado</span>' : '<span class="tag ok">Ativo</span>'}</td>
+      <td class="acoes">${botoesLinha('cupons', c.id)}</td></tr>`;
+    });
+    return tituloPagina('Cupons de desconto', 'Códigos que o atendente aplica no Novo pedido. O desconto vale sobre os itens (sem a taxa de entrega).', botaoNovo('cupons', 'Novo cupom')) +
+      `<p class="nota">💡 Cupom não precisa da senha do gerente: as regras dele (mínimo, validade, limite) já fazem o controle.</p>` +
+      tabela(['Cupom', 'Regra', '#Usos', 'Validade', 'Situação', ''], linhas, 'Nenhum cupom cadastrado.');
   },
 
   canais() {
@@ -1737,6 +1809,7 @@ function detalhePedido(p) {
       ${Number(p.taxaEntrega) ? linhaTotal('Taxa de entrega', brl(p.taxaEntrega)) : ''}
       ${Number(p.acrescimo) ? linhaTotal('Acréscimo', brl(p.acrescimo)) : ''}
       ${Number(p.desconto) ? linhaTotal('Desconto', '− ' + brl(p.desconto)) : ''}
+      ${Number(p.descontoCupom) ? linhaTotal('Cupom ' + esc(p.cupomCodigo), '− ' + brl(p.descontoCupom)) : ''}
       ${p.motivoAjuste && (Number(p.acrescimo) || Number(p.desconto)) ? `<div><small>Motivo: ${esc(p.motivoAjuste)}</small></div>` : ''}
       ${linhaTotal('Total', brl(p.total), 'total')}
       ${(p.pagamentos || []).map(x => linhaTotal(esc(x.forma), brl(x.valor))).join('')}
@@ -1825,7 +1898,7 @@ function comandaHTML(p, via, setor = '') {
     (p.tipo === 'Delivery' ? `<br>${esc(enderecoTexto(e))}${e.referencia ? `<br>Ref.: ${esc(e.referencia)}` : ''}` : '') + '<hr>' +
     (p.itens || []).map(i => L(`${num(i.qtd)}x ${esc(i.nome)}${i.obs ? ` (${esc(i.obs)})` : ''}`, brl(i.preco * i.qtd)) + detalheItemLinhas(i).map(l => `<div>&nbsp;&nbsp;${esc(l)}</div>`).join('')).join('') + '<hr>' +
     L('Itens', brl(p.subtotal)) + (Number(p.taxaEntrega) ? L('Entrega', brl(p.taxaEntrega)) : '') +
-    (Number(p.acrescimo) ? L('Acréscimo', brl(p.acrescimo)) : '') + (Number(p.desconto) ? L('Desconto', '- ' + brl(p.desconto)) : '') +
+    (Number(p.acrescimo) ? L('Acréscimo', brl(p.acrescimo)) : '') + (Number(p.desconto) ? L('Desconto', '- ' + brl(p.desconto)) : '') + (Number(p.descontoCupom) ? L('Cupom ' + esc(p.cupomCodigo), '- ' + brl(p.descontoCupom)) : '') +
     `<div class="l grande"><span>TOTAL</span><span>${brl(p.total)}</span></div>` +
     (p.pagamentos || []).map(x => L(esc(x.forma), brl(x.valor))).join('') +
     (Number(p.trocoPara) > dinheiro && dinheiro ? L('Troco para ' + brl(p.trocoPara), 'levar ' + brl(p.trocoPara - dinheiro)) : '') +
@@ -2065,6 +2138,8 @@ function carrinhoHTML(r) {
         ${campo(r.forma2 ? 'Forma 1' : 'Forma de pagamento', `<select data-rasc="forma">${formas.map(x => `<option ${x === r.forma ? 'selected' : ''}>${x}</option>`).join('')}</select>`)}
         ${ehDinheiro(r.forma) || ehDinheiro(r.forma2) ? campo('Troco para (R$)', inp('trocoPara', 'number', 'placeholder="Ex.: 100"')) : ''}
         ${r.forma2 ? campo('Forma 2', `<select data-rasc="forma2">${['', ...formas].map(x => `<option value="${x}" ${x === r.forma2 ? 'selected' : ''}>${x || '(não dividir)'}</option>`).join('')}</select>`) + campo('Valor na forma 2 (R$)', inp('valor2', 'number')) : ''}
+        ${r.cupomCodigo ? `<div class="cupom-aplicado largo">🎟 Cupom <b>${esc(r.cupomCodigo)}</b> · − ${brl(r.descontoCupom)} <button class="link" data-acao="removerCupom">remover</button></div>`
+          : (db.cupons || []).some(c => c.ativo) ? campo('Cupom de desconto', `<div class="linha-cupom"><input type="text" id="cupomEntrada" placeholder="Código" autocomplete="off" style="text-transform:uppercase"><button class="btn-sec" data-acao="aplicarCupom">Aplicar</button></div>`, 'largo') : ''}
         ${formas.length > 1 && !r.forma2 ? `<button class="link-novo largo" data-acao="dividirPagamento">+ Dividir em duas formas de pagamento</button>` : ''}
         ${campo('Observação do pedido', `<textarea data-rasc="obs" rows="2" placeholder="Ex.: entregar no portão de trás">${esc(r.obs)}</textarea>`, 'largo')}
       </div>
@@ -2128,6 +2203,7 @@ function totaisCarrinhoHTML(r) {
     (Number(r.taxaEntrega) ? l('Taxa de entrega', brl(r.taxaEntrega)) : '') +
     (Number(r.acrescimo) ? l('Acréscimo', brl(r.acrescimo)) : '') +
     (Number(r.desconto) ? l('Desconto', '− ' + brl(r.desconto)) : '') +
+    (Number(r.descontoCupom) ? l('Cupom ' + esc(r.cupomCodigo), '− ' + brl(r.descontoCupom)) : '') +
     l('Total', brl(r.total), 'total') +
     (r.forma2 ? l(esc(r.forma), brl(r.total - (Number(r.valor2) || 0))) + l(esc(r.forma2), brl(r.valor2)) : '') +
     (Number(r.trocoPara) > dinheiro && dinheiro > 0 ? l('Troco a levar', brl(Number(r.trocoPara) - dinheiro)) : '');
@@ -2153,6 +2229,7 @@ function confirmarRascunho() {
   if (!(r.total > 0)) return 'O total do pedido precisa ser maior que zero.';
   const erroCliente = validarClienteDoRascunho(r);
   if (erroCliente) return erroCliente;
+  if (r.cupomCodigo) { const e = erroCupom(r.cupomCodigo, r); if (e) return e + ' Remova o cupom para continuar.'; }
   let pagamentos = [{ forma: r.forma, valor: r.total }];
   if (r.forma2) {
     const v2 = arred(Number(r.valor2) || 0);
@@ -2171,7 +2248,8 @@ function confirmarRascunho() {
     taxaEntrega: arred(Number(r.taxaEntrega) || 0), valorEntregador: arred(Number(r.valorEntregador) || 0),
     desconto: arred(Number(r.desconto) || 0), acrescimo: arred(Number(r.acrescimo) || 0), motivoAjuste: String(r.motivoAjuste).trim(),
     pagamentos, trocoPara: arred(Number(r.trocoPara) || 0), obs: String(r.obs).trim(),
-    canal: ehApp(r.tipo) ? r.tipo : r.canal || canaisDoTipo(r.tipo)[0]
+    canal: ehApp(r.tipo) ? r.tipo : r.canal || canaisDoTipo(r.tipo)[0],
+    cupomCodigo: r.cupomCodigo || '', descontoCupom: r.cupomCodigo ? valorCupom(cupomPorCodigo(r.cupomCodigo), r.subtotal) : 0
   };
   calcularTotais(dados);
   let p = r.editandoId && buscarPor('pedidos', r.editandoId);
@@ -2265,7 +2343,7 @@ function renderizar() {
   desenharDetalhes();
   document.getElementById('btnNovoTopo').hidden = !TIPO_DA_PAGINA[estado.pagina] && estado.pagina !== 'pedidos';
 }
-const TIPO_DA_PAGINA = { canais: 'canais', complementos: 'grupos', categorias: 'categorias', formas: 'formas', bairros: 'bairros', clientes: 'clientes', reservas: 'reservas', cardapio: 'cardapio', estoque: 'estoque', equipe: 'equipe', faltas: 'faltas', faturamento: 'vendas', recebiveis: 'recebiveis', painel: 'vendas' };
+const TIPO_DA_PAGINA = { cupons: 'cupons', canais: 'canais', complementos: 'grupos', categorias: 'categorias', formas: 'formas', bairros: 'bairros', clientes: 'clientes', reservas: 'reservas', cardapio: 'cardapio', estoque: 'estoque', equipe: 'equipe', faltas: 'faltas', faturamento: 'vendas', recebiveis: 'recebiveis', painel: 'vendas' };
 
 /* ---------- 13. Formulário genérico (janela) ---------- */
 const janela = document.getElementById('janela');
@@ -2603,7 +2681,7 @@ const ACOES = {
       ...novoRascunho(p.tipo), tipo: p.tipo, clienteId: p.clienteId, nomeAvulso: p.nomeAvulso || '', telefoneAvulso: p.telefoneAvulso || '',
       endereco: { ...novoRascunho().endereco, ...(p.endereco || {}) }, itens: p.itens.map(i => ({ ...i })),
       taxaEntrega: p.taxaEntrega, desconto: p.desconto, acrescimo: p.acrescimo, motivoAjuste: p.motivoAjuste || '',
-      forma: p1 ? p1.forma : formasDoTipo(p.tipo)[0], forma2: p2 ? p2.forma : '', valor2: p2 ? p2.valor : 0, trocoPara: p.trocoPara || 0, obs: p.obs || '', editandoId: p.id, canal: p.canal || canaisDoTipo(p.tipo)[0]
+      forma: p1 ? p1.forma : formasDoTipo(p.tipo)[0], forma2: p2 ? p2.forma : '', valor2: p2 ? p2.valor : 0, trocoPara: p.trocoPara || 0, obs: p.obs || '', editandoId: p.id, canal: p.canal || canaisDoTipo(p.tipo)[0], cupomCodigo: p.cupomCodigo || ''
     };
     irPara('novoPedido');
   },
@@ -2622,6 +2700,14 @@ const ACOES = {
       estado.rascunho = novoRascunho(r.editandoId ? 'Balcão' : r.tipo); renderizar();
     });
   },
+  aplicarCupom: () => {
+    const r = rasc(), cod = normCupom(document.getElementById('cupomEntrada').value);
+    if (!cod) return avisar('Digite o código do cupom.', true);
+    calcularTotais(r);
+    const e = erroCupom(cod, r); if (e) return avisar(e, true);
+    r.cupomCodigo = cupomPorCodigo(cod).codigo; calcularTotais(r); renderizar(); avisar(`Cupom ${r.cupomCodigo} aplicado: − ${brl(r.descontoCupom)}.`);
+  },
+  removerCupom: () => { const r = rasc(); r.cupomCodigo = ''; calcularTotais(r); renderizar(); },
   confirmarPedido: () => {
     const r = rasc(); calcularTotais(r);
     // Desconto acima do limite: o gerente digita a senha antes de confirmar (vale para esse valor de desconto).
@@ -2751,8 +2837,8 @@ const ACOES = {
   exemplo: () => confirmar('Recarregar exemplo?', 'Isso <b>substitui todos os dados atuais</b> pelos dados de exemplo. Baixe uma cópia antes se precisar.', 'Recarregar', () => {
     db = dadosDeExemplo(); salvar(); irPara('painel'); avisar('Dados de exemplo carregados.');
   }),
-  apagarTudo: () => confirmar('Apagar tudo?', 'Todos os clientes, reservas, pedidos, caixas, estoque, equipe e lançamentos serão apagados <b>deste navegador</b>. As configurações, os bairros, as formas de pagamento, as categorias, os complementos e os canais são mantidos.', 'Apagar tudo', () => {
-    const cfg = db.config, bairros = db.bairros, formas = db.formas, categorias = db.categorias, grupos = db.grupos, canais = db.canais; db = bancoVazio(); db.canais = canais; db.config = cfg; db.bairros = bairros; db.formas = formas; db.categorias = categorias; db.grupos = grupos;
+  apagarTudo: () => confirmar('Apagar tudo?', 'Todos os clientes, reservas, pedidos, caixas, estoque, equipe e lançamentos serão apagados <b>deste navegador</b>. As configurações, os bairros, as formas de pagamento, as categorias, os complementos, os canais e os cupons são mantidos.', 'Apagar tudo', () => {
+    const cfg = db.config, bairros = db.bairros, formas = db.formas, categorias = db.categorias, grupos = db.grupos, canais = db.canais, cupons = db.cupons; db = bancoVazio(); db.canais = canais; db.cupons = cupons; db.config = cfg; db.bairros = bairros; db.formas = formas; db.categorias = categorias; db.grupos = grupos;
     db.config.proximoNumero = 1; db.config.dataNumero = ''; estado.rascunho = null; estado.selecionado = null; salvar(); irPara('painel'); avisar('Dados apagados.');
   })
 };
@@ -2881,11 +2967,12 @@ function validarCopia(d) {
     formas: x => typeof x.nome === 'string' && x.nome && Array.isArray(x.usos || []) && ehNum(x.prazo || 0) && ehNum(x.taxa || 0),
     categorias: x => typeof x.nome === 'string' && x.nome,
     canais: x => typeof x.nome === 'string' && x.nome && Array.isArray(x.usos || []),
+    cupons: x => typeof x.codigo === 'string' && x.codigo && ehNum(x.valor) && Array.isArray(x.usos || []),
     grupos: x => typeof x.nome === 'string' && x.nome && Array.isArray(x.opcoes) && x.opcoes.every(o => o && typeof o === 'object' && typeof o.nome === 'string'),
     caixas: x => ehData(x.data) && typeof x.abertoEm === 'string' && ehNum(x.trocoInicial) && Array.isArray(x.movimentos || []) && (x.movimentos || []).every(m => m && typeof m === 'object' && ehNum(m.valor))
   };
   for (const [lista, ok] of Object.entries(regras)) {
-    if (d[lista] === undefined && ['bairros', 'pedidos', 'acertos', 'formas', 'caixas', 'categorias', 'grupos', 'canais'].includes(lista)) continue; // cópias antigas não têm
+    if (d[lista] === undefined && ['bairros', 'pedidos', 'acertos', 'formas', 'caixas', 'categorias', 'grupos', 'canais', 'cupons'].includes(lista)) continue; // cópias antigas não têm
     if (!Array.isArray(d[lista])) throw new Error(`a lista "${lista}" está com formato inválido`);
     const i = d[lista].findIndex(x => !x || typeof x !== 'object' || !x.id || !ok(x));
     if (i >= 0) throw new Error(`registro ${i + 1} de "${lista}" está incompleto ou com data/valor inválido`);
@@ -2957,6 +3044,10 @@ function dadosDeExemplo() {
   d.bairros = bairrosIniciais();
   d.categorias = categoriasIniciais();
   d.canais = canaisIniciais();
+  d.cupons = [
+    { id: id(), codigo: 'BEMVINDO10', tipoDesconto: '%', valor: 10, minimo: 0, validade: '', limite: 0, usos: ['Balcão', 'Delivery'], umPorCliente: true, primeiroPedido: true, ativo: true, descricao: 'Primeiro pedido de cliente novo' },
+    { id: id(), codigo: 'PIZZA15', tipoDesconto: 'R$', valor: 15, minimo: 100, validade: somaDias(h, 20), limite: 50, usos: ['Delivery'], umPorCliente: false, primeiroPedido: false, ativo: true, descricao: 'Campanha do Instagram' }
+  ];
   d.formas = formasIniciais(d.config);
   const enderecos = [
     ['Rua Doutor Franco Montoro', '69', '', 'Jardim Atlântico Central', 'Perto da praça'],
