@@ -132,6 +132,21 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
 - **Restaurante** (Configurações): `nomeRestaurante`, `nomeUsuario`, `cidade` e `rodapeComanda` entram
   no menu, saudação, comandas, WhatsApp e mapa (`nomeLoja()`, `atualizarMarca()`). "Começar do zero"
   apaga tudo (inclusive cardápio e bairros) para um restaurante novo.
+- **Quadro**: `numeracaoContinua`, `mostrarCronometro`, `confirmarFinalizar`. **Agendados** (`agendadoPara`):
+  ficam na faixa "Agendados" até `inicioPreparo(p)` (horário − tempo de preparo), `pedidoAguardando(p)`.
+- **Pagamento**: forma com `acrescimoPct` (só se pago numa forma só) → `p.acrescimoForma`; `caixinha` (gorjeta).
+- **Entrega**: `config.modoTaxa` 'bairro' ou 'distancia' (`db.faixas` por km, `taxaBase()`), `pedidoMinimoDelivery`,
+  `freteGratisAcima`. Taxa digitada à mão vira `taxaManual`.
+- **Clientes**: `segmentoCliente()` (Contato, Novato, Recorrente, Fiel, Em risco, Perdido; regras em config).
+- **Cashback** (`cashbackAtivo/Pct/Validade/Minimo`): ganha ao finalizar (`p.cashbackGanho`, `cashbackVence`),
+  usa no carrinho (`p.cashbackUsado`); `saldoCashback()` lê os pedidos em ordem e gasta o que vence antes.
+- **Comanda**: `comandaPrecos`, `comandaTelefone`, `comandaEndCozinha`, `comandaFonteGrande`, `comandaVias`;
+  `incentivoApps`/`incentivoTexto` imprime convite para pedir direto nos pedidos iFood/99.
+- **Relatório**: compara com o período anterior do mesmo tamanho; `curvaCardapio()` (Campeão, Promissor...).
+- **Financeiro**: `db.contas` (a pagar), `db.fornecedores`, `db.custosFixos` ("Lançar custos fixos" do mês),
+  `resultadoDoMes()` = DRE (vendas − taxas − comissões − variáveis = margem − fixos) e ponto de equilíbrio.
+  Fixo/variável vem de `tipoCusto()` (escolha da conta ou da categoria).
+- **Ctrl K** (`abrirPaleta()`): vai para telas, clientes, pedidos e pratos.
 - Próximo passo possível: banco online para usar em vários aparelhos; garçons/mesas.
 
 ### Plano para virar produto (SaaS)
