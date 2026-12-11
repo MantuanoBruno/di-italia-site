@@ -280,7 +280,8 @@ const CONFIG_PADRAO = {
   pinGerente: '',
   pinCancelar: true,       // pede o PIN para cancelar pedido ou desfazer finalização
   pinDesconto: true,       // pede o PIN para desconto acima do limite livre
-  descontoLivre: 0         // % de desconto permitido sem PIN
+  descontoLivre: 0,        // % de desconto permitido sem PIN
+  entregadorPadraoId: ''   // entregador que já vem marcado nos pedidos de delivery
 };
 
 /* ---------- 4. Banco de dados no navegador ---------- */
@@ -1427,6 +1428,7 @@ const PAGINAS = {
       <div class="filtros">
         <div class="abas">${[['', 'Todos'], ['Delivery', 'Delivery'], ['Balcão', 'Balcão'], ['Apps', 'iFood e 99']].map(([k, t]) => `<button class="${tipo === k ? 'ativo' : ''}" data-acao="filtro" data-chave="pedTipo" data-valor="${k}">${t}</button>`).join('')}</div>
         <label>Entregador <select data-filtro="pedEnt"><option value="">Todos</option>${entregadoresAtivos().map(x => `<option value="${x.id}" ${x.id === entF ? 'selected' : ''}>${esc(x.nome)}</option>`).join('')}</select></label>
+ <label title="Já vem marcado nos novos pedidos de delivery">Entregador padrão <select data-config-sel="entregadorPadraoId"><option value="">Nenhum</option>${entregadoresAtivos().map(x => `<option value="${x.id}" ${x.id === entregadorPadrao() ? 'selected' : ''}>${esc(x.nome)}</option>`).join('')}</select></label>
         <label>Entrega em <input type="number" min="0" step="1" data-config="tempoEntrega" value="${db.config.tempoEntrega}" style="width:70px"> min</label>
         <label>Retirada em <input type="number" min="0" step="1" data-config="tempoRetirada" value="${db.config.tempoRetirada}" style="width:70px"> min</label>
       </div>
@@ -1820,6 +1822,8 @@ function detalhePedido(p) {
     <div class="resumo-linhas" style="border:0;margin:0;padding:0">${STATUS_PEDIDO.filter(st => p.horarios && p.horarios[st]).map(st => linhaTotal(st, horaDe(p.horarios[st]))).join('')}</div>
     ${botoesPedidoHTML(p)}`;
 }
+// Entregador padrão (Pedidos > "Entregador padrão"): só vale se ainda estiver ativo.
+const entregadorPadrao = () => { const id = db.config.entregadorPadraoId; return id && entregadoresAtivos().some(x => x.id === id) ? id : ''; };
 const entregadoresAtivos = () => db.equipe.filter(x => x.ativo && x.cargo === 'Entregador').sort((a, b) => a.nome.localeCompare(b.nome));
 // Link do WhatsApp com a mensagem já escrita.
 function linkWhatsTexto(tel, texto) {
@@ -2260,7 +2264,7 @@ function confirmarRascunho() {
     const min = r.tipo === 'Balcão' ? db.config.tempoRetirada : db.config.tempoEntrega;
     p = { id: novoId(), numero: proximoNumeroPedido(), data: hoje(), criadoEm: agora.toISOString(), status: 'Em preparo',
       prometidoPara: new Date(agora.getTime() + Number(min || 0) * 60000).toISOString(), horarios: { 'Em preparo': agora.toISOString() },
-      entregadorId: '', motivoCancelamento: '', vendaIds: [], acertoId: '', ...dados };
+      entregadorId: r.tipo === 'Delivery' ? entregadorPadrao() : '', motivoCancelamento: '', vendaIds: [], acertoId: '', ...dados };
     db.pedidos.push(p);
   }
   aposConfirmarRascunho(r, p);
@@ -2884,6 +2888,7 @@ document.addEventListener('change', e => {
     if (v && !/^\d{4,8}$/.test(v)) { el.value = db.config.pinGerente || ''; return avisar('A senha deve ter de 4 a 8 números.', true); }
     db.config.pinGerente = v; salvar(); return avisar(v ? 'Senha do gerente salva.' : 'Senha do gerente removida: nada mais pede senha.');
   }
+  if (el.dataset.configSel) { db.config[el.dataset.configSel] = el.value; salvar(); return avisar(el.value ? `Entregador padrão: ${nomePessoa(el.value)}.` : 'Sem entregador padrão.'); }
   if (el.dataset.configLista) {
     const l = [...new Set(el.value.split('\n').map(x => x.trim().replace(/\s+/g, ' ')).filter(Boolean))].slice(0, 30);
     db.config[el.dataset.configLista] = l; el.value = l.join('\n'); salvar(); return avisar('Lista salva.');
