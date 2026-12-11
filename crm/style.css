@@ -432,6 +432,8 @@ a.btn-ver, a.btn-sec, a.btn-pri { text-decoration: none; }
 .carrinho h3 { font-size: 19px; margin: 18px 0 10px; }
 .grade-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 10px; }
 .grade-2 .largo { grid-column: 1 / -1; }
+.grade-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px 14px; }
+@media (max-width: 860px) { .grade-3 { grid-template-columns: 1fr; } }
 .carrinho .campo input:not([type=checkbox]), .carrinho .campo select, .carrinho .campo textarea, .item-carrinho input {
   border: 1px solid var(--linha); border-radius: 10px; padding: 8px 10px; background: #fff; width: 100%; font-size: 13px;
 }

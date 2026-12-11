@@ -296,6 +296,25 @@ const BAIRROS_INICIAIS = [
   ['Jardim Atlântico Central', 7, 0], ['Jardim Atlântico Leste', 8, 0], ['Estrada 2', 10, 0], ['Recanto', 7, 0],
   ['Morada das Águias', 6, 0], ['São Bento', 4, 0], ['São Bento 2', 0, 4], ['Bosque', 0, 0], ['Itaocaia', 9, 0]
 ];
+// Taxa por distância (outra forma de cobrar, escolhida em Taxas de entrega): faixas "até X km".
+const FAIXAS_INICIAIS = [[1, 4, 0], [2, 5, 0], [3, 6, 0], [4, 7, 0], [6, 9, 0], [8, 10, 0]];
+const faixasIniciais = () => FAIXAS_INICIAIS.map(([ate, taxa, valorEntregador]) => ({ id: novoId(), ate, taxa, valorEntregador }));
+const faixasOrdenadas = () => [...(db.faixas || [])].sort((a, b) => a.ate - b.ate);
+const faixaDe = km => faixasOrdenadas().find(x => km <= Number(x.ate));
+const porDistancia = () => db.config.modoTaxa === 'distancia';
+// Taxa "cheia" da entrega (antes do frete grátis) e o que o entregador ganha.
+// null = ainda não dá para saber (sem bairro / sem distância); fora = longe demais.
+function taxaBase(r) {
+  if (porDistancia()) {
+    const km = Number(r.distanciaKm);
+    if (!(km > 0)) return null;
+    const fx = faixaDe(km);
+    return fx ? { taxa: Number(fx.taxa) || 0, entregador: Number(fx.valorEntregador) > 0 ? Number(fx.valorEntregador) : Number(fx.taxa) || 0, rotulo: `até ${num(fx.ate)} km` } : { fora: true };
+  }
+  const b = r.endereco && r.endereco.bairroId && buscarPor('bairros', r.endereco.bairroId);
+  return b ? { taxa: Number(b.taxa) || 0, entregador: Number(b.valorEntregador) > 0 ? Number(b.valorEntregador) : Number(b.taxa) || 0, rotulo: 'bairro' } : null;
+}
+const freteGratisPara = subtotal => Number(db.config.freteGratisAcima) > 0 && subtotal >= Number(db.config.freteGratisAcima);
 const bairrosIniciais = () => BAIRROS_INICIAIS.map(([nome, taxa, valorEntregador]) => ({ id: novoId(), nome, taxa, valorEntregador, ativo: true }));
 
 const CONFIG_PADRAO = {
@@ -312,6 +331,10 @@ const CONFIG_PADRAO = {
   mostrarCronometro: true,   // mostra há quanto tempo o pedido está no quadro
   confirmarFinalizar: false, // pergunta "tem certeza?" antes de finalizar um pedido
   caixinhaAtiva: false,      // campo "Caixinha (gorjeta)" no pedido
+  // Entrega: cobrar pelo bairro ou pela distância (faixas de km), pedido mínimo e frete grátis.
+  modoTaxa: 'bairro',        // 'bairro' ou 'distancia'
+  pedidoMinimoDelivery: 0,   // valor mínimo em itens para aceitar delivery (0 = sem mínimo)
+  freteGratisAcima: 0,       // itens a partir deste valor não pagam entrega (0 = nunca)
   imprimirAoConfirmar: false, // imprime a comanda da cozinha assim que o pedido é confirmado
   // Caixa do dia: cada restaurante escolhe se é obrigatório abrir o caixa para lançar pedidos.
   caixaObrigatorio: true,
@@ -343,7 +366,7 @@ function atualizarMarca() {
 /* ---------- 4. Banco de dados no navegador ---------- */
 let db;
 function bancoVazio() {
-  return { versao: 3, clientes: [], reservas: [], cardapio: [], estoque: [], equipe: [], faltas: [], vendas: [], recebiveis: [], bairros: [], pedidos: [], acertos: [], formas: [], caixas: [], categorias: [], grupos: [], canais: [], cupons: [], turnos: [], config: structuredClone(CONFIG_PADRAO) };
+  return { versao: 3, clientes: [], reservas: [], cardapio: [], estoque: [], equipe: [], faltas: [], vendas: [], recebiveis: [], bairros: [], faixas: [], pedidos: [], acertos: [], formas: [], caixas: [], categorias: [], grupos: [], canais: [], cupons: [], turnos: [], config: structuredClone(CONFIG_PADRAO) };
 }
 function carregar() {
   try {
@@ -355,6 +378,7 @@ function carregar() {
       db.config.taxas = Object.assign({}, CONFIG_PADRAO.taxas, (salvo.config || {}).taxas);
       // Dados de antes dos pedidos (versão 1): ganham os bairros do Saipos como ponto de partida.
       if (!Array.isArray(salvo.bairros)) db.bairros = bairrosIniciais();
+      if (!Array.isArray(salvo.faixas)) db.faixas = faixasIniciais();
       if (!Number.isInteger(db.config.proximoNumero) || db.config.proximoNumero < 1) { db.config.proximoNumero = 1; db.config.dataNumero = ''; }
       // Dados de antes das formas configuráveis (versão 2): os prazos e taxas das Configurações viram as formas iniciais.
       if (!Array.isArray(salvo.formas) || !salvo.formas.length) db.formas = formasIniciais(db.config);
@@ -461,6 +485,12 @@ const qtdItens = p => soma(p.itens || [], i => i.qtd);
 // Soma o pedido: itens + taxa de entrega + acréscimo − desconto. Nunca fica negativo.
 function calcularTotais(p) {
   p.subtotal = arred(soma(p.itens || [], i => Number(i.preco) * Number(i.qtd)));
+  // Pedido sendo montado (delivery): a taxa vem do bairro ou da distância, e zera com o frete grátis.
+  // Se a pessoa digitou a taxa à mão (taxaManual), ela é respeitada.
+  if (!p.numero && 'forma' in p && p.tipo === 'Delivery' && !p.taxaManual) {
+    const t = taxaBase(p);
+    if (t) p.taxaEntrega = t.fora ? 0 : freteGratisPara(p.subtotal) ? 0 : t.taxa;
+  }
   // Cupom: no pedido sendo montado (sem número) o desconto é recalculado; no pedido salvo fica o valor gravado.
   if (!p.numero) p.descontoCupom = !p.cupomCodigo ? 0 : cupomMantido(p) && !cupomPorCodigo(p.cupomCodigo) ? arred(Math.min(p.subtotal, p.descontoCupomOriginal || 0)) : valorCupom(cupomPorCodigo(p.cupomCodigo), p.subtotal);
   const base = Math.max(0, arred(p.subtotal + Number(p.taxaEntrega || 0) + Number(p.acrescimo || 0) - Number(p.desconto || 0) - Number(p.descontoCupom || 0)));
@@ -809,6 +839,22 @@ const ENT = {
     },
     texto: b => b.nome
   },
+  faixas: {
+    nome: 'faixa de distância', artigo: 'Nova',
+    campos: [
+      { k: 'ate', label: 'Até quantos km', tipo: 'number', obrig: true, min: 0.1, step: 0.1, ajuda: 'Ex.: 3 = entregas de mais de (faixa anterior) até 3 km.' },
+      { k: 'taxa', label: 'Taxa de entrega (R$)', tipo: 'number', obrig: true, min: 0, step: 0.01, padrao: () => 0 },
+      { k: 'valorEntregador', label: 'Valor do entregador (R$)', tipo: 'number', min: 0, step: 0.01, padrao: () => 0, ajuda: 'Deixe 0 para o entregador ficar com a taxa.' }
+    ],
+    validar(d, item) {
+      d.ate = Number(d.ate); d.taxa = Number(d.taxa) || 0; d.valorEntregador = Number(d.valorEntregador) || 0;
+      if (!(d.ate > 0) || d.ate > 200) return 'A distância deve ficar entre 0,1 e 200 km.';
+      if (d.taxa < 0 || d.valorEntregador < 0) return 'Os valores não podem ser negativos.';
+      if (d.taxa > 500 || d.valorEntregador > 500) return 'Valor muito alto para uma entrega. Confira.';
+      if (db.faixas.some(x => x.id !== item?.id && Number(x.ate) === d.ate)) return `Já existe a faixa "até ${num(d.ate)} km".`;
+    },
+    texto: x => `até ${x.ate} km`
+  },
   formas: {
     nome: 'forma de pagamento', artigo: 'Nova',
     campos: [
@@ -978,7 +1024,7 @@ const MENU = [
   ['painel', 'Painel', 'painel'],
   ['Pedidos e entregas'],
   ['pedidos', 'Pedidos', 'pedidos', () => db.pedidos.filter(pedidoAberto).length || ''],
-  ['bairros', 'Bairros e taxas', 'mapa'],
+  ['bairros', 'Taxas de entrega', 'mapa'],
   ['acerto', 'Acerto de entregadores', 'moto'],
   ['canais', 'Canais de venda', 'mapa'],
   ['cupons', 'Cupons', 'cartao'],
@@ -1683,7 +1729,19 @@ const PAGINAS = {
       <td>${b.ativo ? '<span class="tag ok">Atendido</span>' : '<span class="tag neutro">Pausado</span>'}</td>
       <td class="acoes">${botoesLinha('bairros', b.id)}</td></tr>`);
     const taxas = ativos.map(b => Number(b.taxa));
-    return tituloPagina('Bairros e taxas', `Onde o ${esc(nomeLoja())} entrega e quanto custa a entrega em cada lugar.`, botaoNovo('bairros', 'Novo bairro')) +
+    const c = db.config, dist = porDistancia();
+    const regras = `<div class="caixa" style="margin-bottom:18px"><h3>Como cobrar a entrega</h3>
+        <div class="grade-3">
+          <div class="campo"><label for="cfg-modoTaxa">Taxa calculada por</label><select id="cfg-modoTaxa" data-config-opcao="modoTaxa"><option value="bairro" ${!dist ? 'selected' : ''}>Bairro</option><option value="distancia" ${dist ? 'selected' : ''}>Distância (faixas de km)</option></select></div>
+          <div class="campo"><label for="cfg-pedidoMinimoDelivery">Pedido mínimo em itens (R$)</label><input id="cfg-pedidoMinimoDelivery" type="number" min="0" step="0.01" data-config="pedidoMinimoDelivery" value="${c.pedidoMinimoDelivery}"><span class="ajuda">0 = sem mínimo.</span></div>
+          <div class="campo"><label for="cfg-freteGratisAcima">Frete grátis com itens a partir de (R$)</label><input id="cfg-freteGratisAcima" type="number" min="0" step="0.01" data-config="freteGratisAcima" value="${c.freteGratisAcima}"><span class="ajuda">0 = nunca. O entregador continua ganhando o valor dele.</span></div>
+        </div></div>`;
+    const faixas = faixasOrdenadas().map((x, i, l) => `<tr><td><b>${i ? `de ${num(l[i - 1].ate)} até ${num(x.ate)} km` : `até ${num(x.ate)} km`}</b></td><td class="num">${brl(x.taxa)}</td><td class="num">${Number(x.valorEntregador) > 0 ? brl(x.valorEntregador) : `${brl(x.taxa)}<small>fica com a taxa</small>`}</td><td class="acoes">${botoesLinha('faixas', x.id)}</td></tr>`);
+    const blocoFaixas = `<div class="secao-titulo"><h2>Faixas de distância</h2>${botaoNovo('faixas', 'Nova faixa')}</div>
+      <p class="nota">📏 No pedido, digite a distância até o cliente (dá para ver no Google Maps). A taxa sai da faixa. Acima da maior faixa, o endereço fica <b>fora da área</b>.</p>` +
+      tabela(['Distância', '#Taxa do cliente', '#Entregador recebe', ''], faixas, 'Cadastre as faixas (ex.: até 2 km, até 4 km...).');
+    return tituloPagina('Taxas de entrega', `Onde o ${esc(nomeLoja())} entrega e quanto custa a entrega.`, botaoNovo(dist ? 'faixas' : 'bairros', dist ? 'Nova faixa' : 'Novo bairro')) + regras +
+      (dist ? blocoFaixas + `<div class="secao-titulo"><h2>Bairros (para o endereço)</h2>${botaoNovo('bairros', 'Novo bairro')}</div><p class="nota">Cobrando por distância, o bairro é opcional no pedido e serve só para o endereço e os relatórios.</p>` : '') +
       `<p class="nota">💡 A <b>taxa</b> é cobrada do cliente e entra sozinha no pedido de delivery quando você escolhe o bairro. O <b>valor do entregador</b> é quanto ele ganha por entrega naquele bairro (usado no acerto). Com valor 0, ele fica com a própria taxa.</p>
       <div class="kpis" style="margin-bottom:18px">
         ${kpi('Bairros atendidos', ativos.length, `${db.bairros.length - ativos.length} pausado(s)`)}
@@ -2336,7 +2394,7 @@ function clienteDoCarrinhoHTML(r, campo, inp) {
     if (r.tipo !== 'Delivery') html += `<div class="grade-2" style="margin-top:8px">${campo('Ou só o nome do cliente', inp('nomeAvulso', 'text', 'placeholder="Nome que veio no app"'), 'largo')}</div>`;
   }
   if (r.tipo === 'Delivery') {
-    const e = r.endereco, b = e.bairroId && buscarPor('bairros', e.bairroId);
+    const e = r.endereco;
     const ie = (k, rot, cls = '', extra = '') => campo(rot, `<input type="text" data-rasc-end="${k}" value="${esc(e[k] || '')}" ${extra}>`, cls);
     const salvos = enderecosDoCliente(c);
     const atual = salvos.findIndex(x => chaveEnd(x) === chaveEnd(e));
@@ -2346,7 +2404,9 @@ function clienteDoCarrinhoHTML(r, campo, inp) {
       ${ie('numeroCasa', 'Número')}${ie('complemento', 'Complemento')}
       ${campo('Bairro', `<select data-rasc-end="bairroId">${opcoesBairro(e).map(([v, t]) => `<option value="${esc(v)}" ${v === e.bairroId ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`, 'largo')}
       ${ie('referencia', 'Ponto de referência', 'largo')}
-      ${campo(`Taxa de entrega (R$)${b ? ` <small>· bairro: ${brl(b.taxa)}</small>` : ''}`, inp('taxaEntrega', 'number'))}
+      ${porDistancia() ? campo('Distância (km)', inp('distanciaKm', 'number', 'placeholder="Ex.: 2,5"')) : ''}
+      ${(() => { const t = taxaBase(r); const info = !t ? '' : t.fora ? ' <small style="color:var(--vermelho)">· fora da área</small>' : ` <small>· ${t.rotulo === 'bairro' ? 'bairro' : t.rotulo}: ${brl(t.taxa)}${freteGratisPara(r.subtotal) && !r.taxaManual ? ' · frete grátis' : ''}</small>`; return campo(`Taxa de entrega (R$)${info}`, inp('taxaEntrega', 'number')); })()}
+      ${Number(db.config.pedidoMinimoDelivery) > r.subtotal ? `<p class="ajuda largo" style="margin:0">Pedido mínimo para entrega: ${brl(db.config.pedidoMinimoDelivery)} em itens.</p>` : ''}
     </div>`;
   }
   return html;
@@ -2362,8 +2422,9 @@ function resultadosClienteHTML(termo) {
 }
 // Coloca a taxa e o valor do entregador do bairro escolhido.
 function aplicarBairro(r) {
-  const b = r.endereco.bairroId && buscarPor('bairros', r.endereco.bairroId);
-  r.taxaEntrega = b ? Number(b.taxa) || 0 : 0;
+  r.taxaManual = false;
+  if (!taxaBase(r)) r.taxaEntrega = 0;
+  calcularTotais(r);
 }
 function escolherClienteRasc(r, c) {
   r.clienteId = c.id; r.buscaCliente = ''; r.nomeAvulso = '';
@@ -2423,7 +2484,7 @@ function confirmarRascunho() {
   const agora = new Date();
   const dados = {
     tipo: r.tipo, clienteId: r.clienteId, nomeAvulso: String(r.nomeAvulso).trim(), telefoneAvulso: String(r.telefoneAvulso).trim(),
-    endereco: r.tipo === 'Delivery' ? { ...r.endereco } : null,
+    endereco: r.tipo === 'Delivery' ? { ...r.endereco } : null, distanciaKm: r.tipo === 'Delivery' ? arred(Number(r.distanciaKm) || 0) : 0,
     itens: r.itens.map(i => ({ ...i, obs: String(i.obs || '').trim() })),
     taxaEntrega: arred(Number(r.taxaEntrega) || 0), valorEntregador: arred(Number(r.valorEntregador) || 0),
     desconto: arred(Number(r.desconto) || 0), acrescimo: arred(Number(r.acrescimo) || 0), motivoAjuste: String(r.motivoAjuste).trim(),
@@ -2458,10 +2519,16 @@ function validarClienteDoRascunho(r) {
   if (r.tipo === 'Delivery') {
     if (!r.clienteId || !buscarPor('clientes', r.clienteId)) return 'Escolha o cliente do delivery (ou cadastre um novo).';
     if (!String(r.endereco.rua).trim()) return 'Preencha a rua da entrega.';
-    if (!r.endereco.bairroId) return 'Escolha o bairro da entrega (ele define a taxa).';
-    const b = buscarPor('bairros', r.endereco.bairroId);
-    // Valor do entregador: o do bairro; se o bairro tiver 0, ele fica com a taxa cobrada.
-    r.valorEntregador = b && Number(b.valorEntregador) > 0 ? Number(b.valorEntregador) : Number(r.taxaEntrega) || 0;
+    if (porDistancia()) {
+      if (!(Number(r.distanciaKm) > 0)) return 'Digite a distância da entrega em km (ela define a taxa).';
+      if (Number(r.distanciaKm) > 200) return 'Distância muito alta. Confira o número de km.';
+    } else if (!r.endereco.bairroId) return 'Escolha o bairro da entrega (ele define a taxa).';
+    const t = taxaBase(r);
+    if (t && t.fora && !db.faixas.length) return 'Cadastre as faixas de distância em Taxas de entrega (ou volte a cobrar por bairro).';
+    if (t && t.fora) return `${num(r.distanciaKm)} km está fora da área de entrega (a maior faixa é até ${num((faixasOrdenadas().pop() || { ate: 0 }).ate)} km).`;
+    if (Number(db.config.pedidoMinimoDelivery) > 0 && r.subtotal < Number(db.config.pedidoMinimoDelivery)) return `O pedido mínimo para entrega é ${brl(db.config.pedidoMinimoDelivery)} em itens (faltam ${brl(db.config.pedidoMinimoDelivery - r.subtotal)}).`;
+    // Valor do entregador: o do bairro/faixa; com valor 0 ele fica com a taxa cheia (mesmo com frete grátis para o cliente).
+    r.valorEntregador = t ? t.entregador : Number(r.taxaEntrega) || 0;
   } else if (r.tipo !== 'Balcão') {
     if (!r.clienteId && !String(r.nomeAvulso).trim()) return 'Escolha o cliente ou digite o nome que veio no aplicativo.';
   }
@@ -2872,7 +2939,7 @@ const ACOES = {
     estado.rascunho = {
       ...novoRascunho(p.tipo), tipo: p.tipo, clienteId: p.clienteId, nomeAvulso: p.nomeAvulso || '', telefoneAvulso: p.telefoneAvulso || '',
       endereco: { ...novoRascunho().endereco, ...(p.endereco || {}) }, itens: p.itens.map(i => ({ ...i })),
-      taxaEntrega: p.taxaEntrega, desconto: p.desconto, acrescimo: p.acrescimo, motivoAjuste: p.motivoAjuste || '', caixinha: Number(p.caixinha) || 0,
+      taxaEntrega: p.taxaEntrega, taxaManual: true, distanciaKm: Number(p.distanciaKm) || 0, desconto: p.desconto, acrescimo: p.acrescimo, motivoAjuste: p.motivoAjuste || '', caixinha: Number(p.caixinha) || 0,
       forma: p1 ? p1.forma : formasDoTipo(p.tipo)[0], forma2: p2 ? p2.forma : '', valor2: p2 ? p2.valor : 0, trocoPara: p.trocoPara || 0, obs: p.obs || '', editandoId: p.id, canal: p.canal || canaisDoTipo(p.tipo)[0], canalEscolhido: true, cupomCodigo: p.cupomCodigo || '',
       cupomOriginal: p.cupomCodigo || '', descontoCupomOriginal: Number(p.descontoCupom) || 0, descontoAutorizado: Number(p.desconto) || 0
     };
@@ -3072,7 +3139,7 @@ const ACOES = {
     return null;
   }),
   apagarTudo: () => confirmar('Apagar tudo?', 'Todos os clientes, reservas, pedidos, caixas, estoque, equipe e lançamentos serão apagados <b>deste navegador</b>. As configurações, os bairros, as formas de pagamento, as categorias, os complementos, os canais, os cupons e os turnos são mantidos.', 'Apagar tudo', () => {
-    const cfg = db.config, bairros = db.bairros, formas = db.formas, categorias = db.categorias, grupos = db.grupos, canais = db.canais, cupons = db.cupons, turnos = db.turnos; db = bancoVazio(); db.canais = canais; db.cupons = cupons; db.turnos = turnos; db.config = cfg; db.bairros = bairros; db.formas = formas; db.categorias = categorias; db.grupos = grupos;
+    const cfg = db.config, bairros = db.bairros, formas = db.formas, categorias = db.categorias, grupos = db.grupos, canais = db.canais, cupons = db.cupons, turnos = db.turnos, faixas = db.faixas; db = bancoVazio(); db.faixas = faixas; db.canais = canais; db.cupons = cupons; db.turnos = turnos; db.config = cfg; db.bairros = bairros; db.formas = formas; db.categorias = categorias; db.grupos = grupos;
     db.config.proximoNumero = 1; db.config.dataNumero = ''; estado.rascunho = null; estado.selecionado = null; salvar(); irPara('painel'); avisar('Dados apagados.');
   })
 };
@@ -3097,6 +3164,7 @@ document.addEventListener('input', e => {
   if (el.id === 'mtQtd' && montador) { lerMontador(); document.getElementById('mtPreco').textContent = brl(precoMontado(montador) * Math.max(1, montador.qtd || 1)); return; }
   if (el.dataset.rasc && el.tagName !== 'SELECT') {
     rasc()[el.dataset.rasc] = valorRasc(el);
+    if (el.dataset.rasc === 'taxaEntrega') rasc().taxaManual = true;
     const t = document.getElementById('carrinhoTotais'); if (t) t.innerHTML = totaisCarrinhoHTML(rasc());
     const barra = document.querySelector('.barra-carrinho b'); if (barra) barra.textContent = brl(rasc().total);
   } else if (el.dataset.rascItem) {
@@ -3136,6 +3204,8 @@ document.addEventListener('change', e => {
   if (el.dataset.rascEnd === 'bairroId') {
     const r = rasc(); r.endereco.bairroId = el.value; aplicarBairro(r); renderizar(); return;
   }
+  if (el.dataset.rasc === 'distanciaKm') { const r = rasc(); r.distanciaKm = valorRasc(el); aplicarBairro(r); renderizar(); return; }
+  if (el.dataset.configOpcao) { db.config[el.dataset.configOpcao] = el.value; salvar(); renderizar(); return avisar('Configuração salva.'); }
   if (el.dataset.rasc) {
     rasc()[el.dataset.rasc] = valorRasc(el);
     // Campos que mudam o que aparece no carrinho: redesenha o painel.
@@ -3211,6 +3281,7 @@ function validarCopia(d) {
     vendas: x => ehData(x.data) && ehNum(x.valor),
     recebiveis: x => ehData(x.dataPrevista) && ehNum(x.valor),
     bairros: x => typeof x.nome === 'string' && x.nome && ehNum(x.taxa),
+    faixas: x => ehNum(x.ate) && ehNum(x.taxa),
     pedidos: x => ehData(x.data) && ehNum(x.total) && ehNum(x.numero) && typeof x.criadoEm === 'string' && TIPOS_PEDIDO.includes(x.tipo) && STATUS_PEDIDO.includes(x.status) &&
       Array.isArray(x.itens) && x.itens.every(i => i && typeof i === 'object' && typeof i.nome === 'string' && ehNum(i.preco) && ehNum(i.qtd)) &&
       Array.isArray(x.pagamentos || []) && (x.pagamentos || []).every(pg => pg && typeof pg.forma === 'string' && ehNum(pg.valor)),
@@ -3224,7 +3295,7 @@ function validarCopia(d) {
     caixas: x => ehData(x.data) && typeof x.abertoEm === 'string' && ehNum(x.trocoInicial) && Array.isArray(x.movimentos || []) && (x.movimentos || []).every(m => m && typeof m === 'object' && ehNum(m.valor))
   };
   for (const [lista, ok] of Object.entries(regras)) {
-    if (d[lista] === undefined && ['bairros', 'pedidos', 'acertos', 'formas', 'caixas', 'categorias', 'grupos', 'canais', 'cupons', 'turnos'].includes(lista)) continue; // cópias antigas não têm
+    if (d[lista] === undefined && ['bairros', 'faixas', 'pedidos', 'acertos', 'formas', 'caixas', 'categorias', 'grupos', 'canais', 'cupons', 'turnos'].includes(lista)) continue; // cópias antigas não têm
     if (!Array.isArray(d[lista])) throw new Error(`a lista "${lista}" está com formato inválido`);
     const i = d[lista].findIndex(x => !x || typeof x !== 'object' || !x.id || !ok(x));
     if (i >= 0) throw new Error(`registro ${i + 1} de "${lista}" está incompleto ou com data/valor inválido`);
@@ -3294,6 +3365,7 @@ function dadosDeExemplo() {
   ].map(([nome, telefone, email, aniversario, origem, preferencias]) => ({ id: id(), nome, telefone, email, aniversario, origem, preferencias }));
   d.clientes = clientes;
   d.bairros = bairrosIniciais();
+  d.faixas = faixasIniciais();
   d.categorias = categoriasIniciais();
   d.canais = canaisIniciais();
   d.turnos = turnosIniciais();
