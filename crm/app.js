@@ -336,6 +336,11 @@ const CONFIG_PADRAO = {
   pedidoMinimoDelivery: 0,   // valor mínimo em itens para aceitar delivery (0 = sem mínimo)
   freteGratisAcima: 0,       // itens a partir deste valor não pagam entrega (0 = nunca)
   aceitarAgendamento: true,  // permite marcar dia e hora para o pedido (encomendas)
+  // Cashback: o cliente ganha uma % do pedido finalizado e usa como desconto nos próximos.
+  cashbackAtivo: false,
+  cashbackPct: 5,        // % dos itens (sem a taxa de entrega) que volta para o cliente
+  cashbackValidade: 30,  // dias para usar (0 = não vence)
+  cashbackMinimo: 0,     // valor mínimo em itens para ganhar (0 = qualquer pedido)
   // Segmentos de clientes (cada restaurante ajusta os números).
   pedidosFiel: 4,      // a partir de quantos pedidos o cliente é "Fiel"
   diasEmRisco: 45,     // sem comprar há mais que isso = "Em risco"
@@ -523,12 +528,44 @@ function calcularTotais(p) {
   }
   // Cupom: no pedido sendo montado (sem número) o desconto é recalculado; no pedido salvo fica o valor gravado.
   if (!p.numero) p.descontoCupom = !p.cupomCodigo ? 0 : cupomMantido(p) && !cupomPorCodigo(p.cupomCodigo) ? arred(Math.min(p.subtotal, p.descontoCupomOriginal || 0)) : valorCupom(cupomPorCodigo(p.cupomCodigo), p.subtotal);
-  const base = Math.max(0, arred(p.subtotal + Number(p.taxaEntrega || 0) + Number(p.acrescimo || 0) - Number(p.desconto || 0) - Number(p.descontoCupom || 0)));
+  const semCash = Math.max(0, arred(p.subtotal + Number(p.taxaEntrega || 0) + Number(p.acrescimo || 0) - Number(p.desconto || 0) - Number(p.descontoCupom || 0)));
+  // Cashback usado: no pedido sendo montado, usa o saldo do cliente (até o valor do pedido).
+  if (!p.numero && 'forma' in p) p.cashbackUsado = p.usarCashback && p.clienteId && (db.config.cashbackAtivo || p.editandoId) ? arred(Math.min(saldoCashback(p.clienteId, p.editandoId).saldo, semCash)) : 0;
+  const base = Math.max(0, arred(semCash - Number(p.cashbackUsado || 0)));
   // Acréscimo da forma de pagamento (ex.: +5% no vale): só quando o pedido é pago numa forma só.
   if (!p.numero && 'forma' in p) p.acrescimoForma = !p.forma2 ? arred(base * acrescimoDaForma(p.forma) / 100) : 0;
   // Caixinha (gorjeta): valor a mais que o cliente quis deixar.
   p.total = arred(base + Number(p.acrescimoForma || 0) + Number(p.caixinha || 0));
   return p;
+}
+// Saldo de cashback do cliente. Lê os pedidos em ordem: cada pedido finalizado gera um crédito
+// (que vence em cashbackVence) e cada uso gasta primeiro o crédito que vence antes.
+function saldoCashback(clienteId, excetoId = '') {
+  const eventos = [];
+  db.pedidos.forEach(p => {
+    if (p.clienteId !== clienteId || p.id === excetoId || p.status === 'Cancelado') return;
+    if (Number(p.cashbackUsado) > 0) eventos.push({ t: p.criadoEm, uso: Number(p.cashbackUsado) });
+    if (Number(p.cashbackGanho) > 0 && p.status === 'Finalizado') eventos.push({ t: (p.horarios && p.horarios.Finalizado) || p.criadoEm, ganho: Number(p.cashbackGanho), vence: p.cashbackVence || '' });
+  });
+  eventos.sort((a, b) => String(a.t).localeCompare(String(b.t)) || (a.ganho ? -1 : 1));
+  const creditos = [];
+  const valido = (c, quando) => !c.vence || c.vence >= String(quando).slice(0, 10);
+  eventos.forEach(e => {
+    if (e.ganho) return creditos.push({ v: e.ganho, vence: e.vence });
+    let falta = e.uso;
+    creditos.filter(c => valido(c, e.t)).sort((a, b) => (a.vence || '9999').localeCompare(b.vence || '9999')).forEach(c => { const x = Math.min(c.v, falta); c.v -= x; falta -= x; });
+  });
+  const vivos = creditos.filter(c => c.v > 0.004 && valido(c, hoje()));
+  const proximo = vivos.filter(c => c.vence).sort((a, b) => a.vence.localeCompare(b.vence))[0];
+  return { saldo: arred(soma(vivos, c => c.v)), vence: proximo ? proximo.vence : '', valorVence: proximo ? arred(proximo.v) : 0 };
+}
+// Quanto o pedido gera de cashback (só cliente cadastrado, fora iFood/99, que têm o cliente deles).
+function cashbackDoPedido(p) {
+  const c = db.config;
+  if (!c.cashbackAtivo || !p.clienteId || ehApp(p.tipo)) return 0;
+  const base = Math.max(0, Number(p.subtotal || 0) - Number(p.desconto || 0) - Number(p.descontoCupom || 0) - Number(p.cashbackUsado || 0));
+  if (Number(p.subtotal || 0) < Number(c.cashbackMinimo || 0)) return 0;
+  return arred(base * Number(c.cashbackPct || 0) / 100);
 }
 // Número do pedido: 1, 2, 3... e volta a 1 no dia seguinte (como nos sistemas de restaurante).
 // Com a numeração contínua (configurável), o número só cresce.
@@ -1927,6 +1964,15 @@ const PAGINAS = {
           <label class="check-linha"><input type="checkbox" data-config-check="aceitarAgendamento" ${c.aceitarAgendamento ? 'checked' : ''}> Aceitar pedidos agendados (dia e hora marcados)</label>
           <p style="margin:10px 0 0;color:var(--tinta-2);font-size:13px">Próximo número: <b>${c.numeracaoContinua || c.dataNumero === hoje() ? c.proximoNumero : 1}</b>.</p>
         </div>
+        <div class="caixa"><h3>🪙 Cashback</h3>
+          <label class="check-linha" style="margin-top:0"><input type="checkbox" data-config-check="cashbackAtivo" ${c.cashbackAtivo ? 'checked' : ''}> Dar cashback aos clientes cadastrados</label>
+          <div class="grade-3" style="margin-top:8px">
+            <div class="campo"><label for="cfg-cbPct">% que volta</label><input id="cfg-cbPct" type="number" min="0" max="50" step="0.5" data-config="cashbackPct" value="${c.cashbackPct}"></div>
+            <div class="campo"><label for="cfg-cbVal">Vale por (dias)</label><input id="cfg-cbVal" type="number" min="0" step="1" data-config="cashbackValidade" value="${c.cashbackValidade}"><span class="ajuda">0 = não vence.</span></div>
+            <div class="campo"><label for="cfg-cbMin">Pedido mínimo (R$)</label><input id="cfg-cbMin" type="number" min="0" step="0.01" data-config="cashbackMinimo" value="${c.cashbackMinimo}"></div>
+          </div>
+          <p style="margin:8px 0 0;color:var(--tinta-2);font-size:13px">O cliente ganha ao <b>finalizar</b> o pedido (sobre os itens, sem a entrega) e usa como desconto nos próximos. iFood e 99Food não geram cashback.</p>
+        </div>
         <div class="caixa"><h3>Caixa do dia</h3>
           <label class="check-linha" style="margin-top:0"><input type="checkbox" data-config-check="caixaObrigatorio" ${c.caixaObrigatorio ? 'checked' : ''}> Obrigatório abrir o caixa para lançar e finalizar pedidos</label>
           <label class="check-linha"><input type="checkbox" data-config-check="fechamentoCego" ${c.fechamentoCego ? 'checked' : ''}> Fechamento às cegas (quem fecha não vê o valor esperado)</label>
@@ -2066,6 +2112,7 @@ function detalheCliente(c) {
       <h4>${esc(c.nome)}</h4>
       <dl>
         <dt>Segmento</dt><dd>${tagSegmento(segmentoCliente(c))}</dd>
+        ${db.config.cashbackAtivo || saldoCashback(c.id).saldo ? (s => `<dt>Cashback</dt><dd><b>${brl(s.saldo)}</b>${s.vence ? `<br><small>${brl(s.valorVence)} vence em ${dataBR(s.vence)}</small>` : ''}</dd>`)(saldoCashback(c.id)) : ''}
         <dt>WhatsApp</dt><dd>${linkWhats(c.telefone)}</dd>
         <dt>E-mail</dt><dd>${esc(c.email || '—')}</dd>
         <dt>Endereço</dt><dd>${esc(enderecoTexto(c) || '—')}${c.referencia ? `<br><small>Ref.: ${esc(c.referencia)}</small>` : ''}${(c.outrosEnderecos || []).map(e => `<br><small>${e.apelido ? '<b>' + esc(e.apelido) + ':</b> ' : ''}${esc(enderecoTexto(e))}</small>`).join('')}</dd>
@@ -2116,11 +2163,13 @@ function detalhePedido(p) {
       ${Number(p.acrescimo) ? linhaTotal('Acréscimo', brl(p.acrescimo)) : ''}
       ${Number(p.desconto) ? linhaTotal('Desconto', '− ' + brl(p.desconto)) : ''}
       ${Number(p.descontoCupom) ? linhaTotal('Cupom ' + esc(p.cupomCodigo), '− ' + brl(p.descontoCupom)) : ''}
+      ${Number(p.cashbackUsado) ? linhaTotal('Cashback usado', '− ' + brl(p.cashbackUsado)) : ''}
       ${Number(p.acrescimoForma) ? linhaTotal('Acréscimo da forma de pagamento', brl(p.acrescimoForma)) : ''}
       ${Number(p.caixinha) ? linhaTotal('Caixinha', brl(p.caixinha)) : ''}
       ${p.motivoAjuste && (Number(p.acrescimo) || Number(p.desconto)) ? `<div><small>Motivo: ${esc(p.motivoAjuste)}</small></div>` : ''}
       ${linhaTotal('Total', brl(p.total), 'total')}
       ${(p.pagamentos || []).map(x => linhaTotal(esc(x.forma), brl(x.valor))).join('')}
+      ${Number(p.cashbackGanho) ? linhaTotal('🪙 Cashback ganho', brl(p.cashbackGanho) + (p.cashbackVence ? ` <small>até ${dataBR(p.cashbackVence)}</small>` : '')) : ''}
       ${Number(p.trocoPara) ? linhaTotal('Troco para ' + brl(p.trocoPara), 'levar ' + brl(Number(p.trocoPara) - somaDinheiro(p.pagamentos))) : ''}
     </div>
     ${entregaPedidoHTML(p)}
@@ -2208,7 +2257,7 @@ function comandaHTML(p, via, setor = '') {
     (p.tipo === 'Delivery' ? `<br>${esc(enderecoTexto(e))}${e.referencia ? `<br>Ref.: ${esc(e.referencia)}` : ''}` : '') + '<hr>' +
     (p.itens || []).map(i => L(`${num(i.qtd)}x ${esc(i.nome)}${i.obs ? ` (${esc(i.obs)})` : ''}`, brl(i.preco * i.qtd)) + detalheItemLinhas(i).map(l => `<div>&nbsp;&nbsp;${esc(l)}</div>`).join('')).join('') + '<hr>' +
     L('Itens', brl(p.subtotal)) + (Number(p.taxaEntrega) ? L('Entrega', brl(p.taxaEntrega)) : '') +
-    (Number(p.acrescimo) ? L('Acréscimo', brl(p.acrescimo)) : '') + (Number(p.desconto) ? L('Desconto', '- ' + brl(p.desconto)) : '') + (Number(p.descontoCupom) ? L('Cupom ' + esc(p.cupomCodigo), '- ' + brl(p.descontoCupom)) : '') +
+    (Number(p.acrescimo) ? L('Acréscimo', brl(p.acrescimo)) : '') + (Number(p.desconto) ? L('Desconto', '- ' + brl(p.desconto)) : '') + (Number(p.descontoCupom) ? L('Cupom ' + esc(p.cupomCodigo), '- ' + brl(p.descontoCupom)) : '') + (Number(p.cashbackUsado) ? L('Cashback', '- ' + brl(p.cashbackUsado)) : '') +
     (Number(p.acrescimoForma) ? L('Acréscimo pagamento', brl(p.acrescimoForma)) : '') + (Number(p.caixinha) ? L('Caixinha', brl(p.caixinha)) : '') +
     `<div class="l grande"><span>TOTAL</span><span>${brl(p.total)}</span></div>` +
     (p.pagamentos || []).map(x => L(esc(x.forma), brl(x.valor))).join('') +
@@ -2281,6 +2330,8 @@ function mudarEtapa(p, nova) {
 const canalDoPedido = p => ({ Balcão: 'Balcão', Delivery: 'Delivery próprio', iFood: 'iFood', '99Food': '99Food' }[p.tipo] || 'Salão');
 function finalizarPedido(p) {
   desfazerFinalizacao(p); // nunca lança duas vezes
+  p.cashbackGanho = cashbackDoPedido(p);
+  p.cashbackVence = p.cashbackGanho && Number(db.config.cashbackValidade) > 0 ? somaDias(hoje(), Number(db.config.cashbackValidade)) : '';
   p.vendaIds = (p.pagamentos || []).filter(x => Number(x.valor) > 0).map(x => {
     const v = { id: novoId(), criadoEm: new Date().toISOString(), data: p.data, valor: arred(Number(x.valor)), canal: canalDoPedido(p), forma: x.forma, obs: `Pedido nº ${p.numero} · ${nomeDoPedido(p)}`, pedidoId: p.id, caixaId: (caixaAberto() || {}).id || '' };
     db.vendas.push(v);
@@ -2294,6 +2345,7 @@ function desfazerFinalizacao(p) {
     if (v) { ENT.vendas.aoExcluir(v); db.vendas = db.vendas.filter(x => x !== v); }
   });
   p.vendaIds = [];
+  p.cashbackGanho = 0; p.cashbackVence = '';
 }
 // Janela simples que pede um texto (ex.: motivo do cancelamento).
 function pedirTexto(titulo, rotulo, textoOk, acao) {
@@ -2453,6 +2505,7 @@ function carrinhoHTML(r) {
         ${r.forma2 ? campo('Forma 2', `<select data-rasc="forma2">${['', ...formas].map(x => `<option value="${x}" ${x === r.forma2 ? 'selected' : ''}>${x || '(não dividir)'}</option>`).join('')}</select>`) + campo('Valor na forma 2 (R$)', inp('valor2', 'number')) : ''}
         ${r.cupomCodigo ? `<div class="cupom-aplicado largo">🎟 Cupom <b>${esc(r.cupomCodigo)}</b> · − ${brl(r.descontoCupom)} <button class="link" data-acao="removerCupom">remover</button></div>`
           : (db.cupons || []).some(c => c.ativo) ? campo('Cupom de desconto', `<div class="linha-cupom"><input type="text" id="cupomEntrada" placeholder="Código" autocomplete="off" style="text-transform:uppercase"><button class="btn-sec" data-acao="aplicarCupom">Aplicar</button></div>`, 'largo') : ''}
+        ${cashbackCarrinhoHTML(r)}
         ${formas.length > 1 && !r.forma2 ? `<button class="link-novo largo" data-acao="dividirPagamento">+ Dividir em duas formas de pagamento</button>` : ''}
         ${db.config.aceitarAgendamento || r.agendadoPara ? campo('Agendar para (opcional)', `<input type="datetime-local" data-rasc="agendadoPara" value="${esc(r.agendadoPara || '')}">`, 'largo') : ''}
         ${campo('Observação do pedido', `<textarea data-rasc="obs" rows="2" placeholder="Ex.: entregar no portão de trás">${esc(r.obs)}</textarea>`, 'largo')}
@@ -2461,6 +2514,12 @@ function carrinhoHTML(r) {
       ${r.editandoId ? '' : `<label class="check-linha"><input type="checkbox" data-config-check="imprimirAoConfirmar" ${db.config.imprimirAoConfirmar ? 'checked' : ''}> Imprimir a comanda de preparo ao confirmar</label>`}
       <button class="btn-pri" data-acao="confirmarPedido">${r.editandoId ? 'Salvar alterações' : 'Confirmar pedido'}</button>
     </div>`;
+}
+function cashbackCarrinhoHTML(r) {
+  if (!r.clienteId || (!db.config.cashbackAtivo && !r.usarCashback)) return '';
+  const s = saldoCashback(r.clienteId, r.editandoId);
+  if (!(s.saldo > 0) && !r.usarCashback) return '';
+  return `<label class="check-linha largo"><input type="checkbox" data-rasc="usarCashback" ${r.usarCashback ? 'checked' : ''}> 🪙 Usar cashback (saldo ${brl(s.saldo)}${s.vence ? `, ${brl(s.valorVence)} vence em ${dataBR(s.vence)}` : ''})</label>`;
 }
 function clienteDoCarrinhoHTML(r, campo, inp) {
   if (r.tipo === 'Balcão') return `<div class="grade-2">${campo('Nome para chamar (opcional)', inp('nomeAvulso', 'text', 'placeholder="Ex.: Marcela"'))}${campo('Telefone (opcional)', inp('telefoneAvulso', 'tel'))}</div>`;
@@ -2524,6 +2583,7 @@ function totaisCarrinhoHTML(r) {
     (Number(r.acrescimo) ? l('Acréscimo', brl(r.acrescimo)) : '') +
     (Number(r.desconto) ? l('Desconto', '− ' + brl(r.desconto)) : '') +
     (Number(r.descontoCupom) ? l('Cupom ' + esc(r.cupomCodigo), '− ' + brl(r.descontoCupom)) : '') +
+    (Number(r.cashbackUsado) ? l('Cashback', '− ' + brl(r.cashbackUsado)) : '') +
     (Number(r.acrescimoForma) ? l(`Acréscimo ${esc(r.forma)} (${num(acrescimoDaForma(r.forma))}%)`, brl(r.acrescimoForma)) : '') +
     (Number(r.caixinha) ? l('Caixinha', brl(r.caixinha)) : '') +
     l('Total', brl(r.total), 'total') +
@@ -2583,7 +2643,7 @@ function confirmarRascunho() {
     pagamentos, trocoPara: arred(Number(r.trocoPara) || 0), obs: String(r.obs).trim(),
     canal: ehApp(r.tipo) ? r.tipo : r.canal || canaisDoTipo(r.tipo)[0],
     agendadoPara, caixinha: arred(Number(r.caixinha) || 0), acrescimoForma: arred(Number(r.acrescimoForma) || 0),
-    cupomCodigo: r.cupomCodigo || '', descontoCupom: r.descontoCupom || 0, numero: 1 // numero provisório: não recalcula o cupom (já calculado no carrinho)
+    cupomCodigo: r.cupomCodigo || '', descontoCupom: r.descontoCupom || 0, cashbackUsado: arred(Number(r.cashbackUsado) || 0), numero: 1 // numero provisório: não recalcula o cupom (já calculado no carrinho)
   };
   calcularTotais(dados); delete dados.numero;
   let p = r.editandoId && buscarPor('pedidos', r.editandoId);
@@ -3042,7 +3102,7 @@ const ACOES = {
       endereco: { ...novoRascunho().endereco, ...(p.endereco || {}) }, itens: p.itens.map(i => ({ ...i })),
       taxaEntrega: p.taxaEntrega, taxaManual: true, distanciaKm: Number(p.distanciaKm) || 0, desconto: p.desconto, acrescimo: p.acrescimo, motivoAjuste: p.motivoAjuste || '', caixinha: Number(p.caixinha) || 0,
       forma: p1 ? p1.forma : formasDoTipo(p.tipo)[0], forma2: p2 ? p2.forma : '', valor2: p2 ? p2.valor : 0, trocoPara: p.trocoPara || 0, obs: p.obs || '', agendadoPara: p.agendadoPara || '', editandoId: p.id, canal: p.canal || canaisDoTipo(p.tipo)[0], canalEscolhido: true, cupomCodigo: p.cupomCodigo || '',
-      cupomOriginal: p.cupomCodigo || '', descontoCupomOriginal: Number(p.descontoCupom) || 0, descontoAutorizado: Number(p.desconto) || 0
+      usarCashback: Number(p.cashbackUsado) > 0, cupomOriginal: p.cupomCodigo || '', descontoCupomOriginal: Number(p.descontoCupom) || 0, descontoAutorizado: Number(p.desconto) || 0
     };
     irPara('novoPedido');
   },
@@ -3307,6 +3367,7 @@ document.addEventListener('change', e => {
   if (el.dataset.rascEnd === 'bairroId') {
     const r = rasc(); r.endereco.bairroId = el.value; aplicarBairro(r); renderizar(); return;
   }
+  if (el.dataset.rasc === 'usarCashback') { const r = rasc(); r.usarCashback = el.checked; calcularTotais(r); renderizar(); return; }
   if (el.dataset.rasc === 'distanciaKm') { const r = rasc(); r.distanciaKm = valorRasc(el); aplicarBairro(r); renderizar(); return; }
   if (el.dataset.configOpcao) { db.config[el.dataset.configOpcao] = el.value; salvar(); renderizar(); return avisar('Configuração salva.'); }
   if (el.dataset.rasc) {
@@ -3343,6 +3404,8 @@ document.addEventListener('change', e => {
     else if (g.startsWith('tempo') && (!Number.isInteger(v) || v > 600)) erro = 'Use um número inteiro de minutos (0 a 600).';
     else if (g === 'descontoLivre' && temPin() && !estado.pinLiberado) { renderizar(); return; }
     else if (g === 'descontoLivre' && v > 100) erro = 'O desconto livre deve ficar entre 0 e 100%.';
+    else if (g === 'cashbackPct' && v > 50) erro = 'O cashback deve ficar entre 0 e 50%.';
+    else if (g === 'cashbackValidade' && (!Number.isInteger(v) || v > 3650)) erro = 'Use um número inteiro de dias.';
     else if (['pedidosFiel', 'diasEmRisco', 'diasPerdido'].includes(g) && (!Number.isInteger(v) || v < 1 || v > 3650)) erro = 'Use um número inteiro maior que zero.';
     else if (g === 'pedidosFiel' && v < 2) erro = 'Para ser fiel, o cliente precisa de pelo menos 2 pedidos.';
     else if (g === 'diasEmRisco' && v >= Number(db.config.diasPerdido)) erro = '"Em risco" precisa ser menor que "Perdido".';
