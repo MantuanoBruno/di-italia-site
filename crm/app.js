@@ -305,8 +305,11 @@ const CONFIG_PADRAO = {
   metaMensal: 120000,
   tempoEntrega: 45,   // minutos prometidos para o delivery chegar
   tempoRetirada: 15,  // minutos para o pedido de balcão ficar pronto
-  proximoNumero: 1,   // número do próximo pedido (volta a 1 todo dia)
+  proximoNumero: 1,   // número do próximo pedido (volta a 1 todo dia, a não ser que a numeração seja contínua)
   dataNumero: '',
+  numeracaoContinua: false,  // true = 1, 2, 3... sem voltar a 1 no dia seguinte
+  mostrarCronometro: true,   // mostra há quanto tempo o pedido está no quadro
+  confirmarFinalizar: false, // pergunta "tem certeza?" antes de finalizar um pedido
   imprimirAoConfirmar: false, // imprime a comanda da cozinha assim que o pedido é confirmado
   // Caixa do dia: cada restaurante escolhe se é obrigatório abrir o caixa para lançar pedidos.
   caixaObrigatorio: true,
@@ -462,9 +465,11 @@ function calcularTotais(p) {
   return p;
 }
 // Número do pedido: 1, 2, 3... e volta a 1 no dia seguinte (como nos sistemas de restaurante).
+// Com a numeração contínua (configurável), o número só cresce.
 function proximoNumeroPedido() {
   const c = db.config;
-  if (c.dataNumero !== hoje()) { c.dataNumero = hoje(); c.proximoNumero = 1; }
+  if (!c.numeracaoContinua && c.dataNumero !== hoje()) c.proximoNumero = 1;
+  c.dataNumero = hoje();
   return c.proximoNumero++;
 }
 // Caminho de cada pedido no quadro. O balcão (e o app sem entregador nosso) pula "Saiu para entrega".
@@ -1494,7 +1499,7 @@ const PAGINAS = {
     const cartao = p => {
       const min = minutosDesde(p.criadoEm);
       return `<article class="cartao-pedido ${pedidoAtrasado(p) ? 'atrasado' : ''} ${sel === p.id ? 'sel' : ''}" data-acao="detalhe" data-tipo="pedidos" data-id="${p.id}" tabindex="0" role="button" aria-label="Pedido nº ${p.numero}, ${esc(nomeDoPedido(p))}">
-        <header><b>nº ${p.numero}</b><span class="tag-tipo ${classeTipo(p.tipo)}">${esc(p.tipo)}</span>${p.canal && !ehApp(p.tipo) ? `<span class="tag-canal">${esc(p.canal)}</span>` : ''}<span class="tempo" title="Feito às ${horaDe(p.criadoEm)}">${min < 60 ? min + ' min' : Math.floor(min / 60) + 'h' + String(min % 60).padStart(2, '0')}</span></header>
+        <header><b>nº ${p.numero}</b><span class="tag-tipo ${classeTipo(p.tipo)}">${esc(p.tipo)}</span>${p.canal && !ehApp(p.tipo) ? `<span class="tag-canal">${esc(p.canal)}</span>` : ''}${db.config.mostrarCronometro ? `<span class="tempo" title="Feito às ${horaDe(p.criadoEm)}">${min < 60 ? min + ' min' : Math.floor(min / 60) + 'h' + String(min % 60).padStart(2, '0')}</span>` : `<span class="tempo">${horaDe(p.criadoEm)}</span>`}</header>
         <strong>${esc(nomeDoPedido(p))}</strong>
         <small>${p.tipo === 'Delivery' ? esc(nomeBairro(p.endereco && p.endereco.bairroId) || 'sem bairro') : `${qtdItens(p)} item(ns)`}${p.entregadorId ? ' · 🛵 ' + esc(nomePessoa(p.entregadorId).split(' ')[0]) : ''}</small>
         <footer><span>${brl(p.total)}</span><small>${esc(formasDoPedido(p))}</small></footer>
@@ -1769,6 +1774,12 @@ const PAGINAS = {
         <div class="caixa"><h3>Formas de pagamento</h3>
           <p style="margin-top:0;color:var(--tinta-2);font-size:13px">${formasAtivas().length} forma(s) ativa(s): ${formasAtivas().map(x => esc(x.nome)).join(', ') || 'nenhuma'}. Os prazos e taxas da maquininha e dos aplicativos ficam no cadastro de cada forma.</p>
           <button class="btn-ver" data-acao="ir" data-pagina="formas">Editar formas de pagamento</button>
+        </div>
+        <div class="caixa"><h3>Quadro de pedidos</h3>
+          <label class="check-linha" style="margin-top:0"><input type="checkbox" data-config-check="numeracaoContinua" ${c.numeracaoContinua ? 'checked' : ''}> Numeração contínua (não volta a 1 a cada dia)</label>
+          <label class="check-linha"><input type="checkbox" data-config-check="mostrarCronometro" ${c.mostrarCronometro ? 'checked' : ''}> Mostrar há quantos minutos o pedido está no quadro</label>
+          <label class="check-linha"><input type="checkbox" data-config-check="confirmarFinalizar" ${c.confirmarFinalizar ? 'checked' : ''}> Perguntar antes de finalizar um pedido</label>
+          <p style="margin:10px 0 0;color:var(--tinta-2);font-size:13px">Próximo número: <b>${c.numeracaoContinua || c.dataNumero === hoje() ? c.proximoNumero : 1}</b>.</p>
         </div>
         <div class="caixa"><h3>Caixa do dia</h3>
           <label class="check-linha" style="margin-top:0"><input type="checkbox" data-config-check="caixaObrigatorio" ${c.caixaObrigatorio ? 'checked' : ''}> Obrigatório abrir o caixa para lançar e finalizar pedidos</label>
@@ -2806,8 +2817,10 @@ const ACOES = {
     const prox = proximaEtapa(p); if (!prox) return;
     const erro = antesDeAvancar(p, prox);
     if (erro) { estado.selecionado = { tipo: 'pedidos', id: p.id }; renderizar(); return avisar(erro, true); }
-    mudarEtapa(p, prox); salvar(); renderizar();
-    avisar(`Pedido nº ${p.numero}: ${prox.toLowerCase()}.`);
+    const fazer = () => { mudarEtapa(p, prox); salvar(); renderizar(); avisar(`Pedido nº ${p.numero}: ${prox.toLowerCase()}.`); };
+    // Configurável: perguntar antes de finalizar (o pedido vira lançamento no Faturamento).
+    if (prox === 'Finalizado' && db.config.confirmarFinalizar) return confirmar(`Finalizar o pedido nº ${p.numero}?`, `${brl(p.total)} em ${esc(formasDoPedido(p))} vão para o Faturamento${p.entregadorId ? ` (entregador: ${esc(nomePessoa(p.entregadorId))})` : ''}.`, 'Finalizar', fazer);
+    fazer();
   },
   voltarPedido: el => {
     const p = buscarPor('pedidos', el.dataset.id); if (!p) return;
