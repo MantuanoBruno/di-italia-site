@@ -116,10 +116,12 @@ const opcoesDaEtapa = e => db.cardapio.filter(x => x.disponivel && !ehCombo(x) &
 const regraTexto = g => (Number(g.min) > 0 ? (Number(g.min) === Number(g.max) ? `escolha ${g.max}` : `escolha de ${g.min} a ${g.max}`) : `até ${g.max}`) + (Number(g.min) > 0 ? ' · obrigatório' : ' · opcional');
 const fracao = n => (n === 2 ? '1/2' : n === 3 ? '1/3' : n === 4 ? '1/4' : '1/' + n);
 // Linhas que explicam o item (sabores, complementos, combo): aparecem no carrinho, no pedido e na comanda.
-function detalheItemLinhas(i) {
+// setor (opcional): na comanda de um setor, o combo mostra só as escolhas daquele setor.
+const setorDoPrato = (id, padrao = 'Cozinha') => { const x = id && buscarPor('cardapio', id); return x ? setorCat(x.categoria) : padrao; };
+function detalheItemLinhas(i, setor = '') {
   const l = [];
   if ((i.sabores || []).length > 1) i.sabores.forEach(sb => l.push(`${fracao(i.sabores.length)} ${sb}`));
-  (i.combo || []).forEach(c => l.push(`${c.etapa}: ${c.nome}`));
+  (i.combo || []).filter(c => !setor || !c.pratoId || setorDoPrato(c.pratoId) === setor).forEach(c => l.push(`${c.etapa}: ${c.nome}`));
   (i.opcoes || []).forEach(o => l.push(`+ ${o.nome}${Number(o.preco) ? ' (' + brl(o.preco) + ')' : ''}`));
   return l;
 }
@@ -461,8 +463,8 @@ const ENT = {
     campos: [
       { k: 'nome', label: 'Nome do prato', tipo: 'text', obrig: true, largo: true },
       { k: 'categoria', label: 'Categoria', tipo: 'select', opcoes: item => [...new Set([...nomesCategorias(), ...(item && item.categoria ? [item.categoria] : [])])], obrig: true, ajuda: 'Crie e organize as categorias em Cozinha > Categorias.' },
-      { k: 'tipoProduto', label: 'Tipo', tipo: 'select', opcoes: [['Simples', 'Produto (com ou sem tamanhos)'], ['Combo', 'Combo (preço fechado, cliente escolhe os itens)']], padrao: () => 'Simples' },
-      { k: 'preco', label: 'Preço (R$)', tipo: 'number', min: 0, step: 0.01, ajuda: 'Se cadastrar tamanhos, vale o preço de cada tamanho.' },
+      { k: 'tipoProduto', label: 'Tipo', tipo: 'select', opcoes: [['Simples', 'Produto'], ['Combo', 'Combo']], padrao: () => 'Simples', ajuda: 'Combo = preço fechado e o cliente escolhe os itens (ex.: pizza + refri).' },
+      { k: 'preco', label: 'Preço (R$)', tipo: 'number', min: 0, step: 0.01, ajuda: 'Produto com tamanhos: deixe em branco, vale o preço de cada tamanho.' },
       { k: 'tamanhos', label: 'Tamanhos (opcional)', tipo: 'lista', mostrarSe: 'tipoProduto=Simples', textoAdd: 'Adicionar tamanho',
         colunas: [{ k: 'nome', label: 'Tamanho', ph: 'Ex.: Grande' }, { k: 'preco', label: 'Preço (R$)', tipo: 'number', step: 0.01 }, { k: 'sabores', label: 'Até quantos sabores', tipo: 'number', step: 1, min: 1, ph: '1' }],
         ajuda: 'Ex.: Média (1 sabor), Grande (2 sabores = meio a meio). Os outros sabores são os pratos da mesma categoria com o mesmo tamanho.' },
@@ -477,7 +479,7 @@ const ENT = {
       const n = v => (v === '' || v === undefined ? NaN : Number(v));
       d.grupoIds = (d.grupoIds || []).filter(id => buscarPor('grupos', id));
       if (d.tipoProduto === 'Combo') {
-        d.tamanhos = [];
+        if (d.tamanhos.length) return 'Combo não tem tamanhos. Apague as linhas de tamanho (mude o tipo para "Produto" para vê-las) ou mantenha como Produto.';
         if (!(n(d.preco) > 0)) return 'Coloque o preço do combo.';
         if (!d.etapas.length) return 'Adicione pelo menos uma etapa ao combo (ex.: Escolha a pizza).';
         for (const e of d.etapas) {
@@ -521,7 +523,12 @@ const ENT = {
       if (!item || item.nome === d.nome) return;
       db.cardapio.forEach(p => { if (p.categoria === item.nome) p.categoria = d.nome; (p.etapas || []).forEach(e => { if (e.categoria === item.nome) e.categoria = d.nome; }); });
     },
-    podeExcluir: c => { const n = db.cardapio.filter(p => p.categoria === c.nome).length; return n ? `A categoria "${c.nome}" tem ${n} prato(s). Mude os pratos de categoria antes de excluir.` : ''; },
+    podeExcluir: c => {
+      const n = db.cardapio.filter(p => p.categoria === c.nome).length;
+      if (n) return `A categoria "${c.nome}" tem ${n} prato(s). Mude os pratos de categoria antes de excluir.`;
+      const combos = db.cardapio.filter(p => (p.etapas || []).some(e => e.categoria === c.nome));
+      return combos.length ? `A categoria "${c.nome}" é usada no combo "${combos[0].nome}". Mude a etapa do combo antes de excluir.` : '';
+    },
     texto: c => [c.nome, c.setor].join(' ')
   },
   grupos: {
@@ -546,7 +553,7 @@ const ENT = {
       }
       if (new Set(d.opcoes.map(o => semAcento(o.nome).trim())).size < d.opcoes.length) return 'Há duas opções com o mesmo nome.';
       if (d.min > d.opcoes.length) return `O mínimo (${d.min}) é maior que o número de opções (${d.opcoes.length}).`;
-      d.max = Math.min(d.max, d.opcoes.length);
+      if (d.max > d.opcoes.length) return `O máximo (${d.max}) é maior que o número de opções (${d.opcoes.length}).`;
     },
     aoExcluir(g) { db.cardapio.forEach(p => { if (p.grupoIds) p.grupoIds = p.grupoIds.filter(id => id !== g.id); }); },
     avisoExcluir: g => { const n = db.cardapio.filter(p => (p.grupoIds || []).includes(g.id)).length; return n ? `Ele sai de ${n} prato(s). Dica: para só esconder, edite e desmarque "Ativo".` : ''; },
@@ -1050,7 +1057,7 @@ const PAGINAS = {
     const lista = filtrarBusca('grupos', [...db.grupos]).sort((a, b) => a.nome.localeCompare(b.nome));
     const linhas = lista.map(g => `<tr>
       <td><b>${esc(g.nome)}</b><small>${regraTexto(g)}</small></td>
-      <td>${(g.opcoes || []).map(o => `${esc(o.nome)}${Number(o.preco) ? ' <small style="display:inline">+' + brl(o.preco) + '</small>' : ''}`).join(', ')}</td>
+      <td><span>${(g.opcoes || []).map(o => `${esc(o.nome)}${Number(o.preco) ? ' <small style="display:inline;margin:0">+' + brl(o.preco) + '</small>' : ''}`).join(', ')}</span></td>
       <td class="num">${db.cardapio.filter(p => (p.grupoIds || []).includes(g.id)).length}</td>
       <td>${g.ativo !== false ? '<span class="tag ok">Ativo</span>' : '<span class="tag neutro">Desativado</span>'}</td>
       <td class="acoes">${botoesLinha('grupos', g.id)}</td></tr>`);
@@ -1708,6 +1715,7 @@ function entregaPedidoHTML(p) {
 // Impressão: monta a comanda numa área escondida e chama a impressão do navegador.
 // Setor de preparo do item: vem da categoria atual do prato (o combo pode ir para vários setores).
 function setoresDoItem(i) {
+  if ((i.combo || []).some(c => c.pratoId)) return [...new Set(i.combo.map(c => setorDoPrato(c.pratoId, (i.setores || [])[0])))];
   if (Array.isArray(i.setores) && i.setores.length) return i.setores;
   const prato = i.pratoId && buscarPor('cardapio', i.pratoId);
   return [prato ? setorCat(prato.categoria) : i.setor || 'Cozinha'];
@@ -1727,7 +1735,8 @@ function comandaHTML(p, via, setor = '') {
     ${L(esc(p.tipo.toUpperCase()), `${dataCurta(p.data)} ${horaDe(p.criadoEm)}`)}${pedidoAberto(p) ? L('Previsto', horaDe(p.prometidoPara)) : ''}<hr>`;
   if (via === 'cozinha') {
     const itens = (p.itens || []).filter(i => !setor || !db.config.imprimirPorSetor || setoresDoItem(i).includes(setor));
-    return cab + itens.map(i => `<div class="item"><b>${num(i.qtd)}x ${esc(i.nome)}</b>${detalheItemLinhas(i).map(l => `<br>&nbsp;&nbsp;${esc(l)}`).join('')}${i.obs ? `<br>&nbsp;&nbsp;» ${esc(i.obs)}` : ''}</div>`).join('') +
+    const st = db.config.imprimirPorSetor ? setor : '';
+    return cab + itens.map(i => `<div class="item"><b>${num(i.qtd)}x ${esc(i.nome)}</b>${detalheItemLinhas(i, st).map(l => `<br>&nbsp;&nbsp;${esc(l)}`).join('')}${i.obs ? `<br>&nbsp;&nbsp;» ${esc(i.obs)}` : ''}</div>`).join('') +
       (p.obs ? `<hr><b>OBS:</b> ${esc(p.obs)}` : '') + `<hr><div class="c">${esc(nomeDoPedido(p))}</div>`;
   }
   const dinheiro = somaDinheiro(p.pagamentos);
@@ -1766,6 +1775,7 @@ function caixaHTML(cx) {
 // Janela com conteúdo próprio (sangria, fechamento...). "acao" devolve um texto de erro ou nada.
 function janelaPersonalizada(titulo, corpoHTML, textoOk, acao) {
   janela.classList.remove('confirmacao');
+  document.getElementById('aviso').className = 'aviso';
   document.getElementById('janelaTitulo').textContent = titulo;
   document.getElementById('janelaCorpo').innerHTML = corpoHTML;
   document.getElementById('janelaErro').textContent = '';
@@ -1838,7 +1848,7 @@ function pedirTexto(titulo, rotulo, textoOk, acao) {
 /* ---------- Montador do item (tamanho, sabores, complementos, combo) ---------- */
 let montador = null; // { p, tam, sabores: [ids], ops: { grupoId: [nomes] }, etapas: { i: [ids] }, qtd, obs }
 function abrirMontador(p) {
-  const tam = tamanhosDe(p).length === 1 ? tamanhosDe(p)[0].nome : '';
+  const tam = tamanhosDe(p).length ? tamanhosDe(p)[0].nome : ''; // já começa no primeiro tamanho
   montador = { p, tam, sabores: [p.id], ops: {}, etapas: {}, qtd: 1, obs: '' };
   janelaPersonalizada(p.nome, montadorHTML(), 'Colocar no pedido', confirmarMontador);
 }
@@ -1857,22 +1867,23 @@ function montadorHTML() {
   const m = montador, p = m.p, tams = tamanhosDe(p), tamSel = tamanhoDe(p, m.tam);
   const escolha = (tipo, nome, valor, marcado, texto, extra = '') => `<label class="opcao-montador"><input type="${tipo}" name="${nome}" value="${esc(valor)}" ${marcado ? 'checked' : ''}> <span>${texto}</span>${extra}</label>`;
   const partes = [];
-  if (p.descricao) partes.push(`<p class="ajuda" style="margin:0 0 10px">${esc(p.descricao)}</p>`);
-  if (tams.length) partes.push(`<fieldset class="grupo-montador"><legend>Tamanho <small>escolha 1 · obrigatório</small></legend>${tams.map(t => escolha('radio', 'mtTam', t.nome, m.tam === t.nome, esc(t.nome) + (t.sabores > 1 ? ` <small>até ${t.sabores} sabores</small>` : ''), `<b>${brl(t.preco)}</b>`)).join('')}</fieldset>`);
+  const leg = (titulo, regra) => `<legend>${titulo}</legend><p class="regra">${regra}</p>`;
+  if (p.descricao) partes.push(`<p class="ajuda largo" style="margin:0">${esc(p.descricao)}</p>`);
+  if (tams.length) partes.push(`<fieldset class="grupo-montador">${leg('Tamanho', 'escolha 1 · obrigatório')}${tams.map(t => escolha('radio', 'mtTam', t.nome, m.tam === t.nome, esc(t.nome) + (t.sabores > 1 ? ` <small>até ${t.sabores} sabores</small>` : ''), `<b>${brl(t.preco)}</b>`)).join('')}</fieldset>`);
   if (tamSel && tamSel.sabores > 1) {
-    partes.push(`<fieldset class="grupo-montador"><legend>Sabores <small>até ${tamSel.sabores} · preço pela ${p.regraSabores === 'maior' ? 'sabor mais caro' : 'média dos sabores'}</small></legend>${saboresPossiveis(p, m.tam).map(x => escolha('checkbox', 'mtSab', x.id, m.sabores.includes(x.id), esc(x.nome), `<b>${brl(tamanhoDe(x, m.tam).preco)}</b>`)).join('')}</fieldset>`);
+    partes.push(`<fieldset class="grupo-montador">${leg('Sabores', `até ${tamSel.sabores} · preço ${p.regraSabores === 'maior' ? 'do sabor mais caro' : 'pela média dos sabores'}`)}${saboresPossiveis(p, m.tam).map(x => escolha('checkbox', 'mtSab', x.id, m.sabores.includes(x.id), esc(x.nome), `<b>${brl(tamanhoDe(x, m.tam).preco)}</b>`)).join('')}</fieldset>`);
   }
   if (ehCombo(p)) (p.etapas || []).forEach((e, i) => {
     const unico = Number(e.min) === 1 && Number(e.max) === 1;
-    partes.push(`<fieldset class="grupo-montador"><legend>${esc(e.nome)} <small>${regraTexto(e)}</small></legend>${opcoesDaEtapa(e).map(x => escolha(unico ? 'radio' : 'checkbox', 'mtEt-' + i, x.id, (m.etapas[i] || []).includes(x.id), esc(x.nome))).join('') || '<p class="vazio">Nenhum item disponível nessa categoria.</p>'}</fieldset>`);
+    partes.push(`<fieldset class="grupo-montador">${leg(esc(e.nome), regraTexto(e))}${opcoesDaEtapa(e).map(x => escolha(unico ? 'radio' : 'checkbox', 'mtEt-' + i, x.id, (m.etapas[i] || []).includes(x.id), esc(x.nome))).join('') || '<p class="vazio">Nenhum item disponível nessa categoria.</p>'}</fieldset>`);
   });
   gruposDe(p).forEach(g => {
     const unico = Number(g.min) === 1 && Number(g.max) === 1;
-    partes.push(`<fieldset class="grupo-montador"><legend>${esc(g.nome)} <small>${regraTexto(g)}</small></legend>${(g.opcoes || []).map(o => escolha(unico ? 'radio' : 'checkbox', 'mtG-' + g.id, o.nome, (m.ops[g.id] || []).includes(o.nome), esc(o.nome), Number(o.preco) ? `<b>+ ${brl(o.preco)}</b>` : '')).join('')}</fieldset>`);
+    partes.push(`<fieldset class="grupo-montador">${leg(esc(g.nome), regraTexto(g))}${(g.opcoes || []).map(o => escolha(unico ? 'radio' : 'checkbox', 'mtG-' + g.id, o.nome, (m.ops[g.id] || []).includes(o.nome), esc(o.nome), Number(o.preco) ? `<b>+ ${brl(o.preco)}</b>` : '')).join('')}</fieldset>`);
   });
-  partes.push(`<div class="grade-2"><div class="campo"><label for="mtQtd">Quantidade</label><input id="mtQtd" type="number" min="1" step="1" value="${m.qtd}"></div>
-    <div class="campo"><label for="mtObs">Observação</label><input id="mtObs" type="text" value="${esc(m.obs)}" placeholder="Ex.: sem cebola"></div></div>
-    <div class="preco-montador">Preço do item: <b id="mtPreco">${brl(precoMontado(m) * (Number(m.qtd) || 1))}</b></div>`);
+  partes.push(`<div class="campo largo"><label for="mtObs">Observação</label><input id="mtObs" type="text" value="${esc(m.obs)}" placeholder="Ex.: sem cebola, bem passada"></div>
+    <div class="largo rodape-montador"><div class="campo"><label for="mtQtd">Quantidade</label><input id="mtQtd" type="number" min="1" step="1" value="${m.qtd}"></div>
+    <div class="preco-montador">Preço do item: <b id="mtPreco">${brl(precoMontado(m) * Math.max(1, Number(m.qtd) || 1))}</b></div></div>`);
   return partes.join('');
 }
 // Lê o que está marcado na janela para dentro do "montador".
@@ -1881,22 +1892,30 @@ function lerMontador() {
   const marcados = nome => [...corpo.querySelectorAll(`input[name="${nome}"]:checked`)].map(i => i.value);
   m.tam = marcados('mtTam')[0] || m.tam;
   if (corpo.querySelector('input[name="mtSab"]')) m.sabores = marcados('mtSab');
-  else m.sabores = [m.p.id];
   gruposDe(m.p).forEach(g => { m.ops[g.id] = marcados('mtG-' + g.id); });
   (m.p.etapas || []).forEach((e, i) => { m.etapas[i] = marcados('mtEt-' + i); });
-  m.qtd = Number(document.getElementById('mtQtd').value) || 1;
+  m.qtd = Number(document.getElementById('mtQtd').value);
   m.obs = document.getElementById('mtObs').value;
 }
 function aoMudarMontador(el) {
   if (!montador || !document.getElementById('janelaCorpo').contains(el)) return false;
+  // Limite de escolhas: com máximo 1 a nova escolha troca a anterior; acima do máximo, não deixa marcar.
+  if (el.type === 'checkbox' && el.checked) {
+    const g = el.name.startsWith('mtG-') ? buscarPor('grupos', el.name.slice(4)) : null;
+    const max = el.name === 'mtSab' ? (tamanhoDe(montador.p, montador.tam) || {}).sabores : g ? Number(g.max) : el.name.startsWith('mtEt-') ? Number((montador.p.etapas[Number(el.name.slice(5))] || {}).max) : 0;
+    const marcados = [...document.querySelectorAll(`#janelaCorpo input[name="${el.name}"]:checked`)];
+    if (max === 1) marcados.filter(x => x !== el).forEach(x => { x.checked = false; });
+    else if (max && marcados.length > max) { el.checked = false; avisar(`Escolha no máximo ${max}.`, true); }
+  }
   lerMontador();
   if (el.name === 'mtTam') {
     // Mudou o tamanho: os sabores escolhidos que não existem nesse tamanho saem.
     const tam = tamanhoDe(montador.p, montador.tam);
     montador.sabores = montador.sabores.filter(id => tamanhoDe(buscarPor('cardapio', id) || {}, montador.tam)).slice(0, tam ? tam.sabores : 1);
-    if (!montador.sabores.length) montador.sabores = [montador.p.id];
+    // Tamanho de 1 sabor: volta para o sabor do prato clicado (é o que aparece no nome e no preço).
+    if (!montador.sabores.length || (tam && tam.sabores === 1)) montador.sabores = [montador.p.id];
     document.getElementById('janelaCorpo').innerHTML = montadorHTML();
-  } else document.getElementById('mtPreco').textContent = brl(precoMontado(montador) * montador.qtd);
+  } else document.getElementById('mtPreco').textContent = brl(precoMontado(montador) * Math.max(1, montador.qtd || 1));
   return true;
 }
 function confirmarMontador() {
@@ -1921,15 +1940,13 @@ function confirmarMontador() {
   const sabores = m.sabores.map(id => buscarPor('cardapio', id)).filter(Boolean);
   const variosSabores = tam && sabores.length > 1;
   const item = {
-    pratoId: p.id, qtd: m.qtd, obs: m.obs.trim(), preco: precoMontado(m), setor: setorCat(p.categoria),
+    pratoId: tam && sabores.length === 1 ? sabores[0].id : p.id, qtd: m.qtd, obs: m.obs.trim(), preco: precoMontado(m), setor: setorCat(p.categoria),
     nome: variosSabores ? `${p.categoria}: ${tam.nome} ${sabores.length} sabores` : (sabores[0] && tam ? sabores[0].nome : p.nome) + (tam ? ` · ${tam.nome}` : ''),
     tamanho: tam ? tam.nome : '',
     sabores: variosSabores ? sabores.map(x => x.nome) : [],
     opcoes: gruposDe(p).flatMap(g => (m.ops[g.id] || []).map(nome => { const o = g.opcoes.find(x => x.nome === nome); return { grupo: g.nome, nome, preco: Number(o && o.preco) || 0 }; })),
-    combo: ehCombo(p) ? (p.etapas || []).flatMap((e, i) => (m.etapas[i] || []).map(id => ({ etapa: e.nome, nome: (buscarPor('cardapio', id) || {}).nome || '' }))) : []
+    combo: ehCombo(p) ? (p.etapas || []).flatMap((e, i) => (m.etapas[i] || []).map(id => ({ etapa: e.nome, nome: (buscarPor('cardapio', id) || {}).nome || '', pratoId: id }))) : []
   };
-  // Combo: as escolhas vão para o setor de cada item (pizza na cozinha, refri no bar).
-  if (ehCombo(p)) item.setores = [...new Set((p.etapas || []).flatMap((e, i) => (m.etapas[i] || []).map(id => setorCat((buscarPor('cardapio', id) || {}).categoria))))];
   rasc().itens.push(item);
   montador = null;
   renderizar();
@@ -2188,7 +2205,7 @@ function campoHTML(c, valor, item) {
     // Tabela editável: uma linha por tamanho, opção ou etapa. "+ Adicionar" copia o modelo (template).
     const celula = (col, l) => {
       const v = l[col.k] ?? '';
-      if (col.tipo === 'select') return `<select data-col="${col.k}" aria-label="${esc(col.label)}">${col.opcoes().map(o => `<option ${String(o) === String(v) ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+      if (col.tipo === 'select') return `<select data-col="${col.k}" aria-label="${esc(col.label)}"><option value="">Escolha...</option>${col.opcoes().map(o => `<option ${String(o) === String(v) ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
       const extra = col.tipo === 'number' ? `min="${col.min ?? 0}" step="${col.step ?? 'any'}" inputmode="decimal"` : '';
       return `<input data-col="${col.k}" type="${col.tipo || 'text'}" value="${esc(v)}" placeholder="${esc(col.ph || '')}" aria-label="${esc(col.label)}" ${extra}>`;
     };
@@ -2239,7 +2256,7 @@ function abrirFormulario(tipo, item, valoresIniciais = {}, depoisDeSalvar = null
           const o = {};
           c.colunas.forEach(col => { const v = tr.querySelector(`[data-col="${col.k}"]`).value.trim(); o[col.k] = col.tipo === 'number' && v !== '' ? arred(Number(v)) : v; });
           return o;
-        }).filter(o => c.colunas.some(col => col.tipo !== 'select' && o[col.k] !== ''));
+        }).filter(o => c.colunas.some(col => o[col.k] !== ''));
         if (c.colunas.some(col => col.tipo === 'number') && dados[c.k].some(o => c.colunas.some(col => col.tipo === 'number' && o[col.k] !== '' && !Number.isFinite(o[col.k])))) return `Há um número inválido em "${c.label}".`;
         continue;
       }
@@ -2650,7 +2667,7 @@ janela.addEventListener('click', e => { if (e.target === janela) { aoConfirmarJa
 function valorRasc(el) { return el.type === 'number' ? (el.value === '' ? 0 : arred(Number(el.value))) : el.value; }
 document.addEventListener('input', e => {
   const el = e.target;
-  if (el.id === 'mtQtd' && montador) { lerMontador(); document.getElementById('mtPreco').textContent = brl(precoMontado(montador) * montador.qtd); return; }
+  if (el.id === 'mtQtd' && montador) { lerMontador(); document.getElementById('mtPreco').textContent = brl(precoMontado(montador) * Math.max(1, montador.qtd || 1)); return; }
   if (el.dataset.rasc && el.tagName !== 'SELECT') {
     rasc()[el.dataset.rasc] = valorRasc(el);
     const t = document.getElementById('carrinhoTotais'); if (t) t.innerHTML = totaisCarrinhoHTML(rasc());
@@ -2730,7 +2747,10 @@ function validarCopia(d) {
   const regras = {
     clientes: x => typeof x.nome === 'string' && x.nome,
     reservas: x => ehData(x.data) && typeof x.hora === 'string' && ehNum(x.pessoas),
-    cardapio: x => typeof x.nome === 'string' && ehNum(x.preco),
+    cardapio: x => typeof x.nome === 'string' && ehNum(x.preco) &&
+      [x.tamanhos, x.etapas, x.grupoIds].every(l => l === undefined || Array.isArray(l)) &&
+      (x.tamanhos || []).every(t => t && typeof t === 'object' && typeof t.nome === 'string' && ehNum(t.preco)) &&
+      (x.etapas || []).every(e => e && typeof e === 'object' && typeof e.nome === 'string'),
     estoque: x => typeof x.nome === 'string' && ehNum(x.quantidade),
     equipe: x => typeof x.nome === 'string' && x.nome,
     faltas: x => ehData(x.data) && x.funcionarioId,
@@ -2743,8 +2763,8 @@ function validarCopia(d) {
     acertos: x => x.entregadorId && ehNum(x.total),
     formas: x => typeof x.nome === 'string' && x.nome && Array.isArray(x.usos || []) && ehNum(x.prazo || 0) && ehNum(x.taxa || 0),
     categorias: x => typeof x.nome === 'string' && x.nome,
-    grupos: x => typeof x.nome === 'string' && x.nome && Array.isArray(x.opcoes),
-    caixas: x => ehData(x.data) && typeof x.abertoEm === 'string' && ehNum(x.trocoInicial) && Array.isArray(x.movimentos || [])
+    grupos: x => typeof x.nome === 'string' && x.nome && Array.isArray(x.opcoes) && x.opcoes.every(o => o && typeof o === 'object' && typeof o.nome === 'string'),
+    caixas: x => ehData(x.data) && typeof x.abertoEm === 'string' && ehNum(x.trocoInicial) && Array.isArray(x.movimentos || []) && (x.movimentos || []).every(m => m && typeof m === 'object' && ehNum(m.valor))
   };
   for (const [lista, ok] of Object.entries(regras)) {
     if (d[lista] === undefined && ['bairros', 'pedidos', 'acertos', 'formas', 'caixas', 'categorias', 'grupos'].includes(lista)) continue; // cópias antigas não têm

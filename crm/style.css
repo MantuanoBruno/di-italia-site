@@ -572,3 +572,16 @@ fieldset.campo.lista legend { font-size: 12.5px; font-weight: 600; padding: 0 4p
 }
 .setores-impressao { font-size: 12px; color: var(--tinta-2); margin-top: 6px; text-align: center; }
 @media print { .comanda + .comanda { break-before: page; } }
+.grupo-montador { grid-column: 1 / -1; }
+.grupo-montador .regra { margin: -2px 0 4px; font-size: 12px; color: var(--tinta-3); }
+.rodape-montador { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; }
+.rodape-montador .campo { width: 110px; }
+.rodape-montador .preco-montador { margin: 0 0 8px; }
+@media (max-width: 600px) {
+  .tab-lista td { display: flex; flex-direction: column; gap: 2px; }
+  .tab-lista td[data-rotulo]::before { content: attr(data-rotulo); font-size: 10.5px; text-transform: uppercase; color: var(--tinta-3); }
+  .tab-lista tr { grid-template-columns: 1fr 1fr; position: relative; padding-right: 36px; }
+  .tab-lista td:last-child { position: absolute; top: 4px; right: 0; width: auto; }
+  .tab-lista td:first-child { grid-column: 1 / -1; }
+}
+.janela-corpo > .largo { grid-column: 1 / -1; }
