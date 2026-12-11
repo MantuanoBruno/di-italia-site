@@ -112,6 +112,24 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
 - Acerto: entregas + diárias (só Prestador, por dia trabalhado e não pago) − dinheiro em mãos.
 - Impressão: `comandaHTML()` monta a comanda de 72 mm em `#impressao` (só ela aparece no `@media print`).
 - localStorage tem limite (~5 MB): Configurações tem "Arquivar pedidos antigos" (baixa .json e remove do app).
+- **Canais** (`db.canais`, página `#canais`): de onde veio o pedido (Telefone, WhatsApp, Site, Brendi...),
+  com `usos` e `comissao` (%) para o relatório. iFood/99Food são o próprio tipo. Pedido guarda `canal`.
+- **Senha do gerente** (`config.pinGerente`, 4 a 8 números): pedida para cancelar, reabrir cancelado,
+  desfazer finalização e desconto acima de `descontoLivre` %. Com senha, a caixa das opções em
+  Configurações fica travada (`estado.pinLiberado`). `checarPin()` bloqueia 1 min após 5 erros.
+  Cancelamento guarda `motivoCancelamento` (da lista `config.motivosCancelamento`) e `detalheCancelamento`.
+- **Cupons** (`db.cupons`, página `#cupons`): % ou R$ sobre os itens, mínimo, validade, limite, 1 por
+  cliente, só 1º pedido. `erroCupom()` valida; mudar tipo/itens chama `revalidarCupom()`. Editar um
+  pedido mantém o cupom original mesmo se ele foi desativado depois (`cupomMantido()`).
+- **Entregador padrão** (`config.entregadorPadraoId`): já vem marcado nos pedidos Delivery.
+- **Clientes**: endereço principal + `outrosEnderecos` (endereço novo de um delivery é salvo sozinho;
+  `chaveEnd()` evita duplicar). Tabela com ticket médio e última compra; botão exporta CSV (`;`, Excel).
+- **Turnos** (`db.turnos`, em Configurações): não podem se cruzar; `turnoDe()` aceita passar da meia-noite.
+  O Relatório de pedidos (`#relPedidos`) filtra De/Até e mostra tempo por etapa, atrasos, turno,
+  dia da semana, canal (com comissão), bairro, pratos e motivos de cancelamento.
+- **Restaurante** (Configurações): `nomeRestaurante`, `nomeUsuario`, `cidade` e `rodapeComanda` entram
+  no menu, saudação, comandas, WhatsApp e mapa (`nomeLoja()`, `atualizarMarca()`). "Começar do zero"
+  apaga tudo (inclusive cardápio e bairros) para um restaurante novo.
 - Próximo passo possível: banco online para usar em vários aparelhos; garçons/mesas.
 
 ### Plano para virar produto (SaaS)
