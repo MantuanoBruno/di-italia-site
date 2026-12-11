@@ -87,6 +87,12 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
 - **Caixa do dia** (`db.caixas`, página `#caixa`): abertura com troco, sangria, reforço e fechamento
   contando cada forma `conferir` (diferença = contado − esperado). Venda finalizada ganha `caixaId`.
   Config: `caixaObrigatorio` (bloqueia pedido novo e finalizar sem caixa), `fechamentoCego`, `trocoInicial`.
+- **Cardápio configurável**: `db.categorias` (com `setor` de preparo; comanda sai uma por setor se
+  `config.imprimirPorSetor`), `db.grupos` (complementos com `min`/`max` e opções com preço extra).
+  Prato: `tamanhos` [{nome, preco, sabores}] (sabores > 1 = meio a meio; outros sabores = pratos da mesma
+  categoria com o mesmo tamanho), `regraSabores` ('media' ou 'maior'), `grupoIds`, ou `tipoProduto: 'Combo'`
+  com `etapas` [{nome, categoria, min, max}]. No Novo pedido, `abrirMontador()` monta o item; o item guarda
+  `tamanho`, `sabores`, `opcoes` e `combo` (texto pronto em `detalheItemLinhas()`).
 - Testar: abrir `crm/index.html` no navegador (computador e celular, onde as tabelas viram cartões).
 - No Netlify, o CRM fica em `/crm/` (marcado `noindex`). Não há login: quem tiver o link vê a tela,
   mas os dados de cada navegador não saem dele.
