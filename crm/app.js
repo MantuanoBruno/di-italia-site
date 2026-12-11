@@ -224,6 +224,15 @@ const cupomPorCodigo = c => (db.cupons || []).find(x => x.codigo === normCupom(c
 const valorCupom = (c, subtotal) => (!c ? 0 : arred(Math.min(subtotal, c.tipoDesconto === '%' ? subtotal * Number(c.valor) / 100 : Number(c.valor))));
 const usosCupom = (codigo, excetoId = '') => db.pedidos.filter(p => p.cupomCodigo === codigo && p.status !== 'Cancelado' && p.id !== excetoId);
 const regraCupomTexto = c => [c.tipoDesconto === '%' ? `${num(c.valor)}% nos itens` : `${brl(c.valor)} nos itens`, Number(c.minimo) ? `mínimo ${brl(c.minimo)}` : '', c.primeiroPedido ? 'só 1º pedido' : '', c.umPorCliente ? '1 por cliente' : ''].filter(Boolean).join(' · ');
+// Editando um pedido que já tinha esse cupom: ele continua valendo, mesmo que depois tenha sido desativado ou vencido.
+const cupomMantido = r => !!(r.editandoId && r.cupomCodigo && r.cupomCodigo === r.cupomOriginal);
+// Mudou o tipo do pedido ou os itens: se o cupom deixou de valer, ele sai do carrinho na hora (com aviso).
+function revalidarCupom(r) {
+  if (!r.cupomCodigo || cupomMantido(r)) return;
+  calcularTotais(r);
+  const e = erroCupom(r.cupomCodigo, r);
+  if (e) { r.cupomCodigo = ''; calcularTotais(r); avisar(e + ' O cupom foi retirado do pedido.', true); }
+}
 function erroCupom(codigo, r) {
   const c = cupomPorCodigo(codigo);
   if (!c) return `Cupom "${normCupom(codigo)}" não existe.`;
@@ -244,7 +253,18 @@ function erroCupom(codigo, r) {
 const temPin = () => /^\d{4,8}$/.test(String(db.config.pinGerente || ''));
 const pedePin = acao => temPin() && !!db.config[acao === 'cancelar' ? 'pinCancelar' : 'pinDesconto'];
 const campoPinHTML = () => `<div class="campo"><label for="pinGerente">Senha do gerente <span class="obrig">*</span></label><input id="pinGerente" type="password" inputmode="numeric" autocomplete="off" maxlength="8"></div>`;
-const pinConfere = () => { const el = document.getElementById('pinGerente'); return !el || el.value === String(db.config.pinGerente); };
+// Confere a senha digitada. Depois de 5 erros seguidos, fica bloqueado por 1 minuto (evita ficar "chutando").
+const pinTentativas = { erros: 0, ate: 0 };
+function checarPin() {
+  const el = document.getElementById('pinGerente'); if (!el) return '';
+  if (Date.now() < pinTentativas.ate) return `Muitas tentativas erradas. Espere ${Math.ceil((pinTentativas.ate - Date.now()) / 1000)} segundos.`;
+  if (el.value.trim() === String(db.config.pinGerente)) { pinTentativas.erros = 0; return ''; }
+  el.value = '';
+  if (++pinTentativas.erros >= 5) { pinTentativas.erros = 0; pinTentativas.ate = Date.now() + 60000; return 'Senha errada 5 vezes. Bloqueado por 1 minuto.'; }
+  return 'Senha do gerente incorreta.';
+}
+// Texto do cancelamento: motivo + detalhe (guardados separados para o relatório agrupar pelo motivo).
+const textoCancelamento = p => [p.motivoCancelamento, p.detalheCancelamento].filter(Boolean).join(' – ');
 // Desconto passa do limite livre? (o limite é % do valor dos itens + taxa + acréscimo)
 const descontoPedePin = r => pedePin('desconto') && Number(r.desconto) > 0 && Number(r.desconto) > arred((r.subtotal + Number(r.taxaEntrega || 0) + Number(r.acrescimo || 0)) * (Number(db.config.descontoLivre) || 0) / 100);
 
@@ -255,6 +275,9 @@ function turnoDe(iso) {
   const t = (db.turnos || []).find(x => (x.inicio <= x.fim ? hm >= x.inicio && hm <= x.fim : hm >= x.inicio || hm <= x.fim));
   return t ? t.nome : 'Fora dos turnos';
 }
+// Dois turnos se cruzam se algum minuto do dia está nos dois.
+const minutosTurno = t => { const m = x => Number(x.slice(0, 2)) * 60 + Number(x.slice(3, 5)), a = m(t.inicio), b = m(t.fim), l = []; for (let i = a; i !== (b + 1) % 1440; i = (i + 1) % 1440) l.push(i); return l; };
+const turnosSeCruzam = (t1, t2) => { const s = new Set(minutosTurno(t1)); return minutosTurno(t2).some(m => s.has(m)); };
 // Etapas medidas no relatório de tempo: de uma etapa até a seguinte.
 const TRECHOS_TEMPO = [['Em preparo', 'Pronto', 'Preparo'], ['Pronto', 'Saiu para entrega', 'Espera pelo entregador'], ['Saiu para entrega', 'Entregue', 'Na rua (entrega)']];
 const minutosEntre = (a, b) => (a && b ? (new Date(b) - new Date(a)) / 60000 : NaN);
@@ -292,8 +315,21 @@ const CONFIG_PADRAO = {
   pinCancelar: true,       // pede o PIN para cancelar pedido ou desfazer finalização
   pinDesconto: true,       // pede o PIN para desconto acima do limite livre
   descontoLivre: 0,        // % de desconto permitido sem PIN
-  entregadorPadraoId: ''   // entregador que já vem marcado nos pedidos de delivery
+  entregadorPadraoId: '',  // entregador que já vem marcado nos pedidos de delivery
+  // Dados do restaurante (o CRM serve para qualquer restaurante: nada de nome fixo no código).
+  nomeRestaurante: 'Di Itália',
+  cidade: 'Maricá - RJ',          // vai no link do mapa das entregas
+  nomeUsuario: 'Bruno',            // aparece na saudação e no menu
+  rodapeComanda: 'Grazie e buon appetito!' // última linha da via do cliente
 };
+const nomeLoja = () => db.config.nomeRestaurante || 'Restaurante';
+// Coloca o nome do restaurante e do usuário no menu lateral e no título da aba.
+function atualizarMarca() {
+  const marca = document.querySelector('.marca strong'); if (marca) marca.textContent = nomeLoja();
+  const perfil = document.querySelector('.cartao-perfil strong'), av = document.querySelector('.cartao-perfil .avatar'), u = db.config.nomeUsuario || 'Administrador';
+  if (perfil) perfil.textContent = u; if (av) av.textContent = u.charAt(0).toUpperCase();
+  document.title = `CRM ${nomeLoja()} · Gestão do restaurante`;
+}
 
 /* ---------- 4. Banco de dados no navegador ---------- */
 let db;
@@ -317,9 +353,9 @@ function carregar() {
       if (!Array.isArray(db.grupos)) db.grupos = [];
       if (!Array.isArray(db.cupons)) db.cupons = [];
       if (!Array.isArray(salvo.turnos)) db.turnos = turnosIniciais();
-      if (!Array.isArray(salvo.canais) || !salvo.canais.length) db.canais = canaisIniciais();
+      if (!Array.isArray(salvo.canais)) db.canais = canaisIniciais();
       // Antes das categorias configuráveis: cria as iniciais (mais as que já estavam nos pratos).
-      if (!Array.isArray(salvo.categorias) || !salvo.categorias.length) db.categorias = categoriasIniciais([...new Set(db.cardapio.map(p => p.categoria))]);
+      if (!Array.isArray(salvo.categorias)) db.categorias = categoriasIniciais([...new Set(db.cardapio.map(p => p.categoria))]);
       db.versao = 3;
       return;
     }
@@ -384,7 +420,7 @@ const opcoesBairro = item => [['', 'Escolha o bairro...'], ...db.bairros.filter(
   .sort((a, b) => a.nome.localeCompare(b.nome)).map(b => [b.id, `${b.nome} · taxa ${brl(b.taxa)}`])];
 // Endereços do cliente: o principal (campos do cadastro) + os outros salvos (casa, trabalho...).
 const CAMPOS_END = ['rua', 'numeroCasa', 'complemento', 'bairroId', 'referencia'];
-const chaveEnd = e => semAcento([e.rua, e.numeroCasa, e.complemento, e.bairroId].join('|')).replace(/\s+/g, ' ').trim();
+const chaveEnd = e => [e.rua, e.numeroCasa, e.complemento, e.bairroId].map(x => semAcento(x).replace(/\s+/g, ' ').trim()).join('|');
 function enderecosDoCliente(c) {
   if (!c) return [];
   const principal = c.rua ? [{ apelido: 'Principal', ...Object.fromEntries(CAMPOS_END.map(k => [k, c[k] || ''])) }] : [];
@@ -417,7 +453,7 @@ const qtdItens = p => soma(p.itens || [], i => i.qtd);
 function calcularTotais(p) {
   p.subtotal = arred(soma(p.itens || [], i => Number(i.preco) * Number(i.qtd)));
   // Cupom: no pedido sendo montado (sem número) o desconto é recalculado; no pedido salvo fica o valor gravado.
-  if (!p.numero) p.descontoCupom = p.cupomCodigo ? valorCupom(cupomPorCodigo(p.cupomCodigo), p.subtotal) : 0;
+  if (!p.numero) p.descontoCupom = !p.cupomCodigo ? 0 : cupomMantido(p) && !cupomPorCodigo(p.cupomCodigo) ? arred(Math.min(p.subtotal, p.descontoCupomOriginal || 0)) : valorCupom(cupomPorCodigo(p.cupomCodigo), p.subtotal);
   p.total = Math.max(0, arred(p.subtotal + Number(p.taxaEntrega || 0) + Number(p.acrescimo || 0) - Number(p.desconto || 0) - Number(p.descontoCupom || 0)));
   return p;
 }
@@ -472,7 +508,7 @@ const ENT = {
       { k: 'referencia', label: 'Ponto de referência', tipo: 'text', ajuda: 'Ex.: em frente à padaria' },
       { k: 'outrosEnderecos', label: 'Outros endereços de entrega', tipo: 'lista', textoAdd: 'Adicionar endereço',
         colunas: [{ k: 'apelido', label: 'Nome', ph: 'Ex.: Trabalho' }, { k: 'rua', label: 'Rua' }, { k: 'numeroCasa', label: 'Nº' }, { k: 'complemento', label: 'Compl.' },
-          { k: 'bairroId', label: 'Bairro', tipo: 'select', opcoes: () => db.bairros.filter(b => b.ativo).map(b => [b.id, b.nome]) }, { k: 'referencia', label: 'Referência' }],
+          { k: 'bairroId', label: 'Bairro', tipo: 'select', opcoes: atual => db.bairros.filter(b => b.ativo || b.id === atual).map(b => [b.id, b.nome + (b.ativo ? '' : ' (pausado)')]) }, { k: 'referencia', label: 'Referência' }],
         ajuda: 'Endereços novos usados num delivery são salvos aqui sozinhos.' },
       { k: 'aniversario', label: 'Aniversário', tipo: 'date' },
       { k: 'origem', label: 'Como conheceu', tipo: 'select', opcoes: ['', 'Instagram', 'Indicação', 'Google', 'iFood', 'Passou na frente', 'Outro'] },
@@ -749,9 +785,9 @@ const ENT = {
       if (Number(d.taxa) > 500 || d.valorEntregador > 500) return 'Valor muito alto para uma entrega. Confira.';
       if (db.bairros.some(b => b.id !== item?.id && semAcento(b.nome).trim() === semAcento(d.nome).trim())) return 'Já existe um bairro com esse nome.';
     },
-    aoExcluir() {},
+    aoExcluir(item) { db.clientes.forEach(c => (c.outrosEnderecos || []).forEach(e => { if (e.bairroId === item.id) e.bairroId = ''; })); },
     avisoExcluir(item) {
-      const c = db.clientes.filter(x => x.bairroId === item.id).length, p = db.pedidos.filter(x => x.endereco && x.endereco.bairroId === item.id).length;
+      const c = db.clientes.filter(x => x.bairroId === item.id || (x.outrosEnderecos || []).some(e => e.bairroId === item.id)).length, p = db.pedidos.filter(x => x.endereco && x.endereco.bairroId === item.id).length;
       return c || p ? `${c} cliente(s) e ${p} pedido(s) usam este bairro e vão ficar sem bairro. Dica: edite e desmarque "Atendemos este bairro" para só pausar.` : '';
     },
     texto: b => b.nome
@@ -808,6 +844,8 @@ const ENT = {
     validar(d, item) {
       if (db.turnos.some(t => t.id !== item?.id && semAcento(t.nome) === semAcento(d.nome))) return 'Já existe um turno com esse nome.';
       if (d.inicio === d.fim) return 'O início e o fim do turno não podem ser iguais.';
+      const outro = db.turnos.find(t => t.id !== item?.id && turnosSeCruzam(t, d));
+      if (outro) return `Esse horário cruza com o turno "${outro.nome}" (${outro.inicio} às ${outro.fim}). Cada pedido entra em um turno só: ajuste os horários.`;
     },
     texto: t => t.nome
   },
@@ -834,6 +872,7 @@ const ENT = {
       if (d.tipoDesconto === '%' && d.valor > 100) return 'A porcentagem deve ficar entre 0 e 100%.';
       if (!Number.isInteger(d.limite)) return 'O limite de usos deve ser um número inteiro.';
       if (!d.usos.length) return 'Marque em qual tipo de pedido o cupom vale.';
+      if (d.validade && d.validade < hoje() && d.ativo) return `A data "Válido até" (${dataBR(d.validade)}) já passou: o cupom não poderia ser usado. Mude a data ou desmarque "Ativo".`;
     },
     depoisValidar(d, item) { if (item && item.codigo !== d.codigo) db.pedidos.forEach(p => { if (p.cupomCodigo === item.codigo) p.cupomCodigo = d.codigo; }); },
     avisoExcluir: c => { const n = usosCupom(c.codigo).length; return n ? `Ele já foi usado em ${n} pedido(s), que continuam no histórico. Dica: desmarque "Ativo" para só desligar.` : ''; },
@@ -849,7 +888,7 @@ const ENT = {
     ],
     validar(d, item) {
       d.nome = d.nome.replace(/\s+/g, ' '); d.comissao = Number(d.comissao) || 0;
-      if (ehApp(d.nome) || db.canais.some(c => c.id !== item?.id && semAcento(c.nome) === semAcento(d.nome))) return 'Já existe um canal com esse nome (iFood e 99Food já são tipos de pedido).';
+      if (ehApp(d.nome) || db.canais.some(c => c.id !== item?.id && semAcento(c.nome) === semAcento(d.nome))) return (ehApp(d.nome) ? `${d.nome} já é um tipo de pedido, não precisa de canal.` : 'Já existe um canal com esse nome.');
       if (d.comissao > 100) return 'A comissão deve ficar entre 0 e 100%.';
       if (!d.usos.length) return 'Marque em qual tipo de pedido o canal aparece.';
     },
@@ -1073,14 +1112,14 @@ const PAGINAS = {
     return `
       <div class="banner">
         <div>
-          <h1>Buongiorno, Bruno!</h1>
+          <h1>${new Date().getHours() < 12 ? 'Bom dia' : new Date().getHours() < 18 ? 'Boa tarde' : 'Boa noite'}${db.config.nomeUsuario ? ', ' + esc(db.config.nomeUsuario) : ''}!</h1>
           <p>Hoje, ${DIAS_SEM[dH.getDay()]} ${dataBR(h)}: <b>${resHoje.length} reserva(s)</b> para <b>${pessoasHoje} pessoa(s)</b>. <b>${db.pedidos.filter(pedidoAberto).length} pedido(s)</b> em andamento. ${caixaAberto() ? `Caixa aberto desde ${horaDe(caixaAberto().abertoEm)}.` : '<b>Caixa fechado.</b>'} ${baixos.length ? `${baixos.length} item(ns) de estoque pedem atenção.` : 'Estoque em dia.'}</p>
           <button class="btn-claro" data-acao="ir" data-pagina="novoPedido">+ Novo pedido</button>
           ${caixaAberto() ? '' : '<button class="btn-claro" data-acao="abrirCaixa" style="margin-left:6px">Abrir caixa</button>'}
           <button class="btn-claro" data-acao="novo" data-tipo="reservas" style="margin-left:6px">+ Nova reserva</button>
           <button class="btn-claro" data-acao="novo" data-tipo="vendas" style="margin-left:6px">+ Lançar faturamento</button>
         </div>
-        <img src="img/pizza.jpg" alt="Pizza artesanal do Di Itália">
+        <img src="img/pizza.jpg" alt="">
       </div>
 
       <div class="kpis">
@@ -1105,7 +1144,7 @@ const PAGINAS = {
           <div class="lista-mini">
             ${baixos.slice(0, 4).map(i => `<div class="item-mini"><div class="info"><b>${esc(i.nome)}</b><small>${num(i.quantidade)} ${esc(i.unidade)} (mínimo ${num(i.minimo)})</small></div><span class="tag ${statusEstoque(i).cls}">${statusEstoque(i).txt}</span></div>`).join('')}
             ${esgotados.slice(0, 3).map(p => `<div class="item-mini"><div class="info"><b>${esc(p.nome)}</b><small>Cardápio</small></div><span class="tag ruim">Esgotado</span></div>`).join('')}
-            ${!baixos.length && !esgotados.length ? '<p class="vazio">Tudo certo por aqui. 🇮🇹</p>' : ''}
+            ${!baixos.length && !esgotados.length ? '<p class="vazio">Tudo certo por aqui. ✅</p>' : ''}
           </div>
           ${baixos.length > 4 ? `<button class="link" data-acao="ir" data-pagina="estoque" style="margin-top:10px">+${baixos.length - 4} no estoque →</button> ` : ''}
           ${esgotados.length > 3 ? `<button class="link" data-acao="ir" data-pagina="cardapio" style="margin-top:10px">+${esgotados.length - 3} no cardápio →</button>` : ''}
@@ -1132,7 +1171,7 @@ const PAGINAS = {
         <td>${rc.ultima ? dataBR(rc.ultima) : '—'}${ultima ? `<small>visita ${dataBR(ultima)}</small>` : ''}</td>
         <td class="acoes">${botoesLinha('clientes', c.id)}</td></tr>`;
     });
-    return tituloPagina('Clientes', 'Quem frequenta o Di Itália. Clique numa linha para ver o histórico.', botaoNovo('clientes', 'Novo cliente')) +
+    return tituloPagina('Clientes', `Quem frequenta o ${esc(nomeLoja())}. Clique numa linha para ver o histórico.`, botaoNovo('clientes', 'Novo cliente')) +
       `<div class="kpis" style="margin-bottom:18px">
         ${kpi('Clientes cadastrados', db.clientes.length)}
         ${kpi('Aniversariantes do mês', aniversariantes.length, aniversariantes.slice(0, 3).map(c => esc(c.nome.split(' ')[0])).join(', '))}
@@ -1182,7 +1221,7 @@ const PAGINAS = {
     const disp = f('dispCardapio', '');
     let lista = db.cardapio.filter(p => (!cat || p.categoria === cat) && (disp === '' || String(!!p.disponivel) === disp));
     lista = filtrarBusca('cardapio', lista).sort((a, b) => ordemCat(a.categoria) - ordemCat(b.categoria) || a.nome.localeCompare(b.nome));
-    const chips = [['', 'Todos', '🇮🇹', db.cardapio.length], ...nomesCategorias().map(c => [c, c, emojiCat(c), db.cardapio.filter(p => p.categoria === c).length])];
+    const chips = [['', 'Todos', '🍽', db.cardapio.length], ...nomesCategorias().map(c => [c, c, emojiCat(c), db.cardapio.filter(p => p.categoria === c).length])];
     const disponiveis = db.cardapio.filter(p => p.disponivel).length;
     return tituloPagina('Cardápio', `${disponiveis} de ${db.cardapio.length} pratos disponíveis hoje.`, botaoNovo('cardapio', 'Novo prato')) +
       `<div class="chips">${chips.map(([k, t, e, n]) => `<button class="chip ${cat === k ? 'ativo' : ''}" data-acao="filtro" data-chave="catCardapio" data-valor="${k}"><b>${e}</b>${t} <small>(${n})</small></button>`).join('')}</div>
@@ -1315,7 +1354,7 @@ const PAGINAS = {
         <td class="acoes">${botoesLinha('equipe', p.id)}</td></tr>`;
     });
     const porCargo = ['Garçom', 'Gerente', 'Maître'].map(c => `${ativos.filter(p => p.cargo === c).length} ${c.toLowerCase()}${ativos.filter(p => p.cargo === c).length === 1 ? '' : (c === 'Maître' ? 's' : c === 'Garçom' ? 'ns' : 's')}`).join(' · ').replace('garçomns', 'garçons');
-    return tituloPagina('Funcionários e prestadores', 'Quem trabalha no Di Itália: equipe fixa e prestadores de serviço (garçons, gerente, maître...).', botaoNovo('equipe', 'Cadastrar pessoa')) +
+    return tituloPagina('Funcionários e prestadores', `Quem trabalha no ${esc(nomeLoja())}: equipe fixa e prestadores de serviço (garçons, gerente, entregadores...).`, botaoNovo('equipe', 'Cadastrar pessoa')) +
       `<div class="kpis" style="margin-bottom:18px">
         ${kpi('Equipe ativa', ativos.length, porCargo)}
         ${kpi('Funcionários fixos', ativos.filter(p => p.vinculo === 'Funcionário fixo').length)}
@@ -1464,7 +1503,7 @@ const PAGINAS = {
       <td>${esc(nomeDoPedido(p))}<small>${esc(p.tipo)}${p.tipo === 'Delivery' ? ' · ' + esc(nomeBairro(p.endereco && p.endereco.bairroId)) : ''}</small></td>
       <td>${esc(formasDoPedido(p))}</td>
       <td class="num"><b>${brl(p.total)}</b></td>
-      <td><span class="tag ${clsStatusPedido(p.status)}">${p.status}</span>${p.status === 'Cancelado' && p.motivoCancelamento ? `<small>${esc(p.motivoCancelamento)}</small>` : ''}</td></tr>`);
+      <td><span class="tag ${clsStatusPedido(p.status)}">${p.status}</span>${p.status === 'Cancelado' && p.motivoCancelamento ? `<small>${esc(textoCancelamento(p))}</small>` : ''}</td></tr>`);
     return tituloPagina('Pedidos', 'Balcão, delivery e aplicativos. Clique num pedido para ver os detalhes.', PAGINAS.novoPedido ? `<button class="btn-pri" data-acao="ir" data-pagina="novoPedido">+ Novo pedido</button>` : '') + avisoCaixaHTML() +
       `<div class="kpis" style="margin-bottom:18px">
         ${kpi('Em andamento', db.pedidos.filter(pedidoAberto).length, 'pedidos no quadro', 'destaque')}
@@ -1490,7 +1529,7 @@ const PAGINAS = {
     const cat = f('npCat', '');
     const lista = filtrarBusca('cardapio', db.cardapio.filter(p => !cat || p.categoria === cat))
       .sort((a, b) => ordemCat(a.categoria) - ordemCat(b.categoria) || a.nome.localeCompare(b.nome));
-    const chips = [['', 'Todos', '🇮🇹'], ...nomesCategorias().filter(c => db.cardapio.some(p => p.categoria === c)).map(c => [c, c, emojiCat(c)])];
+    const chips = [['', 'Todos', '🍽'], ...nomesCategorias().filter(c => db.cardapio.some(p => p.categoria === c)).map(c => [c, c, emojiCat(c)])];
     const editando = r.editandoId && buscarPor('pedidos', r.editandoId);
     calcularTotais(r);
     return tituloPagina(editando ? `Editar pedido nº ${editando.numero}` : 'Novo pedido', 'Clique nos pratos para colocar no pedido. O resumo fica à direita.', `<button class="btn-sec" data-acao="ir" data-pagina="pedidos">← Voltar ao quadro</button>`) + (editando ? '' : avisoCaixaHTML()) +
@@ -1568,7 +1607,9 @@ const PAGINAS = {
       const ms = validos.map(p => minutosEntre((p.horarios || {})[a], (p.horarios || {})[b])).filter(m => m >= 0 && m < 600);
       return { nome, n: ms.length, media: ms.length ? Math.round(soma(ms, m => m) / ms.length) : 0, max: ms.length ? Math.round(Math.max(...ms)) : 0 };
     });
-    const atrasados = validos.filter(p => p.prometidoPara && (p.horarios || {})[p.tipo === 'Delivery' ? 'Entregue' : 'Pronto'] > p.prometidoPara).length;
+    // Atrasado: ficou pronto/entregue depois do previsto, ou ainda está aberto e o horário já passou.
+    const agoraISO = new Date().toISOString();
+    const atrasados = validos.filter(p => { if (!p.prometidoPara) return false; const fim = (p.horarios || {})[p.tipo === 'Delivery' ? 'Entregue' : 'Pronto']; return fim ? fim > p.prometidoPara : pedidoAberto(p) && agoraISO > p.prometidoPara; }).length;
     const DIAS = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
     const porDiaSemana = [1, 2, 3, 4, 5, 6, 0].map(d => [DIAS[d], soma(validos.filter(p => deISO(p.data).getDay() === d), p => p.total)]).filter(x => x[1] > 0);
     const motivos = Object.entries(cancelados.reduce((o, p) => ((o[p.motivoCancelamento || '(sem motivo)'] = (o[p.motivoCancelamento || '(sem motivo)'] || 0) + 1), o), {})).sort((a, b) => b[1] - a[1]);
@@ -1580,15 +1621,16 @@ const PAGINAS = {
         <label>De <input type="date" data-filtro="relDe" value="${de}"></label>
         <label>Até <input type="date" data-filtro="relAte" value="${ate}"></label>
       </div>
+      ${de > ate ? '<p class="aviso-sem-pin">⚠ A data "De" está depois da data "Até". Troque as datas para ver os pedidos.</p>' : ''}
       <div class="kpis" style="margin-bottom:18px">
         ${kpi('Pedidos', validos.length, `${cancelados.length} cancelado(s)`, 'destaque')}
         ${kpi('Vendido em pedidos', brl(total))}
         ${kpi('Ticket médio', validos.length ? brl(total / validos.length) : '—')}
-        ${kpi('Tempo médio do delivery', tempoMedio ? tempoMedio + ' min' : '—', tempos.length ? `do pedido até a entrega (${tempos.length} entregas)` : 'sem entregas no período')}
+        ${kpi('Tempo médio do delivery', tempoMedio ? tempoMedio + ' min' : '—', tempos.length ? `do pedido até a entrega (${tempos.length} ${tempos.length === 1 ? 'entrega' : 'entregas'})` : 'sem entregas no período')}
       </div>
       <div class="duas-colunas" style="margin-bottom:18px">
         <div class="caixa"><h3>Tempo por etapa</h3>
-          <div class="resumo-linhas" style="border:0;margin:0;padding:0">${tempoTrechos.map(t => `<div><span>${t.nome}<small style="display:block;color:var(--tinta-3)">${t.n} pedido(s) · pior: ${t.max} min</small></span><span><b>${t.n ? t.media + ' min' : '—'}</b></span></div>`).join('')}
+          <div class="resumo-linhas" style="border:0;margin:0;padding:0">${tempoTrechos.map(t => `<div><span>${t.nome}<small style="display:block;color:var(--tinta-3)">${t.n ? `${t.n} pedido(s) · pior: ${t.max} min` : 'sem pedidos'}</small></span><span><b>${t.n ? t.media + ' min' : '—'}</b></span></div>`).join('')}
           <div><span>Passaram do horário previsto</span><span><b>${atrasados}</b> de ${validos.length}</span></div></div>
         </div>
         <div class="caixa"><h3>Vendas por turno <button class="link" data-acao="novo" data-tipo="turnos">+ turno</button></h3>
@@ -1619,7 +1661,7 @@ const PAGINAS = {
       <td>${b.ativo ? '<span class="tag ok">Atendido</span>' : '<span class="tag neutro">Pausado</span>'}</td>
       <td class="acoes">${botoesLinha('bairros', b.id)}</td></tr>`);
     const taxas = ativos.map(b => Number(b.taxa));
-    return tituloPagina('Bairros e taxas', 'Onde o Di Itália entrega e quanto custa a entrega em cada lugar.', botaoNovo('bairros', 'Novo bairro')) +
+    return tituloPagina('Bairros e taxas', `Onde o ${esc(nomeLoja())} entrega e quanto custa a entrega em cada lugar.`, botaoNovo('bairros', 'Novo bairro')) +
       `<p class="nota">💡 A <b>taxa</b> é cobrada do cliente e entra sozinha no pedido de delivery quando você escolhe o bairro. O <b>valor do entregador</b> é quanto ele ganha por entrega naquele bairro (usado no acerto). Com valor 0, ele fica com a própria taxa.</p>
       <div class="kpis" style="margin-bottom:18px">
         ${kpi('Bairros atendidos', ativos.length, `${db.bairros.length - ativos.length} pausado(s)`)}
@@ -1702,8 +1744,20 @@ const PAGINAS = {
   configuracoes() {
     const c = db.config;
     const campo = (k, rotulo, v, extra = '') => `<div class="campo"><label for="cfg-${k}">${rotulo}</label><input id="cfg-${k}" type="number" min="0" step="0.01" data-config="${k}" value="${v}" ${extra}></div>`;
-    return tituloPagina('Configurações', 'Formas de pagamento, caixa, meta e cópia de segurança dos dados.') +
+    const txt = (k, rotulo, ph = '') => `<div class="campo"><label for="cfg-${k}">${rotulo}</label><input id="cfg-${k}" type="text" maxlength="60" data-config-texto="${k}" value="${esc(c[k] || '')}" placeholder="${ph}"></div>`;
+    return tituloPagina('Configurações', 'Restaurante, formas de pagamento, caixa, senha, impressão e cópia de segurança dos dados.') +
       `<div class="config-grade">
+        <div class="caixa"><h3>Restaurante</h3>
+          ${txt('nomeRestaurante', 'Nome do restaurante', 'Ex.: Burger da Praça')}
+          ${txt('nomeUsuario', 'Seu nome (aparece na saudação)')}
+          ${txt('cidade', 'Cidade - UF (para o mapa das entregas)', 'Ex.: Maricá - RJ')}
+          ${txt('rodapeComanda', 'Mensagem no fim da via do cliente', 'Ex.: Obrigado e volte sempre!')}
+        </div>
+        <div class="caixa"><h3>Turnos</h3>
+          <p style="margin-top:0;color:var(--tinta-2);font-size:13px">Usados no Relatório de pedidos (vendas por turno).</p>
+          <div class="resumo-linhas" style="border:0;margin:0 0 8px;padding:0">${(db.turnos || []).map(t => `<div><span><button class="link" data-acao="editar" data-tipo="turnos" data-id="${t.id}">${esc(t.nome)}</button></span><span>${t.inicio} às ${t.fim}</span></div>`).join('') || '<p class="vazio">Nenhum turno.</p>'}</div>
+          <button class="btn-ver" data-acao="novo" data-tipo="turnos">+ Novo turno</button>
+        </div>
         <div class="caixa"><h3>Formas de pagamento</h3>
           <p style="margin-top:0;color:var(--tinta-2);font-size:13px">${formasAtivas().length} forma(s) ativa(s): ${formasAtivas().map(x => esc(x.nome)).join(', ') || 'nenhuma'}. Os prazos e taxas da maquininha e dos aplicativos ficam no cadastro de cada forma.</p>
           <button class="btn-ver" data-acao="ir" data-pagina="formas">Editar formas de pagamento</button>
@@ -1714,11 +1768,17 @@ const PAGINAS = {
           ${campo('trocoInicial', 'Troco inicial sugerido (R$)', c.trocoInicial)}
         </div>
         <div class="caixa"><h3>Cancelamento e senha do gerente</h3>
-          <div class="campo"><label for="cfg-pin">Senha do gerente (PIN de 4 a 8 números)</label><input id="cfg-pin" type="password" inputmode="numeric" maxlength="8" autocomplete="new-password" data-config-texto="pinGerente" value="${esc(c.pinGerente || '')}" placeholder="Sem senha"></div>
-          <label class="check-linha"><input type="checkbox" data-config-check="pinCancelar" ${c.pinCancelar ? 'checked' : ''}> Pedir a senha para cancelar pedido ou desfazer finalização</label>
-          <label class="check-linha"><input type="checkbox" data-config-check="pinDesconto" ${c.pinDesconto ? 'checked' : ''}> Pedir a senha para desconto acima de</label>
-          ${campo('descontoLivre', 'Desconto livre, sem senha (%)', c.descontoLivre)}
-          <div class="campo" style="margin-top:10px"><label for="cfg-motivos">Motivos de cancelamento (um por linha)</label><textarea id="cfg-motivos" rows="5" data-config-lista="motivosCancelamento">${esc((c.motivosCancelamento || []).join('\n'))}</textarea><span class="ajuda">"Outro motivo" sempre aparece, com texto livre.</span></div>
+          ${(() => {
+            // Com senha cadastrada, esta caixa fica travada: só o gerente (com a senha) muda a proteção.
+            const trava = temPin() && !estado.pinLiberado, dis = trava ? 'disabled' : '';
+            return `${trava ? `<p style="margin-top:0;font-size:13px;color:var(--tinta-2)">🔒 Protegido pela senha do gerente.</p><button class="btn-sec" data-acao="liberarPin">Desbloquear para alterar</button>`
+              : `<div class="campo"><label for="cfg-pin">${temPin() ? 'Trocar a senha do gerente' : 'Criar senha do gerente'} (4 a 8 números)</label><input id="cfg-pin" type="password" inputmode="numeric" maxlength="8" autocomplete="new-password" data-config-texto="pinGerente" value="" placeholder="${temPin() ? 'Digite a nova senha' : 'Sem senha'}"></div>
+                ${temPin() ? '<button class="link" data-acao="removerPin">Remover a senha</button>' : '<p class="aviso-sem-pin">⚠ Sem senha: cancelamentos e descontos não pedem autorização.</p>'}`}
+            <label class="check-linha"><input type="checkbox" data-config-check="pinCancelar" ${c.pinCancelar ? 'checked' : ''} ${dis}> Pedir a senha para cancelar, reabrir pedido ou desfazer finalização</label>
+            <label class="check-linha"><input type="checkbox" data-config-check="pinDesconto" ${c.pinDesconto ? 'checked' : ''} ${dis}> Pedir a senha para desconto acima do limite livre</label>
+            ${campo('descontoLivre', 'Desconto livre, sem senha (%)', c.descontoLivre, dis)}`;
+          })()}
+          <div class="campo" style="margin-top:10px"><label for="cfg-motivos">Motivos de cancelamento (um por linha, até 30)</label><textarea id="cfg-motivos" rows="5" data-config-lista="motivosCancelamento">${esc((c.motivosCancelamento || []).join('\n'))}</textarea><span class="ajuda">"Outro motivo" sempre aparece, com texto livre.</span></div>
         </div>
         <div class="caixa"><h3>Impressão</h3>
           <label class="check-linha" style="margin-top:0"><input type="checkbox" data-config-check="imprimirPorSetor" ${c.imprimirPorSetor ? 'checked' : ''}> Uma comanda de preparo por setor (ex.: Cozinha e Bar em papéis separados)</label>
@@ -1745,6 +1805,7 @@ const PAGINAS = {
             <button class="btn-sec" data-acao="importar">⬆ Restaurar de uma cópia</button>
             <button class="btn-sec" data-acao="exemplo">↺ Recarregar dados de exemplo</button>
             <button class="btn-sec" data-acao="apagarTudo" style="color:var(--vermelho)">✕ Apagar todos os dados</button>
+            <button class="btn-sec" data-acao="comecarDoZero" style="color:var(--vermelho)">✕ Começar do zero (restaurante novo)</button>
           </div>
         </div>
       </div>`;
@@ -1874,7 +1935,7 @@ function detalhePedido(p) {
         ${pedidoAberto(p) ? `<dt>Previsto</dt><dd>${horaDe(p.prometidoPara)}</dd>` : ''}
         ${p.entregadorId ? `<dt>Entregador</dt><dd>${esc(nomePessoa(p.entregadorId))}</dd>` : ''}
         ${p.obs ? `<dt>Observação</dt><dd>${esc(p.obs)}</dd>` : ''}
-        ${p.status === 'Cancelado' ? `<dt>Motivo</dt><dd>${esc(p.motivoCancelamento || '—')}</dd>` : ''}
+        ${p.status === 'Cancelado' ? `<dt>Motivo</dt><dd>${esc(textoCancelamento(p) || '—')}</dd>` : ''}
       </dl>
     </div>
     <h3>Itens (${qtdItens(p)})</h3>
@@ -1910,7 +1971,7 @@ function linkWhatsTexto(tel, texto) {
 function mensagemEntregador(p) {
   const c = p.clienteId && buscarPor('clientes', p.clienteId), e = p.endereco || (c && c.rua ? c : {});
   const dinheiro = somaDinheiro(p.pagamentos);
-  return [`*Pedido nº ${p.numero} · Di Itália*`, `Cliente: ${nomeDoPedido(p)}${c && c.telefone ? ' · ' + c.telefone : p.telefoneAvulso ? ' · ' + p.telefoneAvulso : ''}`,
+  return [`*Pedido nº ${p.numero} · ${nomeLoja()}*`, `Cliente: ${nomeDoPedido(p)}${c && c.telefone ? ' · ' + c.telefone : p.telefoneAvulso ? ' · ' + p.telefoneAvulso : ''}`,
     e.rua ? `Endereço: ${enderecoTexto(e)}` : '', e.referencia ? `Referência: ${e.referencia}` : '', e.rua ? `Mapa: ${linkMapa(e)}` : '',
     `Itens: ${(p.itens || []).map(i => `${num(i.qtd)}x ${i.nome}${detalheItemLinhas(i).length ? ' [' + detalheItemLinhas(i).join('; ') + ']' : ''}${i.obs ? ' (' + i.obs + ')' : ''}`).join(', ')}`,
     `*Total: ${brl(p.total)}* · ${formasDoPedido(p)}`,
@@ -1919,10 +1980,10 @@ function mensagemEntregador(p) {
 }
 function mensagemCliente(p) {
   const nome = nomeDoPedido(p).split(' ')[0];
-  if (p.status === 'Saiu para entrega') return `Olá, ${nome}! Seu pedido nº ${p.numero} do Di Itália saiu para entrega${p.entregadorId ? ' com ' + nomePessoa(p.entregadorId).split(' ')[0] : ''}. Total: ${brl(p.total)}. Buon appetito! 🇮🇹`;
-  if (p.status === 'Pronto' && !vaiComEntregador(p)) return `Olá, ${nome}! Seu pedido nº ${p.numero} do Di Itália está pronto para retirada. 🍝`;
-  if (p.status === 'Entregue' || p.status === 'Finalizado') return `Olá, ${nome}! Obrigado pelo pedido nº ${p.numero} no Di Itália. Esperamos que tenha gostado! 🇮🇹`;
-  return `Olá, ${nome}! Recebemos seu pedido nº ${p.numero} no Di Itália (${brl(p.total)}). Previsão: ${horaDe(p.prometidoPara)}. Grazie!`;
+  if (p.status === 'Saiu para entrega') return `Olá, ${nome}! Seu pedido nº ${p.numero} do ${nomeLoja()} saiu para entrega${p.entregadorId ? ' com ' + nomePessoa(p.entregadorId).split(' ')[0] : ''}. Total: ${brl(p.total)}. Bom apetite! 😋`;
+  if (p.status === 'Pronto' && !vaiComEntregador(p)) return `Olá, ${nome}! Seu pedido nº ${p.numero} do ${nomeLoja()} está pronto para retirada. 🛍`;
+  if (p.status === 'Entregue' || p.status === 'Finalizado') return `Olá, ${nome}! Obrigado pelo pedido nº ${p.numero} no ${nomeLoja()}. Esperamos que tenha gostado! 😊`;
+  return `Olá, ${nome}! Recebemos seu pedido nº ${p.numero} no ${nomeLoja()} (${brl(p.total)}). Previsão: ${horaDe(p.prometidoPara)}. Obrigado!`;
 }
 function entregaPedidoHTML(p) {
   if (p.tipo === 'Balcão') return '';
@@ -1964,7 +2025,7 @@ function comandasPreparo(p) {
 function comandaHTML(p, via, setor = '') {
   const c = p.clienteId && buscarPor('clientes', p.clienteId), e = p.endereco || {};
   const L = (a, b = '') => `<div class="l"><span>${a}</span><span>${b}</span></div>`;
-  const cab = `<div class="c"><b>DI ITÁLIA</b><br>${via === 'cozinha' ? 'COMANDA · ' + esc((setor || 'PREPARO').toUpperCase()) : p.tipo === 'Delivery' ? 'VIA DO ENTREGADOR' : 'VIA DO CLIENTE'}</div>
+  const cab = `<div class="c"><b>${esc(nomeLoja().toUpperCase())}</b><br>${via === 'cozinha' ? 'COMANDA · ' + esc((setor || 'PREPARO').toUpperCase()) : p.tipo === 'Delivery' ? 'VIA DO ENTREGADOR' : 'VIA DO CLIENTE'}</div>
     <div class="grande">PEDIDO Nº ${p.numero}</div>
     ${L(esc(p.tipo.toUpperCase()) + (p.canal && !ehApp(p.tipo) ? ' · ' + esc(p.canal) : ''), `${dataCurta(p.data)} ${horaDe(p.criadoEm)}`)}${pedidoAberto(p) ? L('Previsto', horaDe(p.prometidoPara)) : ''}<hr>`;
   if (via === 'cozinha') {
@@ -1983,7 +2044,7 @@ function comandaHTML(p, via, setor = '') {
     (p.pagamentos || []).map(x => L(esc(x.forma), brl(x.valor))).join('') +
     (Number(p.trocoPara) > dinheiro && dinheiro ? L('Troco para ' + brl(p.trocoPara), 'levar ' + brl(p.trocoPara - dinheiro)) : '') +
     (p.obs ? `<hr><b>OBS:</b> ${esc(p.obs)}` : '') + (p.entregadorId ? `<hr>Entregador: ${esc(nomePessoa(p.entregadorId))}` : '') +
-    '<hr><div class="c">Grazie e buon appetito!</div>';
+    (db.config.rodapeComanda ? `<hr><div class="c">${esc(db.config.rodapeComanda)}</div>` : '');
 }
 function imprimir(html) {
   // Vários papéis (ex.: uma comanda por setor): cada um sai numa folha.
@@ -1995,7 +2056,7 @@ function caixaHTML(cx) {
   const L = (a, b = '') => `<div class="l"><span>${a}</span><span>${b}</span></div>`;
   const fechado = !!cx.fechadoEm;
   const linhas = fechado ? Object.keys(cx.esperado || {}).map(k => ({ forma: k, esperado: cx.esperado[k] })) : esperadoCaixa(cx);
-  return `<div class="c"><b>DI ITÁLIA</b><br>${fechado ? 'FECHAMENTO DE CAIXA' : 'CAIXA PARCIAL'}</div><hr>` +
+  return `<div class="c"><b>${esc(nomeLoja().toUpperCase())}</b><br>${fechado ? 'FECHAMENTO DE CAIXA' : 'CAIXA PARCIAL'}</div><hr>` +
     L('Aberto', `${dataCurta(cx.data)} ${horaDe(cx.abertoEm)}`) + L('Por', esc(cx.responsavel)) +
     (fechado ? L('Fechado', `${dataCurta(cx.fechadoEm.slice(0, 10))} ${horaDe(cx.fechadoEm)}`) + L('Por', esc(cx.responsavelFechamento || '')) : L('Impresso', horaDe(new Date().toISOString()))) + '<hr>' +
     L('Troco inicial', brl(cx.trocoInicial)) + L('Reforços', brl(somaMov(cx, 'Reforço'))) + L('Sangrias', '- ' + brl(somaMov(cx, 'Sangria'))) +
@@ -2040,7 +2101,7 @@ function botoesPedidoHTML(p) {
 function mudarEtapa(p, nova) {
   const voltando = p.status === 'Cancelado' || STATUS_PEDIDO.indexOf(nova) < STATUS_PEDIDO.indexOf(p.status);
   if (p.status === 'Finalizado') desfazerFinalizacao(p);
-  if (voltando) { delete p.horarios[p.status]; if (p.status === 'Cancelado') p.motivoCancelamento = ''; } // apaga o horário da etapa desfeita
+  if (voltando) { delete p.horarios[p.status]; if (p.status === 'Cancelado') { p.motivoCancelamento = ''; p.detalheCancelamento = ''; } } // apaga o horário da etapa desfeita
   else p.horarios[nova] = new Date().toISOString();
   p.status = nova;
   if (nova === 'Finalizado') finalizarPedido(p);
@@ -2312,7 +2373,7 @@ function confirmarRascunho() {
   if (!(r.total > 0)) return 'O total do pedido precisa ser maior que zero.';
   const erroCliente = validarClienteDoRascunho(r);
   if (erroCliente) return erroCliente;
-  if (r.cupomCodigo) { const e = erroCupom(r.cupomCodigo, r); if (e) return e + ' Remova o cupom para continuar.'; }
+  if (r.cupomCodigo && !cupomMantido(r)) { const e = erroCupom(r.cupomCodigo, r); if (e) return e + ' Remova o cupom para continuar.'; }
   let pagamentos = [{ forma: r.forma, valor: r.total }];
   if (r.forma2) {
     const v2 = arred(Number(r.valor2) || 0);
@@ -2332,9 +2393,9 @@ function confirmarRascunho() {
     desconto: arred(Number(r.desconto) || 0), acrescimo: arred(Number(r.acrescimo) || 0), motivoAjuste: String(r.motivoAjuste).trim(),
     pagamentos, trocoPara: arred(Number(r.trocoPara) || 0), obs: String(r.obs).trim(),
     canal: ehApp(r.tipo) ? r.tipo : r.canal || canaisDoTipo(r.tipo)[0],
-    cupomCodigo: r.cupomCodigo || '', descontoCupom: r.cupomCodigo ? valorCupom(cupomPorCodigo(r.cupomCodigo), r.subtotal) : 0
+    cupomCodigo: r.cupomCodigo || '', descontoCupom: r.descontoCupom || 0, numero: 1 // numero provisório: não recalcula o cupom (já calculado no carrinho)
   };
-  calcularTotais(dados);
+  calcularTotais(dados); delete dados.numero;
   let p = r.editandoId && buscarPor('pedidos', r.editandoId);
   // Na edição, o valor do entregador só é recalculado em delivery ainda não acertado.
   if (p && (p.acertoId || dados.tipo !== 'Delivery')) dados.valorEntregador = p.valorEntregador || 0;
@@ -2382,7 +2443,7 @@ function aposConfirmarRascunho(r, p) {
 
 // Link do Google Maps para o endereço do pedido (abre no celular do entregador também).
 function linkMapa(e) {
-  return 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent([[e.rua, e.numeroCasa].filter(Boolean).join(', '), nomeBairro(e.bairroId), 'Maricá - RJ'].filter(Boolean).join(', '));
+  return 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent([[e.rua, e.numeroCasa].filter(Boolean).join(', '), nomeBairro(e.bairroId), db.config.cidade || ''].filter(Boolean).join(', '));
 }
 function pedidosDoClienteHTML(c) {
   const ps = db.pedidos.filter(p => p.clienteId === c.id && p.status !== 'Cancelado').sort((a, b) => b.criadoEm.localeCompare(a.criadoEm));
@@ -2417,6 +2478,7 @@ function detalhePessoa(p) {
 
 /* ---------- 12. Desenhar a tela ---------- */
 function renderizar() {
+  atualizarMarca();
   desenharMenu();
   const conteudo = document.getElementById('conteudo');
   const rolagem = conteudo.scrollTop;
@@ -2453,7 +2515,7 @@ function campoHTML(c, valor, item) {
     // Tabela editável: uma linha por tamanho, opção ou etapa. "+ Adicionar" copia o modelo (template).
     const celula = (col, l) => {
       const v = l[col.k] ?? '';
-      if (col.tipo === 'select') return `<select data-col="${col.k}" aria-label="${esc(col.label)}"><option value="">Escolha...</option>${col.opcoes().map(o => (Array.isArray(o) ? o : [o, o])).map(([ov, ot]) => `<option value="${esc(ov)}" ${String(ov) === String(v) ? 'selected' : ''}>${esc(ot)}</option>`).join('')}</select>`;
+      if (col.tipo === 'select') return `<select data-col="${col.k}" aria-label="${esc(col.label)}"><option value="">Escolha...</option>${col.opcoes(v).map(o => (Array.isArray(o) ? o : [o, o])).map(([ov, ot]) => `<option value="${esc(ov)}" ${String(ov) === String(v) ? 'selected' : ''}>${esc(ot)}</option>`).join('')}</select>`;
       const extra = col.tipo === 'number' ? `min="${col.min ?? 0}" step="${col.step ?? 'any'}" inputmode="decimal"` : '';
       return `<input data-col="${col.k}" type="${col.tipo || 'text'}" value="${esc(v)}" placeholder="${esc(col.ph || '')}" aria-label="${esc(col.label)}" ${extra}>`;
     };
@@ -2582,6 +2644,7 @@ function irPara(pagina) {
   if (!PAGINAS[pagina]) pagina = 'painel';
   // Saiu da tela de edição sem salvar: a edição é descartada (o próximo "Novo pedido" começa limpo).
   if (pagina !== 'novoPedido' && estado.rascunho && estado.rascunho.editandoId) estado.rascunho = null;
+  if (pagina !== estado.pagina) estado.pinLiberado = false; // saiu das Configurações: trava a senha de novo
   estado.pagina = pagina;
   estado.busca = '';
   document.getElementById('busca').value = '';
@@ -2638,7 +2701,7 @@ function aoMudarTipoRascunho(r) {
     aplicarBairro(r);
   } else r.taxaEntrega = 0;
 }
-function aoMudarCampoRascunho() {}
+function aoMudarCampoRascunho(k) { if (k === 'canal') rasc().canalEscolhido = true; }
 function marcarRecebido(r, sim) {
   r.recebido = sim;
   r.dataRecebido = sim ? hoje() : '';
@@ -2716,16 +2779,18 @@ const ACOES = {
     const r = rasc(), i = r.itens[Number(el.dataset.i)]; if (!i) return;
     i.qtd += Number(el.dataset.valor);
     if (i.qtd <= 0) r.itens.splice(Number(el.dataset.i), 1);
+    revalidarCupom(r);
     renderizar();
   },
   tipoPedido: el => {
     const r = rasc();
     r.tipo = el.dataset.valor;
-    if (!canaisDoTipo(r.tipo).includes(r.canal)) r.canal = canaisDoTipo(r.tipo)[0];
+    if (!r.canalEscolhido || !canaisDoTipo(r.tipo).includes(r.canal)) r.canal = canaisDoTipo(r.tipo)[0];
     if (!formasDoTipo(r.tipo).includes(r.forma)) r.forma = formasDoTipo(r.tipo)[0];
     if (r.forma2 && !formasDoTipo(r.tipo).includes(r.forma2)) { r.forma2 = ''; r.valor2 = 0; }
     aoMudarTipoRascunho(r);
     calcularTotais(r);
+    revalidarCupom(r);
     renderizar();
   },
   avancarPedido: el => {
@@ -2741,7 +2806,8 @@ const ACOES = {
     const ant = etapaAnterior(p); if (!ant) return;
     if (p.status === 'Finalizado' && pedidoEmCaixaFechado(p)) return avisar(`O caixa em que o pedido nº ${p.numero} foi finalizado já foi fechado. Reabra esse caixa para desfazer.`, true);
     const fazer = () => { mudarEtapa(p, ant); salvar(); renderizar(); avisar(`Pedido nº ${p.numero} voltou para "${ant}".`); };
-    if (p.status === 'Finalizado' && pedePin('cancelar')) janelaPersonalizada('Desfazer finalização?', `<p class="largo" style="margin:0">O pedido nº ${p.numero} volta para o quadro e o lançamento dele sai do Faturamento.</p>${campoPinHTML()}`, 'Sim, desfazer', () => { if (!pinConfere()) return 'Senha do gerente incorreta.'; fazer(); return null; });
+    if (p.status === 'Cancelado' && pedePin('cancelar')) return janelaPersonalizada('Reabrir pedido?', `<p class="largo" style="margin:0">O pedido nº ${p.numero} volta para "${ant}".</p>${campoPinHTML()}`, 'Reabrir', () => { const e = checarPin(); if (e) return e; fazer(); return null; });
+    if (p.status === 'Finalizado' && pedePin('cancelar')) janelaPersonalizada('Desfazer finalização?', `<p class="largo" style="margin:0">O pedido nº ${p.numero} volta para o quadro e o lançamento dele sai do Faturamento.</p>${campoPinHTML()}`, 'Sim, desfazer', () => { const e = checarPin(); if (e) return e; fazer(); return null; });
     else if (p.status === 'Finalizado') confirmar('Desfazer finalização?', `O pedido nº ${p.numero} volta para o quadro e o lançamento dele sai do Faturamento.`, 'Sim, desfazer', fazer);
     else fazer();
   },
@@ -2756,8 +2822,8 @@ const ACOES = {
         const m = document.getElementById('motivoCanc').value, det = document.getElementById('detalheCanc').value.trim();
         if (!m) return 'Escolha o motivo do cancelamento.';
         if (m === '__outro' && !det) return 'Escreva o motivo do cancelamento.';
-        if (!pinConfere()) return 'Senha do gerente incorreta.';
-        mudarEtapa(p, 'Cancelado'); p.motivoCancelamento = m === '__outro' ? det : m + (det ? ' – ' + det : '');
+        const e = checarPin(); if (e) return e;
+        mudarEtapa(p, 'Cancelado'); p.motivoCancelamento = m === '__outro' ? 'Outro motivo' : m; p.detalheCancelamento = det;
         salvar(); renderizar(); avisar(`Pedido nº ${p.numero} cancelado.`);
       });
   },
@@ -2768,7 +2834,8 @@ const ACOES = {
       ...novoRascunho(p.tipo), tipo: p.tipo, clienteId: p.clienteId, nomeAvulso: p.nomeAvulso || '', telefoneAvulso: p.telefoneAvulso || '',
       endereco: { ...novoRascunho().endereco, ...(p.endereco || {}) }, itens: p.itens.map(i => ({ ...i })),
       taxaEntrega: p.taxaEntrega, desconto: p.desconto, acrescimo: p.acrescimo, motivoAjuste: p.motivoAjuste || '',
-      forma: p1 ? p1.forma : formasDoTipo(p.tipo)[0], forma2: p2 ? p2.forma : '', valor2: p2 ? p2.valor : 0, trocoPara: p.trocoPara || 0, obs: p.obs || '', editandoId: p.id, canal: p.canal || canaisDoTipo(p.tipo)[0], cupomCodigo: p.cupomCodigo || ''
+      forma: p1 ? p1.forma : formasDoTipo(p.tipo)[0], forma2: p2 ? p2.forma : '', valor2: p2 ? p2.valor : 0, trocoPara: p.trocoPara || 0, obs: p.obs || '', editandoId: p.id, canal: p.canal || canaisDoTipo(p.tipo)[0], canalEscolhido: true, cupomCodigo: p.cupomCodigo || '',
+      cupomOriginal: p.cupomCodigo || '', descontoCupomOriginal: Number(p.descontoCupom) || 0, descontoAutorizado: Number(p.desconto) || 0
     };
     irPara('novoPedido');
   },
@@ -2787,13 +2854,24 @@ const ACOES = {
       estado.rascunho = novoRascunho(r.editandoId ? 'Balcão' : r.tipo); renderizar();
     });
   },
+  liberarPin: () => janelaPersonalizada('Desbloquear opções da senha', `<p class="largo" style="margin:0">Digite a senha do gerente para alterar a senha e as proteções.</p>${campoPinHTML()}`, 'Desbloquear', () => {
+    const e = checarPin(); if (e) return e;
+    estado.pinLiberado = true; renderizar(); return null;
+  }),
+  removerPin: () => {
+    if (!estado.pinLiberado) return;
+    confirmar('Remover a senha do gerente?', 'Sem senha, qualquer pessoa pode cancelar pedidos e dar descontos sem autorização.', 'Remover', () => {
+      db.config.pinGerente = ''; salvar(); renderizar(); avisar('Senha do gerente removida: nada mais pede senha.');
+    });
+  },
   periodoRel: el => { estado.filtros.relDe = el.dataset.de; estado.filtros.relAte = el.dataset.ate; renderizar(); },
   aplicarCupom: () => {
     const r = rasc(), cod = normCupom(document.getElementById('cupomEntrada').value);
     if (!cod) return avisar('Digite o código do cupom.', true);
     calcularTotais(r);
     const e = erroCupom(cod, r); if (e) return avisar(e, true);
-    r.cupomCodigo = cupomPorCodigo(cod).codigo; calcularTotais(r); renderizar(); avisar(`Cupom ${r.cupomCodigo} aplicado: − ${brl(r.descontoCupom)}.`);
+    r.cupomCodigo = cupomPorCodigo(cod).codigo; calcularTotais(r); renderizar();
+    avisar(r.total > 0 ? `Cupom ${r.cupomCodigo} aplicado: − ${brl(r.descontoCupom)}.` : `Cupom ${r.cupomCodigo} aplicado, mas o total ficou em R$ 0,00 e o pedido não pode ser confirmado assim.`, !(r.total > 0));
   },
   removerCupom: () => { const r = rasc(); r.cupomCodigo = ''; calcularTotais(r); renderizar(); },
   confirmarPedido: () => {
@@ -2801,7 +2879,7 @@ const ACOES = {
     // Desconto acima do limite: o gerente digita a senha antes de confirmar (vale para esse valor de desconto).
     if (descontoPedePin(r) && r.descontoAutorizado !== Number(r.desconto)) {
       return janelaPersonalizada('Autorizar desconto', `<p class="largo" style="margin:0">Desconto de <b>${brl(r.desconto)}</b> precisa da autorização do gerente.</p>${campoPinHTML()}`, 'Autorizar', () => {
-        if (!pinConfere()) return 'Senha do gerente incorreta.';
+        const e = checarPin(); if (e) return e;
         r.descontoAutorizado = Number(r.desconto);
         setTimeout(() => { const erro = confirmarRascunho(); if (erro) avisar(erro, true); }, 0);
         return null;
@@ -2926,7 +3004,7 @@ const ACOES = {
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     avisar(`Planilha com ${db.clientes.length} cliente(s) baixada.`);
   },
-  exportar: () => { baixarJSON(db, `crm-di-italia-${hoje()}.json`); avisar('Cópia baixada.'); },
+  exportar: () => { baixarJSON(db, `crm-${semAcento(nomeLoja()).replace(/[^a-z0-9]+/g, '-')}-${hoje()}.json`); avisar('Cópia baixada.'); },
   arquivarPedidos: () => {
     const antigos = pedidosParaArquivar(); if (!antigos.length) return;
     confirmar('Arquivar pedidos antigos?', `${antigos.length} pedido(s) encerrados antes de ${dataBR(inicioArquivo())} serão <b>baixados num arquivo</b> e tirados do CRM. Guarde o arquivo. O Faturamento e os acertos continuam iguais.`, 'Baixar e arquivar', () => {
@@ -2939,6 +3017,20 @@ const ACOES = {
   importar: () => document.getElementById('arquivoImportar').click(),
   exemplo: () => confirmar('Recarregar exemplo?', 'Isso <b>substitui todos os dados atuais</b> pelos dados de exemplo. Baixe uma cópia antes se precisar.', 'Recarregar', () => {
     db = dadosDeExemplo(); salvar(); irPara('painel'); avisar('Dados de exemplo carregados.');
+  }),
+  // Restaurante novo: apaga TUDO (inclusive cardápio, categorias, bairros, cupons e configurações).
+  // Ficam só as formas de pagamento principais, os canais básicos e os turnos padrão, para começar a usar.
+  comecarDoZero: () => janelaPersonalizada('Começar do zero?', `<p class="largo" style="margin:0">Apaga <b>tudo</b> deste navegador, inclusive cardápio, categorias, complementos, bairros, cupons, senha e configurações. Baixe uma cópia antes se precisar.</p>
+      <div class="campo largo"><label for="zeroNome">Nome do novo restaurante <span class="obrig">*</span></label><input id="zeroNome" type="text" maxlength="60"></div>
+      <div class="campo largo"><label for="zeroCidade">Cidade - UF</label><input id="zeroCidade" type="text" maxlength="60" placeholder="Ex.: Niterói - RJ"></div>`, 'Apagar e começar', () => {
+    const nome = document.getElementById('zeroNome').value.trim().replace(/\s+/g, ' ');
+    if (!nome) return 'Digite o nome do restaurante.';
+    db = bancoVazio();
+    Object.assign(db.config, { nomeRestaurante: nome, cidade: document.getElementById('zeroCidade').value.trim(), nomeUsuario: '', rodapeComanda: 'Obrigado e volte sempre!', motivosCancelamento: [...CONFIG_PADRAO.motivosCancelamento] });
+    db.formas = formasIniciais(); db.canais = canaisIniciais().filter(c => c.nome !== 'Brendi'); db.turnos = turnosIniciais();
+    estado.rascunho = null; estado.selecionado = null; salvar(); atualizarMarca(); irPara('categorias');
+    avisar(`Pronto! Comece cadastrando as categorias e o cardápio do ${nome}.`);
+    return null;
   }),
   apagarTudo: () => confirmar('Apagar tudo?', 'Todos os clientes, reservas, pedidos, caixas, estoque, equipe e lançamentos serão apagados <b>deste navegador</b>. As configurações, os bairros, as formas de pagamento, as categorias, os complementos, os canais, os cupons e os turnos são mantidos.', 'Apagar tudo', () => {
     const cfg = db.config, bairros = db.bairros, formas = db.formas, categorias = db.categorias, grupos = db.grupos, canais = db.canais, cupons = db.cupons, turnos = db.turnos; db = bancoVazio(); db.canais = canais; db.cupons = cupons; db.turnos = turnos; db.config = cfg; db.bairros = bairros; db.formas = formas; db.categorias = categorias; db.grupos = grupos;
@@ -2981,16 +3073,26 @@ document.addEventListener('change', e => {
   const el = e.target;
   if (aoMudarMontador(el)) return;
   if (el.closest && el.closest('#formJanela') && el.tagName === 'SELECT') aplicarMostrarSe();
-  if (el.dataset.configCheck) { db.config[el.dataset.configCheck] = el.checked; salvar(); desenharMenu(); return; }
+  if (el.dataset.configCheck) {
+    if (['pinCancelar', 'pinDesconto'].includes(el.dataset.configCheck) && temPin() && !estado.pinLiberado) { el.checked = !el.checked; return; }
+    db.config[el.dataset.configCheck] = el.checked; salvar(); desenharMenu(); return;
+  }
   if (el.dataset.configTexto === 'pinGerente') {
     const v = el.value.trim();
-    if (v && !/^\d{4,8}$/.test(v)) { el.value = db.config.pinGerente || ''; return avisar('A senha deve ter de 4 a 8 números.', true); }
-    db.config.pinGerente = v; salvar(); return avisar(v ? 'Senha do gerente salva.' : 'Senha do gerente removida: nada mais pede senha.');
+    if (temPin() && !estado.pinLiberado) return;
+    if (!v) return;
+    if (!/^\d{4,8}$/.test(v)) { el.value = ''; return avisar('A senha deve ter de 4 a 8 números.', true); }
+    db.config.pinGerente = v; estado.pinLiberado = true; salvar(); renderizar(); return avisar('Senha do gerente salva. Guarde bem: sem ela não dá para mudar estas opções.');
+  }
+  if (el.dataset.configTexto) {
+    db.config[el.dataset.configTexto] = el.value.trim().replace(/\s+/g, ' '); salvar(); atualizarMarca(); return avisar('Salvo.');
   }
   if (el.dataset.configSel) { db.config[el.dataset.configSel] = el.value; salvar(); return avisar(el.value ? `Entregador padrão: ${nomePessoa(el.value)}.` : 'Sem entregador padrão.'); }
   if (el.dataset.configLista) {
-    const l = [...new Set(el.value.split('\n').map(x => x.trim().replace(/\s+/g, ' ')).filter(Boolean))].slice(0, 30);
-    db.config[el.dataset.configLista] = l; el.value = l.join('\n'); salvar(); return avisar('Lista salva.');
+    const vistos = new Set(), todos = el.value.split('\n').map(x => x.trim().replace(/\s+/g, ' ')).filter(x => x && !vistos.has(semAcento(x)) && vistos.add(semAcento(x)));
+    const l = todos.slice(0, 30);
+    db.config[el.dataset.configLista] = l; el.value = l.join('\n'); salvar();
+    return avisar(todos.length > 30 ? `Lista salva só com os 30 primeiros (${todos.length - 30} ficaram de fora).` : 'Lista salva.', todos.length > 30);
   }
   if (el.dataset.rascEnd === 'bairroId') {
     const r = rasc(); r.endereco.bairroId = el.value; aplicarBairro(r); renderizar(); return;
@@ -3027,6 +3129,7 @@ document.addEventListener('change', e => {
     else if (g === 'taxas' && v > 100) erro = 'A taxa deve ficar entre 0 e 100%.';
     else if (g === 'prazos' && (!Number.isInteger(v) || v > 365)) erro = 'O prazo deve ser um número inteiro de dias (0 a 365).';
     else if (g.startsWith('tempo') && (!Number.isInteger(v) || v > 600)) erro = 'Use um número inteiro de minutos (0 a 600).';
+    else if (g === 'descontoLivre' && temPin() && !estado.pinLiberado) { renderizar(); return; }
     else if (g === 'descontoLivre' && v > 100) erro = 'O desconto livre deve ficar entre 0 e 100%.';
     if (erro) { avisar(erro, true); renderizar(); return; }
     if (k) db.config[g][k] = v; else db.config[g] = v;
