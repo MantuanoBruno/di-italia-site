@@ -134,6 +134,7 @@ const origensRecebiveis = () => [...new Set([...db.formas.filter(x => x.recebive
 // e no fechamento a pessoa conta o que tem em cada forma. A diferença fica guardada no histórico.
 const caixaAberto = () => (db.caixas || []).find(c => !c.fechadoEm);
 const precisaAbrirCaixa = () => !!db.config.caixaObrigatorio && !caixaAberto();
+const LIMITE_CAIXA = 100000; // trava contra erro de digitação (ex.: 10000 no lugar de 100)
 const MSG_CAIXA_FECHADO = 'O caixa está fechado. Abra o caixa (menu Caixa do dia) para continuar.';
 const vendasDoCaixa = cx => db.vendas.filter(v => v.caixaId === cx.id);
 const somaMov = (cx, tipo) => soma((cx.movimentos || []).filter(m => m.tipo === tipo), m => m.valor);
@@ -563,6 +564,7 @@ const ENT = {
       const de = item.nome, para = d.nome;
       db.vendas.forEach(v => { if (v.forma === de) v.forma = para; });
       db.pedidos.forEach(p => (p.pagamentos || []).forEach(x => { if (x.forma === de) x.forma = para; }));
+      db.recebiveis.forEach(r => { if (r.descricao && r.descricao.startsWith(de + ' · ')) r.descricao = para + r.descricao.slice(de.length); if (r.origem === de && d.origem === para) r.origem = para; });
       if (estado.rascunho) { if (estado.rascunho.forma === de) estado.rascunho.forma = para; if (estado.rascunho.forma2 === de) estado.rascunho.forma2 = para; }
     },
     depoisSalvar(x) {
@@ -584,6 +586,7 @@ const ENT = {
       { k: 'trocoInicial', label: 'Troco inicial na gaveta (R$)', tipo: 'number', min: 0, step: 0.01, obrig: true, padrao: () => Number(db.config.trocoInicial) || 0, ajuda: 'Conte o dinheiro que já está na gaveta antes de começar.' }
     ],
     validar(d, item) {
+      if (Number(d.trocoInicial) > LIMITE_CAIXA) return `O troco inicial parece alto demais (máximo ${brl(LIMITE_CAIXA)}). Confira o valor digitado.`;
       if (!item && caixaAberto()) return 'Já existe um caixa aberto. Feche o caixa atual antes de abrir outro.';
       if (!item) { d.abertoEm = new Date().toISOString(); d.data = hoje(); d.movimentos = []; d.fechadoEm = ''; }
     },
@@ -1250,7 +1253,7 @@ const PAGINAS = {
       topo = `<div class="kpis" style="margin-bottom:18px">
           ${kpi('Caixa aberto', horaDe(cx.abertoEm), `${dataBR(cx.data)} · ${esc(cx.responsavel)}`, 'destaque')}
           ${kpi('Vendido neste caixa', brl(vendido), `${vendasDoCaixa(cx).length} lançamento(s)`)}
-          ${kpi('Dinheiro na gaveta', din ? brl(din.esperado) : '—', `troco ${brl(cx.trocoInicial)} · sangrias ${brl(somaMov(cx, 'Sangria'))}`)}
+          ${kpi('Dinheiro na gaveta', db.config.fechamentoCego ? '•••' : din ? brl(din.esperado) : '—', `troco ${brl(cx.trocoInicial)} · sangrias ${brl(somaMov(cx, 'Sangria'))}`)}
           ${kpi('Pedidos no quadro', abertos, abertos ? 'ainda não finalizados' : 'nenhum em andamento', abertos ? 'alerta' : '')}
         </div>
         <div class="acoes-caixa">
@@ -1262,7 +1265,7 @@ const PAGINAS = {
         <div class="duas-colunas">
           <div><h2 class="h2-caixa">Por forma de pagamento</h2>${tabela(['Forma', '#Vendas', '#Vendido', '#Esperado'], linhas.map(l => `<tr><td><b>${esc(l.forma)}</b>${l.forma === nomeDinheiro() ? '<small>vendas + troco + reforços − sangrias</small>' : ''}</td><td class="num">${l.qtd}</td><td class="num">${brl(l.vendido)}</td><td class="num"><b>${db.config.fechamentoCego ? '•••' : brl(l.esperado)}</b></td></tr>`))}
             ${(() => { const fora = vendasDoCaixa(cx).filter(v => { const x = formaPorNome(v.forma); return x && !x.conferir; }); return fora.length ? `<p class="nota" style="margin-top:10px">Fora da conferência (pagos online ou repasses): ${brl(soma(fora, v => v.valor))} em ${fora.length} lançamento(s).</p>` : ''; })()}</div>
-          <div><h2 class="h2-caixa">Sangrias e reforços</h2>${tabela(['Hora', 'Tipo', 'Motivo', '#Valor'], (cx.movimentos || []).map(m => `<tr><td>${horaDe(m.em)}</td><td><span class="tag ${m.tipo === 'Sangria' ? 'ruim' : 'ok'}">${m.tipo}</span></td><td>${esc(m.motivo)}</td><td class="num">${m.tipo === 'Sangria' ? '− ' : ''}${brl(m.valor)}</td></tr>`), 'Nenhuma retirada ou reforço.')}</div>
+          <div><h2 class="h2-caixa">Sangrias e reforços</h2>${tabela(['Hora', 'Tipo', 'Motivo', '#Valor', ''], (cx.movimentos || []).map(m => `<tr><td>${horaDe(m.em)}</td><td><span class="tag ${m.tipo === 'Sangria' ? 'ruim' : 'ok'}">${m.tipo}</span></td><td>${esc(m.motivo)}</td><td class="num">${m.tipo === 'Sangria' ? '− ' : ''}${brl(m.valor)}</td><td class="acoes"><button class="btn-icone" data-acao="excluirMov" data-id="${m.id}" title="Apagar (lançado errado)" aria-label="Apagar ${m.tipo.toLowerCase()}">✕</button></td></tr>`), 'Nenhuma retirada ou reforço.')}</div>
         </div>`;
     } else {
       const ult = [...db.caixas].sort((a, b) => b.abertoEm.localeCompare(a.abertoEm))[0];
@@ -1578,7 +1581,7 @@ function caixaHTML(cx) {
     L('Vendido', brl(fechado ? cx.vendido : soma(vendasDoCaixa(cx), v => v.valor))) + '<hr>' +
     linhas.map(l => fechado
       ? `<b>${esc(l.forma)}</b>` + L('&nbsp;Esperado', brl(l.esperado)) + L('&nbsp;Contado', brl((cx.contado || {})[l.forma])) + L('&nbsp;Diferença', brl(diferencaForma(cx, l.forma)))
-      : L(esc(l.forma), brl(l.esperado))).join('') +
+      : L(esc(l.forma), db.config.fechamentoCego ? '•••' : brl(l.esperado))).join('') +
     (fechado ? `<hr><div class="l grande"><span>RESULTADO</span><span>${brl(diferencaCaixa(cx))}</span></div>` : '') +
     (cx.obs ? `<hr><b>OBS:</b> ${esc(cx.obs)}` : '') + '<hr><br><br>______________________<br>Assinatura';
 }
@@ -1656,7 +1659,8 @@ function pedirTexto(titulo, rotulo, textoOk, acao) {
 // O "carrinho" do Novo pedido, no painel da direita.
 function carrinhoHTML(r) {
   calcularTotais(r);
-  const formas = formasDoTipo(r.tipo);
+  // Na edição, a forma já usada continua na lista mesmo se foi desativada depois.
+  const formas = [...new Set([...formasDoTipo(r.tipo), ...(r.editandoId ? [r.forma, r.forma2].filter(Boolean) : [])])];
   const campo = (rotulo, html, cls = '') => `<div class="campo ${cls}"><label>${rotulo}</label>${html}</div>`;
   const inp = (k, tipo = 'text', extra = '') => `<input type="${tipo}" data-rasc="${k}" value="${tipo === 'number' && !Number(r[k]) ? '' : esc(r[k] ?? '')}" ${extra.includes('placeholder') ? '' : `placeholder="${tipo === 'number' ? '0,00' : ''}"`} ${tipo === 'number' ? 'min="0" step="0.01" inputmode="decimal"' : ''} ${extra}>`;
   return `
@@ -2220,15 +2224,16 @@ const ACOES = {
     const tipo = el.dataset.tipo, sangria = tipo === 'Sangria';
     const din = esperadoCaixa(cx).find(l => l.forma === nomeDinheiro());
     janelaPersonalizada(sangria ? 'Sangria (retirar dinheiro do caixa)' : 'Reforço (colocar troco no caixa)',
-      `<div class="grade-2">
+      `<div class="grade-2 grade-1-celular">
         <div class="campo"><label for="movValor">Valor (R$) <span class="obrig">*</span></label><input id="movValor" type="number" min="0.01" step="0.01"></div>
         <div class="campo"><label for="movMotivo">Motivo <span class="obrig">*</span></label><input id="movMotivo" type="text" placeholder="${sangria ? 'Ex.: depósito, pagamento do gás, acerto do entregador' : 'Ex.: troco extra'}"></div>
       </div>${sangria && din && !db.config.fechamentoCego ? `<p class="ajuda" style="margin:6px 0 0">Dinheiro esperado na gaveta agora: <b>${brl(din.esperado)}</b>.</p>` : ''}`,
       sangria ? 'Registrar sangria' : 'Registrar reforço', () => {
         const valor = valorCampo('movValor'), motivo = document.getElementById('movMotivo').value.trim();
         if (!(valor > 0)) return 'Digite um valor maior que zero.';
+        if (valor > LIMITE_CAIXA) return `Valor alto demais (máximo ${brl(LIMITE_CAIXA)}). Confira o valor digitado.`;
         if (!motivo) return 'Escreva o motivo.';
-        if (sangria && din && valor > din.esperado + 0.005) return `Não há ${brl(valor)} em dinheiro no caixa (esperado: ${brl(din.esperado)}).`;
+        if (sangria && din && valor > din.esperado + 0.005) return db.config.fechamentoCego ? 'Esse valor é maior que o dinheiro que deveria estar no caixa.' : `Não há ${brl(valor)} em dinheiro no caixa (esperado: ${brl(din.esperado)}).`;
         cx.movimentos.push({ id: novoId(), tipo, valor, motivo, em: new Date().toISOString() });
         salvar(); renderizar(); avisar(`${tipo} de ${brl(valor)} registrada.`);
       });
@@ -2239,7 +2244,7 @@ const ACOES = {
     const abertos = db.pedidos.filter(pedidoAberto).length;
     janelaPersonalizada('Fechar caixa',
       (abertos ? `<p class="nota alerta" style="margin-bottom:12px">⚠ Há <b>${abertos} pedido(s)</b> no quadro ainda não finalizados. Eles entram no próximo caixa quando forem finalizados.</p>` : '') +
-      `<p style="margin:0 0 10px;font-size:13px;color:var(--tinta-2)">${cego ? 'Conte o que tem em cada forma e digite abaixo. O sistema mostra a diferença depois de fechar.' : 'Conte o que tem em cada forma e digite abaixo. O valor esperado aparece ao lado.'}</p>
+      `<p style="margin:0 0 10px;font-size:13px;color:var(--tinta-2)">${cego ? 'Conte o que tem em cada forma e digite abaixo. O sistema mostra a diferença depois de fechar.' : 'Conte o que tem em cada forma e digite abaixo. O valor esperado aparece ao lado.'} No <b>${esc(nomeDinheiro())}</b>, conte a gaveta inteira, <b>com o troco inicial</b> (${brl(cx.trocoInicial)}).</p>
       <div class="grade-2">${linhas.map((l, i) => `<div class="campo"><label for="cont-${i}">${esc(l.forma)} <span class="obrig">*</span>${cego ? '' : ` <small style="font-weight:400">esperado ${brl(l.esperado)}</small>`}</label><input id="cont-${i}" type="number" min="0" step="0.01"></div>`).join('')}</div>
       <div class="grade-2">
         <div class="campo"><label for="cxResp">Quem está fechando <span class="obrig">*</span></label><input id="cxResp" type="text" value="${esc(cx.responsavel)}"></div>
@@ -2250,6 +2255,7 @@ const ACOES = {
         for (const [i, l] of linhas.entries()) {
           const v = valorCampo('cont-' + i);
           if (!Number.isFinite(v) || v < 0) { document.getElementById('cont-' + i).focus(); return `Digite o valor contado em "${l.forma}" (0 se não tiver nada).`; }
+          if (v > LIMITE_CAIXA * 10) { document.getElementById('cont-' + i).focus(); return `O valor contado em "${l.forma}" parece alto demais. Confira o que foi digitado.`; }
           contado[l.forma] = v; esperado[l.forma] = l.esperado;
         }
         const resp = document.getElementById('cxResp').value.trim();
@@ -2258,14 +2264,21 @@ const ACOES = {
         estado.selecionado = { tipo: 'caixas', id: cx.id };
         salvar(); renderizar();
         const d = diferencaCaixa(cx);
-        avisar('Caixa fechado. ' + txtDiferenca(d) + '.', d < -0.005);
+        const dd = diferencaForma(cx, nomeDinheiro());
+        avisar('Caixa fechado. ' + txtDiferenca(d) + (Math.abs(dd - d) >= 0.005 ? ` (no ${nomeDinheiro()}: ${txtDiferenca(dd).toLowerCase()})` : '') + '. Veja a conferência ao lado.', d < -0.005 || dd < -0.005);
       });
+  },
+  excluirMov: el => {
+    const cx = caixaAberto(), m = cx && (cx.movimentos || []).find(x => x.id === el.dataset.id); if (!m) return;
+    confirmar(`Apagar ${m.tipo.toLowerCase()}?`, `${m.tipo} de ${brl(m.valor)} (${esc(m.motivo)}) sai do caixa. Use só se foi lançada errado.`, 'Apagar', () => {
+      cx.movimentos = cx.movimentos.filter(x => x !== m); salvar(); renderizar(); avisar(`${m.tipo} apagada.`);
+    });
   },
   reabrirCaixa: el => {
     const cx = buscarPor('caixas', el.dataset.id); if (!cx || !cx.fechadoEm) return;
     if (caixaAberto()) return avisar('Já existe um caixa aberto. Feche-o antes de reabrir outro.', true);
     confirmar('Reabrir caixa?', `O caixa de ${dataBR(cx.data)} volta a ficar aberto e a conferência feita no fechamento é descartada.`, 'Reabrir', () => {
-      cx.fechadoEm = ''; cx.contado = {}; cx.esperado = {}; cx.responsavelFechamento = '';
+      cx.fechadoEm = ''; cx.contado = {}; cx.esperado = {}; cx.responsavelFechamento = ''; cx.obs = ''; delete cx.vendido;
       estado.selecionado = null; salvar(); renderizar(); avisar('Caixa reaberto.');
     });
   },
@@ -2325,7 +2338,7 @@ document.addEventListener('input', e => {
 });
 document.addEventListener('change', e => {
   const el = e.target;
-  if (el.dataset.configCheck) { db.config[el.dataset.configCheck] = el.checked; salvar(); return; }
+  if (el.dataset.configCheck) { db.config[el.dataset.configCheck] = el.checked; salvar(); desenharMenu(); return; }
   if (el.dataset.rascEnd === 'bairroId') {
     const r = rasc(); r.endereco.bairroId = el.value; aplicarBairro(r); renderizar(); return;
   }

@@ -540,3 +540,4 @@ a.btn-ver, a.btn-sec, a.btn-pri { text-decoration: none; }
 .caixa-fechada p { color: var(--tinta-2); font-size: 13px; }
 tr.sel td { background: var(--ouro-claro); }
 @media (max-width: 700px) { .acoes-caixa .btn-pri { margin-left: 0; } }
+@media (max-width: 600px) { .grade-1-celular { grid-template-columns: 1fr; } }
