@@ -74,7 +74,8 @@ const ICONES = {
   pedidos: '<path d="M5 8h14l-1.2 11.2a2 2 0 0 1-2 1.8H8.2a2 2 0 0 1-2-1.8z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/>',
   mapa: '<path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/>',
   moto: '<circle cx="6" cy="17" r="3"/><circle cx="18" cy="17" r="3"/><path d="M9 17h6l-2-6h-3M13 11l2-4h3M15 7h-2"/>',
-  relatorio: '<rect x="4" y="3" width="16" height="18" rx="2.5"/><path d="M8 8h8M8 12h8M8 16h5"/>'
+  relatorio: '<rect x="4" y="3" width="16" height="18" rx="2.5"/><path d="M8 8h8M8 12h8M8 16h5"/>',
+  cartao: '<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 9.5h19M6 15h3M12 15h2"/>'
 };
 function ico(nome) {
   return `<span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONES[nome] || ''}</svg></span>`;
@@ -90,10 +91,8 @@ const UNIDADES = ['kg', 'g', 'L', 'ml', 'un', 'cx', 'pct', 'garrafa'];
 const STATUS_RESERVA = ['Pendente', 'Confirmada', 'Concluída', 'Cancelada'];
 const TIPOS_FALTA = ['Falta', 'Falta justificada', 'Atraso', 'Saída antecipada'];
 const CANAIS = ['Salão', 'Balcão', 'Delivery próprio', 'iFood', '99Food'];
-const FORMAS = ['Dinheiro', 'Pix', 'Débito', 'Crédito', 'Repasse iFood', 'Repasse 99Food'];
-const ORIGENS = ['Maquininha', 'iFood', '99Food'];
 const classeOrigem = o => 'orig-' + semAcento(o).replace(/[^a-z0-9]/g, '');
-const siglaOrigem = o => ({ Maquininha: 'POS', iFood: 'iF', '99Food': '99' }[o] || '•');
+const siglaOrigem = o => ({ Maquininha: 'POS', iFood: 'iF', '99Food': '99' }[o] || String(o || '•').slice(0, 2));
 
 // Pedidos: tipos e situações. As 4 primeiras situações são as colunas do quadro.
 const TIPOS_PEDIDO = ['Balcão', 'Delivery', 'iFood', '99Food'];
@@ -101,6 +100,33 @@ const COLUNAS_PEDIDO = ['Em preparo', 'Pronto', 'Saiu para entrega', 'Entregue']
 const STATUS_PEDIDO = [...COLUNAS_PEDIDO, 'Finalizado', 'Cancelado'];
 const clsStatusPedido = s => ({ 'Em preparo': 'atencao', Pronto: 'ok', 'Saiu para entrega': 'neutro', Entregue: 'ok', Finalizado: 'neutro', Cancelado: 'ruim' }[s] || 'neutro');
 const classeTipo = t => 'tipo-' + semAcento(t).replace(/[^a-z0-9]/g, '');
+
+// Formas de pagamento: cada restaurante monta a sua lista (menu Financeiro > Formas de pagamento).
+// usos = em quais tipos de pedido a forma aparece; recebivel = o dinheiro cai depois na conta
+// (gera um pagamento a receber com prazo e taxa); conferir = entra na conferência do fechamento do caixa.
+const USOS_FORMA = ['Balcão', 'Delivery', 'iFood', '99Food'];
+function formasIniciais(cfg = CONFIG_PADRAO) {
+  const p = Object.assign({}, CONFIG_PADRAO.prazos, cfg.prazos), t = Object.assign({}, CONFIG_PADRAO.taxas, cfg.taxas);
+  const forma = (nome, o = {}) => ({ id: novoId(), nome, ativo: true, dinheiro: false, recebivel: false, origem: '', prazo: 0, taxa: 0, conferir: true, usos: ['Balcão', 'Delivery'], ...o });
+  return [
+    forma('Dinheiro', { dinheiro: true }),
+    forma('Pix'),
+    forma('Débito', { recebivel: true, origem: 'Maquininha', prazo: p.debito, taxa: t.debito }),
+    forma('Crédito', { recebivel: true, origem: 'Maquininha', prazo: p.credito, taxa: t.credito }),
+    forma('Vale-refeição', { ativo: false, recebivel: true, origem: 'Vale-refeição', prazo: 30, taxa: 6 }),
+    forma('Pago online', { usos: ['Delivery'], conferir: false }),
+    forma('Repasse iFood', { recebivel: true, origem: 'iFood', prazo: p.ifood, taxa: t.ifood, usos: ['iFood'], conferir: false }),
+    forma('Repasse 99Food', { recebivel: true, origem: '99Food', prazo: p.food99, taxa: t.food99, usos: ['99Food'], conferir: false })
+  ];
+}
+const formaPorNome = nome => db.formas.find(x => x.nome === nome);
+// "Dinheiro" é a forma marcada como dinheiro (usada no troco, no caixa e no acerto do entregador).
+const ehDinheiro = nome => { const x = formaPorNome(nome); return x ? !!x.dinheiro : nome === 'Dinheiro'; };
+const formasAtivas = () => db.formas.filter(x => x.ativo);
+const nomesFormas = () => formasAtivas().map(x => x.nome);
+const somaDinheiro = pagamentos => soma((pagamentos || []).filter(x => ehDinheiro(x.forma)), x => x.valor);
+// Origens dos pagamentos a receber: as das formas, mais as que já existem nos lançamentos.
+const origensRecebiveis = () => [...new Set([...db.formas.filter(x => x.recebivel).map(x => x.origem || x.nome), ...db.recebiveis.map(r => r.origem)])].filter(Boolean);
 
 const NOVO_CLIENTE = '__novo__'; // valor especial do select de clientes na reserva
 
@@ -129,7 +155,7 @@ const CONFIG_PADRAO = {
 /* ---------- 4. Banco de dados no navegador ---------- */
 let db;
 function bancoVazio() {
-  return { versao: 2, clientes: [], reservas: [], cardapio: [], estoque: [], equipe: [], faltas: [], vendas: [], recebiveis: [], bairros: [], pedidos: [], acertos: [], config: structuredClone(CONFIG_PADRAO) };
+  return { versao: 3, clientes: [], reservas: [], cardapio: [], estoque: [], equipe: [], faltas: [], vendas: [], recebiveis: [], bairros: [], pedidos: [], acertos: [], formas: [], config: structuredClone(CONFIG_PADRAO) };
 }
 function carregar() {
   try {
@@ -142,7 +168,9 @@ function carregar() {
       // Dados de antes dos pedidos (versão 1): ganham os bairros do Saipos como ponto de partida.
       if (!Array.isArray(salvo.bairros)) db.bairros = bairrosIniciais();
       if (!Number.isInteger(db.config.proximoNumero) || db.config.proximoNumero < 1) { db.config.proximoNumero = 1; db.config.dataNumero = ''; }
-      db.versao = 2;
+      // Dados de antes das formas configuráveis (versão 2): os prazos e taxas das Configurações viram as formas iniciais.
+      if (!Array.isArray(salvo.formas) || !salvo.formas.length) db.formas = formasIniciais(db.config);
+      db.versao = 3;
       return;
     }
   } catch (e) { console.warn('Não foi possível ler os dados salvos', e); }
@@ -157,14 +185,12 @@ const buscarPor = (lista, id) => db[lista].find(x => x.id === id);
 
 /* ---------- 5. Regras de negócio ---------- */
 
-// Uma venda no crédito, débito, iFood ou 99 vira um "pagamento a receber".
+// Uma venda numa forma "que cai depois" (crédito, débito, iFood, vale...) vira um "pagamento a receber".
+// O prazo e a taxa vêm do cadastro da forma de pagamento.
 function regraRecebivel(venda) {
-  const c = db.config;
-  if (venda.forma === 'Crédito') return { origem: 'Maquininha', tipo: 'Crédito', prazo: c.prazos.credito, taxa: c.taxas.credito };
-  if (venda.forma === 'Débito') return { origem: 'Maquininha', tipo: 'Débito', prazo: c.prazos.debito, taxa: c.taxas.debito };
-  if (venda.forma === 'Repasse iFood') return { origem: 'iFood', tipo: 'Repasse', prazo: c.prazos.ifood, taxa: c.taxas.ifood };
-  if (venda.forma === 'Repasse 99Food') return { origem: '99Food', tipo: 'Repasse', prazo: c.prazos.food99, taxa: c.taxas.food99 };
-  return null; // dinheiro e pix entram na hora
+  const x = formaPorNome(venda.forma);
+  if (!x || !x.recebivel) return null; // dinheiro, pix etc. entram na hora
+  return { origem: x.origem || x.nome, tipo: x.nome, prazo: x.prazo, taxa: x.taxa };
 }
 function sincronizarRecebivel(venda) {
   const existente = db.recebiveis.find(r => r.vendaId === venda.id);
@@ -246,8 +272,11 @@ function etapaAnterior(p) {
 const rotuloAvancar = st => ({ Pronto: 'Marcar como pronto', 'Saiu para entrega': 'Saiu para entrega', Entregue: 'Marcar como entregue', Finalizado: 'Finalizar pedido' }[st] || st);
 const podeCancelar = p => p.status === 'Em preparo' || p.status === 'Pronto';
 
-// Formas de pagamento que cada tipo de pedido aceita.
-const formasDoTipo = t => (t === 'iFood' ? ['Repasse iFood'] : t === '99Food' ? ['Repasse 99Food'] : ['Dinheiro', 'Pix', 'Débito', 'Crédito']);
+// Formas de pagamento que cada tipo de pedido aceita (marcadas em "Aparece em" no cadastro da forma).
+function formasDoTipo(t) {
+  const l = formasAtivas().filter(x => (x.usos || []).includes(t)).map(x => x.nome);
+  return l.length ? l : (nomesFormas().length ? nomesFormas() : ['Dinheiro']);
+}
 // Tipos que a tela "Novo pedido" oferece.
 const TIPOS_NOVO_PEDIDO = TIPOS_PEDIDO;
 // Rascunho = o pedido sendo montado, antes de confirmar. Fica só na memória da tela.
@@ -420,7 +449,7 @@ const ENT = {
       { k: 'data', label: 'Data', tipo: 'date', obrig: true, padrao: hoje },
       { k: 'valor', label: 'Valor (R$)', tipo: 'number', obrig: true, min: 0.01, step: 0.01 },
       { k: 'canal', label: 'Canal de venda', tipo: 'select', opcoes: CANAIS, obrig: true },
-      { k: 'forma', label: 'Forma de pagamento', tipo: 'select', opcoes: FORMAS, obrig: true, ajuda: 'Crédito, débito, iFood e 99 geram um pagamento a receber automaticamente.' },
+      { k: 'forma', label: 'Forma de pagamento', tipo: 'select', opcoes: item => [...new Set([...nomesFormas(), ...(item && item.forma ? [item.forma] : [])])], obrig: true, ajuda: 'Formas que "caem depois" (crédito, débito, iFood...) geram um pagamento a receber automaticamente.' },
       { k: 'obs', label: 'Observação', tipo: 'text', largo: true, ajuda: 'Ex.: fechamento do caixa do jantar.' }
     ],
     validar(d) {
@@ -463,6 +492,47 @@ const ENT = {
     },
     texto: b => b.nome
   },
+  formas: {
+    nome: 'forma de pagamento', artigo: 'Nova',
+    campos: [
+      { k: 'nome', label: 'Nome', tipo: 'text', obrig: true, largo: true, ajuda: 'Ex.: Alelo, Pix da loja, Cartão na entrega, Fiado.' },
+      { k: 'ativo', label: 'Ativa (aparece nos pedidos e no faturamento)', tipo: 'checkbox', padrao: () => true },
+      { k: 'usos', label: 'Aparece nos pedidos do tipo', tipo: 'multi', opcoes: USOS_FORMA, padrao: () => ['Balcão', 'Delivery'], ajuda: 'Desmarque tudo para usar só em "Lançar faturamento".' },
+      { k: 'recebivel', label: 'O dinheiro cai depois na conta (gera um pagamento a receber)', tipo: 'checkbox' },
+      { k: 'origem', label: 'Quem paga', tipo: 'text', ajuda: 'Só para formas que caem depois. Ex.: Maquininha, iFood, Alelo.' },
+      { k: 'prazo', label: 'Dias para cair na conta', tipo: 'number', min: 0, step: 1, padrao: () => 0 },
+      { k: 'taxa', label: 'Taxa cobrada (%)', tipo: 'number', min: 0, step: 0.01, padrao: () => 0 },
+      { k: 'conferir', label: 'Conferir no fechamento do caixa', tipo: 'checkbox', padrao: () => true }
+    ],
+    validar(d, item) {
+      d.nome = d.nome.replace(/\s+/g, ' ');
+      d.prazo = Number(d.prazo) || 0; d.taxa = Number(d.taxa) || 0;
+      if (db.formas.some(x => x.id !== item?.id && semAcento(x.nome).trim() === semAcento(d.nome).trim())) return 'Já existe uma forma de pagamento com esse nome.';
+      if (!Number.isInteger(d.prazo) || d.prazo > 365) return 'O prazo deve ser um número inteiro de dias (0 a 365).';
+      if (d.taxa > 100) return 'A taxa deve ficar entre 0 e 100%.';
+      if (d.recebivel && !d.origem) d.origem = d.nome;
+      if (!d.recebivel) { d.origem = ''; d.prazo = 0; d.taxa = 0; }
+    },
+    // Renomear a forma atualiza os lançamentos e pedidos que já usavam o nome antigo.
+    depoisValidar(d, item) {
+      if (!item || item.nome === d.nome) return;
+      const de = item.nome, para = d.nome;
+      db.vendas.forEach(v => { if (v.forma === de) v.forma = para; });
+      db.pedidos.forEach(p => (p.pagamentos || []).forEach(x => { if (x.forma === de) x.forma = para; }));
+      if (estado.rascunho) { if (estado.rascunho.forma === de) estado.rascunho.forma = para; if (estado.rascunho.forma2 === de) estado.rascunho.forma2 = para; }
+    },
+    depoisSalvar(x) {
+      if (x.dinheiro === undefined) x.dinheiro = false;
+      // Prazo ou taxa mudaram: os pagamentos a receber ainda não recebidos dessa forma são recalculados.
+      db.vendas.filter(v => v.forma === x.nome).forEach(sincronizarRecebivel);
+    },
+    podeExcluir: x => (x.dinheiro ? 'A forma "Dinheiro" não pode ser excluída: ela é usada no troco e no caixa. Se o restaurante não aceita dinheiro, desmarque "Ativa".' : ''),
+    avisoExcluir: x => {
+      const n = db.vendas.filter(v => v.forma === x.nome).length;
+      return `${n ? `${n} lançamento(s) antigos com essa forma continuam no histórico. ` : ''}Dica: edite e desmarque "Ativa" para só esconder.`;
+    },
+    texto: x => [x.nome, x.origem, (x.usos || []).join(' ')].join(' ')
+  },
   pedidos: {
     nome: 'pedido', artigo: 'Novo',
     campos: [], // pedidos têm tela própria ("Novo pedido"); aqui fica só a busca
@@ -471,7 +541,7 @@ const ENT = {
   recebiveis: {
     nome: 'pagamento a receber', artigo: 'Novo',
     campos: [
-      { k: 'origem', label: 'Origem', tipo: 'select', opcoes: ORIGENS, obrig: true },
+      { k: 'origem', label: 'Origem', tipo: 'select', opcoes: item => [...new Set([...origensRecebiveis(), ...(item && item.origem ? [item.origem] : [])])], obrig: true },
       { k: 'dataPrevista', label: 'Previsão de cair na conta', tipo: 'date', obrig: true },
       { k: 'valor', label: 'Valor líquido (R$)', tipo: 'number', obrig: true, min: 0.01, step: 0.01, ajuda: 'O que vai cair de fato, já sem a taxa.' },
       { k: 'descricao', label: 'Descrição', tipo: 'text', largo: true },
@@ -522,7 +592,8 @@ const MENU = [
   ['faltas', 'Faltas e atrasos', 'faltas'],
   ['Financeiro'],
   ['faturamento', 'Faturamento', 'faturamento'],
-  ['recebiveis', 'A receber', 'recebiveis', () => pendentes().filter(r => r.dataPrevista < hoje()).length || '']
+  ['recebiveis', 'A receber', 'recebiveis', () => pendentes().filter(r => r.dataPrevista < hoje()).length || ''],
+  ['formas', 'Formas de pagamento', 'cartao']
 ];
 function desenharMenu() {
   document.getElementById('menu').innerHTML = MENU.map(m => {
@@ -906,7 +977,7 @@ const PAGINAS = {
       </div>
       <div class="duas-colunas" style="margin-bottom:18px">
         <div class="caixa"><h3>Por canal</h3>${doMes.length ? barrasH(agrupar(doMes, 'canal', v => v.valor, CANAIS)) : '<p class="vazio">Sem vendas.</p>'}</div>
-        <div class="caixa"><h3>Por forma de pagamento</h3>${doMes.length ? barrasH(agrupar(doMes, 'forma', v => v.valor, FORMAS)) : '<p class="vazio">Sem vendas.</p>'}</div>
+        <div class="caixa"><h3>Por forma de pagamento</h3>${doMes.length ? barrasH(agrupar(doMes, 'forma', v => v.valor)) : '<p class="vazio">Sem vendas.</p>'}</div>
       </div>` +
       tabela(['Data', 'Canal', 'Forma', '#Valor', 'Recebimento', 'Obs.', ''], linhas, 'Nenhum lançamento nesse mês.');
   },
@@ -933,16 +1004,16 @@ const PAGINAS = {
           ${botoesLinha('recebiveis', r.id)}</td></tr>`;
     });
     return tituloPagina('Pagamentos a receber', 'O que ainda vai cair na conta: maquininhas, iFood e 99Food.', botaoNovo('recebiveis', 'Adicionar manualmente')) +
-      `<p class="nota">💡 Cada lançamento de faturamento no crédito, débito, iFood ou 99 cria aqui um pagamento a receber, com o prazo e a taxa definidos em <button class="link" style="color:inherit;text-decoration:underline" data-acao="ir" data-pagina="configuracoes">Configurações</button>. Quando o dinheiro cair na conta, clique em <b>Caiu</b>.</p>
+      `<p class="nota">💡 Cada venda numa forma que "cai depois" (crédito, débito, iFood, 99...) cria aqui um pagamento a receber, com o prazo e a taxa definidos em <button class="link" style="color:inherit;text-decoration:underline" data-acao="ir" data-pagina="formas">Formas de pagamento</button>. Quando o dinheiro cair na conta, clique em <b>Caiu</b>.</p>
       <div class="kpis" style="margin-bottom:18px">
         ${kpi('Total a receber', brl(soma(pend, r => r.valor)), `${pend.length} pagamento(s)`, 'destaque')}
         ${kpi('Atrasados', brl(soma(atrasados, r => r.valor)), `${atrasados.length} já deveriam ter caído`, atrasados.length ? 'alerta' : '')}
         ${kpi('Próximos 7 dias', brl(soma(prox7, r => r.valor)), `${prox7.length} pagamento(s)`)}
-        ${ORIGENS.map(o => kpi(o, brl(soma(pend.filter(r => r.origem === o), r => r.valor)), 'pendente')).join('')}
+        ${origensRecebiveis().filter(o => pend.some(r => r.origem === o)).slice(0, 4).map(o => kpi(o, brl(soma(pend.filter(r => r.origem === o), r => r.valor)), 'pendente')).join('')}
       </div>
       <div class="filtros">
         <div class="abas">${[['pendentes', 'Pendentes'], ['atrasados', 'Atrasados'], ['recebidos', 'Recebidos'], ['todos', 'Todos']].map(([k, t]) => `<button class="${sit === k ? 'ativo' : ''}" data-acao="filtro" data-chave="recSit" data-valor="${k}">${t}</button>`).join('')}</div>
-        <label>Origem <select data-filtro="recOrigem"><option value="">Todas</option>${ORIGENS.map(o => `<option ${o === origem ? 'selected' : ''}>${o}</option>`).join('')}</select></label>
+        <label>Origem <select data-filtro="recOrigem"><option value="">Todas</option>${origensRecebiveis().map(o => `<option ${o === origem ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select></label>
         ${sit !== 'recebidos' && lista.some(r => !r.recebido && r.dataPrevista <= h) ? `<button class="btn-ver" data-acao="receberVencidos">${ico('ok')} Marcar vencidos da lista como recebidos</button>` : ''}
       </div>` +
       tabela(['Origem', 'Previsão', '#Bruto', '#Líquido', 'Situação', ''], linhas, 'Nada a receber nesse filtro.') +
@@ -1109,23 +1180,28 @@ const PAGINAS = {
       tabela(['Bairro', '#Taxa do cliente', '#Entregador recebe', 'Situação', ''], linhas, 'Cadastre os bairros atendidos no botão acima.');
   },
 
+  formas() {
+    const lista = filtrarBusca('formas', [...db.formas]);
+    const linhas = lista.map(x => `<tr>
+      <td><b>${esc(x.nome)}</b>${x.dinheiro ? '<small>usada no troco e no caixa</small>' : ''}</td>
+      <td>${(x.usos || []).length ? (x.usos || []).map(esc).join(', ') : '<small>só no faturamento</small>'}</td>
+      <td>${x.recebivel ? `${esc(x.origem || x.nome)}<small>cai em ${num(x.prazo)} dia(s) · taxa ${num(x.taxa)}%</small>` : 'Na hora'}</td>
+      <td>${x.conferir ? 'Sim' : 'Não'}</td>
+      <td>${x.ativo ? '<span class="tag ok">Ativa</span>' : '<span class="tag neutro">Desativada</span>'}</td>
+      <td class="acoes">${botoesLinha('formas', x.id)}</td></tr>`);
+    return tituloPagina('Formas de pagamento', 'As formas que o restaurante aceita, onde aparecem e quando o dinheiro cai na conta.', botaoNovo('formas', 'Nova forma')) +
+      `<p class="nota">💡 As formas mais comuns já vêm prontas. Crie as suas (ex.: Alelo, Cartão na entrega, Fiado) e desative as que o restaurante não usa. Os <b>prazos e taxas são exemplos</b>: confira no contrato da maquininha e dos aplicativos.</p>` +
+      tabela(['Forma', 'Aparece em', 'Recebimento', 'Confere no caixa', 'Situação', ''], linhas, 'Cadastre as formas de pagamento no botão acima.');
+  },
+
   configuracoes() {
     const c = db.config;
     const campo = (k, rotulo, v, extra = '') => `<div class="campo"><label for="cfg-${k}">${rotulo}</label><input id="cfg-${k}" type="number" min="0" step="0.01" data-config="${k}" value="${v}" ${extra}></div>`;
-    return tituloPagina('Configurações', 'Prazos, taxas, meta e cópia de segurança dos dados.') +
-      `<p class="nota">Os prazos e taxas abaixo são <b>exemplos</b>. Confira no contrato da maquininha, do iFood e da 99 e ajuste. Mudanças valem para os próximos lançamentos.</p>
-      <div class="config-grade">
-        <div class="caixa"><h3>Maquininha</h3>
-          ${campo('prazos.debito', 'Débito: dias para cair', c.prazos.debito, 'step="1"')}
-          ${campo('taxas.debito', 'Débito: taxa (%)', c.taxas.debito)}
-          ${campo('prazos.credito', 'Crédito: dias para cair', c.prazos.credito, 'step="1"')}
-          ${campo('taxas.credito', 'Crédito: taxa (%)', c.taxas.credito)}
-        </div>
-        <div class="caixa"><h3>Aplicativos de entrega</h3>
-          ${campo('prazos.ifood', 'iFood: dias para o repasse', c.prazos.ifood, 'step="1"')}
-          ${campo('taxas.ifood', 'iFood: taxa/comissão (%)', c.taxas.ifood)}
-          ${campo('prazos.food99', '99Food: dias para o repasse', c.prazos.food99, 'step="1"')}
-          ${campo('taxas.food99', '99Food: taxa/comissão (%)', c.taxas.food99)}
+    return tituloPagina('Configurações', 'Formas de pagamento, meta e cópia de segurança dos dados.') +
+      `<div class="config-grade">
+        <div class="caixa"><h3>Formas de pagamento</h3>
+          <p style="margin-top:0;color:var(--tinta-2);font-size:13px">${formasAtivas().length} forma(s) ativa(s): ${formasAtivas().map(x => esc(x.nome)).join(', ') || 'nenhuma'}. Os prazos e taxas da maquininha e dos aplicativos ficam no cadastro de cada forma.</p>
+          <button class="btn-ver" data-acao="ir" data-pagina="formas">Editar formas de pagamento</button>
         </div>
         <div class="caixa"><h3>Meta</h3>
           ${campo('metaMensal', 'Meta de faturamento mensal (R$)', c.metaMensal)}
@@ -1269,7 +1345,7 @@ function detalhePedido(p) {
       ${p.motivoAjuste && (Number(p.acrescimo) || Number(p.desconto)) ? `<div><small>Motivo: ${esc(p.motivoAjuste)}</small></div>` : ''}
       ${linhaTotal('Total', brl(p.total), 'total')}
       ${(p.pagamentos || []).map(x => linhaTotal(esc(x.forma), brl(x.valor))).join('')}
-      ${Number(p.trocoPara) ? linhaTotal('Troco para ' + brl(p.trocoPara), 'levar ' + brl(Number(p.trocoPara) - soma((p.pagamentos || []).filter(x => x.forma === 'Dinheiro'), x => x.valor))) : ''}
+      ${Number(p.trocoPara) ? linhaTotal('Troco para ' + brl(p.trocoPara), 'levar ' + brl(Number(p.trocoPara) - somaDinheiro(p.pagamentos))) : ''}
     </div>
     ${entregaPedidoHTML(p)}
     <h3>Linha do tempo</h3>
@@ -1285,7 +1361,7 @@ function linkWhatsTexto(tel, texto) {
 }
 function mensagemEntregador(p) {
   const c = p.clienteId && buscarPor('clientes', p.clienteId), e = p.endereco || (c && c.rua ? c : {});
-  const dinheiro = soma((p.pagamentos || []).filter(x => x.forma === 'Dinheiro'), x => x.valor);
+  const dinheiro = somaDinheiro(p.pagamentos);
   return [`*Pedido nº ${p.numero} · Di Itália*`, `Cliente: ${nomeDoPedido(p)}${c && c.telefone ? ' · ' + c.telefone : p.telefoneAvulso ? ' · ' + p.telefoneAvulso : ''}`,
     e.rua ? `Endereço: ${enderecoTexto(e)}` : '', e.referencia ? `Referência: ${e.referencia}` : '', e.rua ? `Mapa: ${linkMapa(e)}` : '',
     `Itens: ${(p.itens || []).map(i => `${num(i.qtd)}x ${i.nome}${i.obs ? ' (' + i.obs + ')' : ''}`).join(', ')}`,
@@ -1333,7 +1409,7 @@ function comandaHTML(p, via) {
     return cab + (p.itens || []).map(i => `<div class="item"><b>${num(i.qtd)}x ${esc(i.nome)}</b>${i.obs ? `<br>&nbsp;&nbsp;» ${esc(i.obs)}` : ''}</div>`).join('') +
       (p.obs ? `<hr><b>OBS:</b> ${esc(p.obs)}` : '') + `<hr><div class="c">${esc(nomeDoPedido(p))}</div>`;
   }
-  const dinheiro = soma((p.pagamentos || []).filter(x => x.forma === 'Dinheiro'), x => x.valor);
+  const dinheiro = somaDinheiro(p.pagamentos);
   return cab + `<b>${esc(nomeDoPedido(p))}</b><br>${esc((c && c.telefone) || p.telefoneAvulso || '')}` +
     (p.tipo === 'Delivery' ? `<br>${esc(enderecoTexto(e))}${e.referencia ? `<br>Ref.: ${esc(e.referencia)}` : ''}` : '') + '<hr>' +
     (p.itens || []).map(i => L(`${num(i.qtd)}x ${esc(i.nome)}${i.obs ? ` (${esc(i.obs)})` : ''}`, brl(i.preco * i.qtd))).join('') + '<hr>' +
@@ -1433,7 +1509,7 @@ function carrinhoHTML(r) {
         ${campo('Acréscimo (R$)', inp('acrescimo', 'number'))}
         ${campo('Motivo do desconto ou acréscimo', inp('motivoAjuste', 'text', 'placeholder="Obrigatório se houver desconto ou acréscimo"'), 'largo')}
         ${campo(r.forma2 ? 'Forma 1' : 'Forma de pagamento', `<select data-rasc="forma">${formas.map(x => `<option ${x === r.forma ? 'selected' : ''}>${x}</option>`).join('')}</select>`)}
-        ${r.forma === 'Dinheiro' || r.forma2 === 'Dinheiro' ? campo('Troco para (R$)', inp('trocoPara', 'number', 'placeholder="Ex.: 100"')) : ''}
+        ${ehDinheiro(r.forma) || ehDinheiro(r.forma2) ? campo('Troco para (R$)', inp('trocoPara', 'number', 'placeholder="Ex.: 100"')) : ''}
         ${r.forma2 ? campo('Forma 2', `<select data-rasc="forma2">${['', ...formas].map(x => `<option value="${x}" ${x === r.forma2 ? 'selected' : ''}>${x || '(não dividir)'}</option>`).join('')}</select>`) + campo('Valor na forma 2 (R$)', inp('valor2', 'number')) : ''}
         ${formas.length > 1 && !r.forma2 ? `<button class="link-novo largo" data-acao="dividirPagamento">+ Dividir em duas formas de pagamento</button>` : ''}
         ${campo('Observação do pedido', `<textarea data-rasc="obs" rows="2" placeholder="Ex.: entregar no portão de trás">${esc(r.obs)}</textarea>`, 'largo')}
@@ -1493,7 +1569,7 @@ function escolherClienteRasc(r, c) {
 function totaisCarrinhoHTML(r) {
   calcularTotais(r);
   const l = (a, b, cls = '') => `<div class="${cls}"><span>${a}</span><span>${b}</span></div>`;
-  const dinheiro = r.forma === 'Dinheiro' ? r.total - (r.forma2 ? Number(r.valor2) || 0 : 0) : r.forma2 === 'Dinheiro' ? Number(r.valor2) || 0 : 0;
+  const dinheiro = ehDinheiro(r.forma) ? r.total - (r.forma2 ? Number(r.valor2) || 0 : 0) : ehDinheiro(r.forma2) ? Number(r.valor2) || 0 : 0;
   return l(`Itens (${num(qtdItens(r))})`, brl(r.subtotal)) +
     (Number(r.taxaEntrega) ? l('Taxa de entrega', brl(r.taxaEntrega)) : '') +
     (Number(r.acrescimo) ? l('Acréscimo', brl(r.acrescimo)) : '') +
@@ -1529,7 +1605,7 @@ function confirmarRascunho() {
     if (!(v2 > 0) || v2 >= r.total) return 'O valor da forma 2 precisa ser maior que zero e menor que o total.';
     pagamentos = [{ forma: r.forma, valor: arred(r.total - v2) }, { forma: r.forma2, valor: v2 }];
   }
-  const emDinheiro = soma(pagamentos.filter(x => x.forma === 'Dinheiro'), x => x.valor);
+  const emDinheiro = somaDinheiro(pagamentos);
   if (Number(r.trocoPara) && !emDinheiro) r.trocoPara = 0;
   if (Number(r.trocoPara) && Number(r.trocoPara) < emDinheiro) return `O "troco para" (${brl(r.trocoPara)}) é menor que o valor em dinheiro (${brl(emDinheiro)}).`;
   const agora = new Date();
@@ -1633,7 +1709,7 @@ function renderizar() {
   desenharDetalhes();
   document.getElementById('btnNovoTopo').hidden = !TIPO_DA_PAGINA[estado.pagina] && estado.pagina !== 'pedidos';
 }
-const TIPO_DA_PAGINA = { bairros: 'bairros', clientes: 'clientes', reservas: 'reservas', cardapio: 'cardapio', estoque: 'estoque', equipe: 'equipe', faltas: 'faltas', faturamento: 'vendas', recebiveis: 'recebiveis', painel: 'vendas' };
+const TIPO_DA_PAGINA = { formas: 'formas', bairros: 'bairros', clientes: 'clientes', reservas: 'reservas', cardapio: 'cardapio', estoque: 'estoque', equipe: 'equipe', faltas: 'faltas', faturamento: 'vendas', recebiveis: 'recebiveis', painel: 'vendas' };
 
 /* ---------- 13. Formulário genérico (janela) ---------- */
 const janela = document.getElementById('janela');
@@ -1647,6 +1723,9 @@ function campoHTML(c, valor, item) {
   let input;
   if (c.tipo === 'checkbox') {
     return `<div class="campo check largo"><input type="checkbox" id="${id}" name="${c.k}" ${valor ? 'checked' : ''}><label for="${id}">${c.label}</label></div>`;
+  } else if (c.tipo === 'multi') {
+    const marcados = Array.isArray(valor) ? valor : [];
+    return `<fieldset class="campo largo multi"><legend>${c.label}</legend><div class="opcoes-multi">${c.opcoes.map((o, i) => `<label><input type="checkbox" name="${c.k}" value="${esc(o)}" id="${id}-${i}" ${marcados.includes(o) ? 'checked' : ''}> ${esc(o)}</label>`).join('')}</div>${ajuda}</fieldset>`;
   } else if (c.tipo === 'select') {
     const ops = (typeof c.opcoes === 'function' ? c.opcoes(item) : c.opcoes).map(o => Array.isArray(o) ? o : [o, o || '—']);
     input = `<select id="${id}" name="${c.k}" ${req}>${ops.map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(valor ?? '') ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
@@ -1682,6 +1761,7 @@ function abrirFormulario(tipo, item, valoresIniciais = {}, depoisDeSalvar = null
     const dados = {};
     for (const c of def.campos) {
       const el = form.elements[c.k];
+      if (c.tipo === 'multi') { dados[c.k] = [...form.querySelectorAll(`input[name="${c.k}"]:checked`)].map(i => i.value); continue; }
       if (c.tipo === 'checkbox') dados[c.k] = el.checked;
       else if (c.tipo === 'number') dados[c.k] = el.value === '' ? '' : arred(Number(el.value)); // 2 casas decimais
       else dados[c.k] = el.value.trim();
@@ -1780,7 +1860,7 @@ function calcularAcertos(de, ate) {
     const porEntrega = arred(soma(ps, p => p.valorEntregador));
     const diarias = pessoa.vinculo === 'Prestador de serviço' ? arred(dias.length * (Number(pessoa.valor) || 0)) : 0;
     // Dinheiro que o cliente do delivery pagou na mão do entregador.
-    const dinheiro = arred(soma(ps.filter(p => p.tipo === 'Delivery'), p => soma((p.pagamentos || []).filter(x => x.forma === 'Dinheiro'), x => x.valor)));
+    const dinheiro = arred(soma(ps.filter(p => p.tipo === 'Delivery'), p => somaDinheiro(p.pagamentos)));
     return { pessoa, pedidos: ps, entregas: ps.length, dias, porEntrega, diarias, dinheiro, total: arred(porEntrega + diarias - dinheiro), de, ate };
   }).sort((a, b) => b.entregas - a.entregas || a.pessoa.nome.localeCompare(b.pessoa.nome));
 }
@@ -1818,6 +1898,8 @@ const ACOES = {
     const tipo = el.dataset.tipo, item = buscarPor(tipo, el.dataset.id);
     if (!item) return;
     const def = ENT[tipo];
+    const bloqueio = def.podeExcluir && def.podeExcluir(item);
+    if (bloqueio) return avisar(bloqueio, true);
     const extra = def.avisoExcluir ? def.avisoExcluir(item) : '';
     const nome = item.nome || (tipo === 'reservas' ? `a reserva de ${nomeCliente(item.clienteId)} em ${dataBR(item.data)}` : tipo === 'faltas' ? `a ocorrência de ${nomePessoa(item.funcionarioId)} em ${dataBR(item.data)}` : tipo === 'vendas' ? `o lançamento de ${brl(item.valor)} em ${dataBR(item.data)}` : `o pagamento de ${brl(item.valor)}`);
     confirmar('Excluir?', `Tem certeza que deseja excluir <b>${esc(nome)}</b>? ${esc(extra)}<br><br>Essa ação não pode ser desfeita.`, 'Sim, excluir', () => {
@@ -1972,8 +2054,8 @@ const ACOES = {
   exemplo: () => confirmar('Recarregar exemplo?', 'Isso <b>substitui todos os dados atuais</b> pelos dados de exemplo. Baixe uma cópia antes se precisar.', 'Recarregar', () => {
     db = dadosDeExemplo(); salvar(); irPara('painel'); avisar('Dados de exemplo carregados.');
   }),
-  apagarTudo: () => confirmar('Apagar tudo?', 'Todos os clientes, reservas, pedidos, estoque, equipe e lançamentos serão apagados <b>deste navegador</b>. As configurações e os bairros são mantidos.', 'Apagar tudo', () => {
-    const cfg = db.config, bairros = db.bairros; db = bancoVazio(); db.config = cfg; db.bairros = bairros;
+  apagarTudo: () => confirmar('Apagar tudo?', 'Todos os clientes, reservas, pedidos, estoque, equipe e lançamentos serão apagados <b>deste navegador</b>. As configurações, os bairros e as formas de pagamento são mantidos.', 'Apagar tudo', () => {
+    const cfg = db.config, bairros = db.bairros, formas = db.formas; db = bancoVazio(); db.config = cfg; db.bairros = bairros; db.formas = formas;
     db.config.proximoNumero = 1; db.config.dataNumero = ''; estado.rascunho = null; estado.selecionado = null; salvar(); irPara('painel'); avisar('Dados apagados.');
   })
 };
@@ -2082,10 +2164,11 @@ function validarCopia(d) {
     pedidos: x => ehData(x.data) && ehNum(x.total) && ehNum(x.numero) && typeof x.criadoEm === 'string' && TIPOS_PEDIDO.includes(x.tipo) && STATUS_PEDIDO.includes(x.status) &&
       Array.isArray(x.itens) && x.itens.every(i => i && typeof i === 'object' && typeof i.nome === 'string' && ehNum(i.preco) && ehNum(i.qtd)) &&
       Array.isArray(x.pagamentos || []) && (x.pagamentos || []).every(pg => pg && typeof pg.forma === 'string' && ehNum(pg.valor)),
-    acertos: x => x.entregadorId && ehNum(x.total)
+    acertos: x => x.entregadorId && ehNum(x.total),
+    formas: x => typeof x.nome === 'string' && x.nome && Array.isArray(x.usos || []) && ehNum(x.prazo || 0) && ehNum(x.taxa || 0)
   };
   for (const [lista, ok] of Object.entries(regras)) {
-    if (d[lista] === undefined && ['bairros', 'pedidos', 'acertos'].includes(lista)) continue; // cópias antigas não têm
+    if (d[lista] === undefined && ['bairros', 'pedidos', 'acertos', 'formas'].includes(lista)) continue; // cópias antigas não têm
     if (!Array.isArray(d[lista])) throw new Error(`a lista "${lista}" está com formato inválido`);
     const i = d[lista].findIndex(x => !x || typeof x !== 'object' || !x.id || !ok(x));
     if (i >= 0) throw new Error(`registro ${i + 1} de "${lista}" está incompleto ou com data/valor inválido`);
@@ -2155,6 +2238,7 @@ function dadosDeExemplo() {
   ].map(([nome, telefone, email, aniversario, origem, preferencias]) => ({ id: id(), nome, telefone, email, aniversario, origem, preferencias }));
   d.clientes = clientes;
   d.bairros = bairrosIniciais();
+  d.formas = formasIniciais(d.config);
   const enderecos = [
     ['Rua Doutor Franco Montoro', '69', '', 'Jardim Atlântico Central', 'Perto da praça'],
     ['Rua Dois', '14', 'Lote 3', 'Jardim Atlântico Oeste', ''],
@@ -2253,7 +2337,7 @@ function dadosDeExemplo() {
   }
   // Gera os pagamentos a receber (como o app faz a cada lançamento).
   const db0 = db; db = d;
-  d.pedidos.filter(p => p.status === 'Finalizado').forEach(finalizarPedido);
+  d.pedidos.filter(p => p.status === 'Finalizado').forEach(p => finalizarPedido(p));
   d.vendas.forEach(sincronizarRecebivel);
   db = db0;
   // O que já passou da data é considerado recebido, menos dois atrasados de propósito.

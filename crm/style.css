@@ -356,6 +356,12 @@ td small { color: var(--tinta-3); display: block; }
 .link-novo { background: none; border: 0; padding: 0; color: var(--vermelho); font-weight: 600; font-size: 12.5px; text-align: left; }
 .link-novo:hover { text-decoration: underline; }
 .campo .ajuda { font-size: 11.5px; color: var(--tinta-3); }
+/* Campo com várias caixinhas (ex.: em quais tipos de pedido a forma de pagamento aparece) */
+fieldset.campo.multi { border: 0; padding: 0; margin: 0; min-width: 0; }
+fieldset.campo.multi legend { font-size: 12px; font-weight: 600; color: var(--tinta-2); padding: 0; margin-bottom: 6px; }
+.opcoes-multi { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.opcoes-multi label { display: flex; align-items: center; gap: 6px; font-size: 13.5px; font-weight: 500; color: var(--tinta); }
+.opcoes-multi input { width: 17px; height: 17px; accent-color: var(--verde); }
 .janela .erro { color: var(--vermelho); margin: 0; padding: 0 22px; font-size: 13px; font-weight: 600; min-height: 4px; }
 .janela footer { display: flex; justify-content: flex-end; gap: 10px; padding: 14px 22px 20px; }
 .janela.confirmacao .janela-corpo { display: block; font-size: 14px; color: var(--tinta-2); }
