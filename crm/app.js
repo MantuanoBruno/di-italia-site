@@ -1094,6 +1094,32 @@ function variacao(atual, anterior) {
   return `<span class="${p >= 0 ? 'sobe' : 'desce'}">${p >= 0 ? '▲' : '▼'} ${Math.abs(p).toFixed(1).replace('.', ',')}%</span>`;
 }
 const comparar = (atual, anterior, rotulo) => anterior ? variacao(atual, anterior) + ' vs. ' + rotulo : 'sem dados de ' + rotulo + ' para comparar';
+// Curva do cardápio: separa os pratos em Campeões (15% que mais faturam), Promissores (15% seguintes),
+// Pouco resultado (o resto que vendeu) e Sem venda (ativos no cardápio que não saíram no período).
+const CLASSES_CURVA = [
+  ['Campeão', 'ok', 'Os 15% de pratos que mais faturaram: nunca deixe faltar'],
+  ['Promissor', 'atencao', 'Os 15% seguintes: bons candidatos a destaque e promoção'],
+  ['Pouco resultado', 'neutro', 'Vendem pouco: reveja preço, foto ou se vale manter'],
+  ['Sem venda', 'ruim', 'Ativos no cardápio, mas não saíram no período'],
+];
+const tagCurva = k => { const x = CLASSES_CURVA.find(y => y[0] === k); return `<span class="tag ${x[1]}" title="${x[2]}">${k}</span>`; };
+function curvaCardapio(pedidos) {
+  const o = {};
+  pedidos.flatMap(p => p.itens || []).forEach(i => {
+    const prato = i.pratoId && buscarPor('cardapio', i.pratoId);
+    const k = prato ? prato.id : 'n:' + i.nome;
+    o[k] ||= { nome: prato ? prato.nome : i.nome, qtd: 0, v: 0, precoCardapio: prato ? ((prato.tamanhos || []).length ? 'varios' : Number(prato.preco)) : null };
+    o[k].qtd += Number(i.qtd) || 0; o[k].v += (Number(i.preco) || 0) * (Number(i.qtd) || 0);
+  });
+  const lista = Object.values(o).sort((a, b) => b.v - a.v || b.qtd - a.qtd);
+  const total = soma(lista, x => x.v), n = lista.length;
+  const corte1 = Math.max(1, Math.ceil(n * 0.15)), corte2 = corte1 + Math.ceil(n * 0.15);
+  lista.forEach((x, i) => { x.pct = total ? x.v / total * 100 : 0; x.classe = i < corte1 ? 'Campeão' : i < corte2 ? 'Promissor' : 'Pouco resultado'; });
+  const vendidos = new Set(Object.keys(o));
+  db.cardapio.filter(p => p.ativo !== false && p.disponivel !== false && !vendidos.has(p.id))
+    .forEach(p => lista.push({ nome: p.nome, qtd: 0, v: 0, pct: 0, classe: 'Sem venda', precoCardapio: (p.tamanhos || []).length ? 'varios' : Number(p.preco) }));
+  return pedidos.length ? lista : [];
+}
 function botoesLinha(tipo, id) {
   return `<button class="btn-mini" data-acao="editar" data-tipo="${tipo}" data-id="${id}" aria-label="Editar">${ico('editar')}</button>` +
          `<button class="btn-mini perigo" data-acao="excluir" data-tipo="${tipo}" data-id="${id}" aria-label="Excluir">${ico('lixo')}</button>`;
@@ -1705,9 +1731,13 @@ const PAGINAS = {
       o[k] ||= { nome: nomeBairro(k) || '(sem bairro)', n: 0, v: 0, taxa: 0 };
       o[k].n++; o[k].v += p.total; o[k].taxa += Number(p.taxaEntrega) || 0; return o;
     }, {})).sort((a, b) => b.v - a.v);
-    const itens = Object.values(validos.flatMap(p => p.itens || []).reduce((o, i) => {
-      o[i.nome] ||= { nome: i.nome, qtd: 0, v: 0 }; o[i.nome].qtd += Number(i.qtd); o[i.nome].v += i.preco * i.qtd; return o;
-    }, {})).sort((a, b) => b.qtd - a.qtd || b.v - a.v).slice(0, 10);
+    // Período anterior do mesmo tamanho (ex.: 1 a 10 deste mês x os 10 dias antes), para comparar.
+    const nDias = Math.max(1, Math.round((deISO(ate) - deISO(de)) / 86400000) + 1);
+    const antDe = somaDias(de, -nDias), antAte = somaDias(de, -1);
+    const anteriores = db.pedidos.filter(p => p.data >= antDe && p.data <= antAte && p.status !== 'Cancelado');
+    const totalAnt = soma(anteriores, p => p.total);
+    const rotAnt = `${dataCurta(antDe)} a ${dataCurta(antAte)}`;
+    const curva = curvaCardapio(validos);
     const porCanal = Object.values(validos.reduce((o, p) => {
       const k = origemDoPedido(p), c = db.canais.find(x => x.nome === k);
       o[k] ||= { nome: k, n: 0, v: 0, comissao: 0 };
@@ -1737,9 +1767,9 @@ const PAGINAS = {
       </div>
       ${de > ate ? '<p class="aviso-sem-pin">⚠ A data "De" está depois da data "Até". Troque as datas para ver os pedidos.</p>' : ''}
       <div class="kpis" style="margin-bottom:18px">
-        ${kpi('Pedidos', validos.length, `${cancelados.length} cancelado(s)`, 'destaque')}
-        ${kpi('Vendido em pedidos', brl(total), soma(validos, p => p.caixinha) ? `inclui ${brl(soma(validos, p => p.caixinha))} de caixinha` : '')}
-        ${kpi('Ticket médio', validos.length ? brl(total / validos.length) : '—')}
+        ${kpi('Pedidos', validos.length, `${cancelados.length} cancelado(s) · ${comparar(validos.length, anteriores.length, rotAnt)}`, 'destaque')}
+        ${kpi('Vendido em pedidos', brl(total), comparar(total, totalAnt, rotAnt) + (soma(validos, p => p.caixinha) ? ` · inclui ${brl(soma(validos, p => p.caixinha))} de caixinha` : ''))}
+        ${kpi('Ticket médio', validos.length ? brl(total / validos.length) : '—', validos.length && anteriores.length ? comparar(total / validos.length, totalAnt / anteriores.length, rotAnt) : '')}
         ${kpi('Tempo médio do delivery', tempoMedio ? tempoMedio + ' min' : '—', tempos.length ? `do pedido até a entrega (${tempos.length} ${tempos.length === 1 ? 'entrega' : 'entregas'})` : 'sem entregas no período')}
       </div>
       <div class="duas-colunas" style="margin-bottom:18px">
@@ -1761,8 +1791,9 @@ const PAGINAS = {
       tabela(['Canal', '#Pedidos', '#Vendido', '#Ticket médio', '#Comissão estimada'], porCanal.map(c => `<tr><td><b>${esc(c.nome)}</b></td><td class="num">${c.n}</td><td class="num">${brl(c.v)}</td><td class="num">${brl(c.v / c.n)}</td><td class="num">${c.comissao ? brl(c.comissao) : '—'}</td></tr>`), 'Nenhum pedido no período.') +
       `<div class="secao-titulo"><h2>Delivery por bairro</h2></div>` +
       tabela(['Bairro', '#Pedidos', '#Vendido', '#Taxas cobradas'], porBairro.map(b => `<tr><td><b>${esc(b.nome)}</b></td><td class="num">${b.n}</td><td class="num">${brl(b.v)}</td><td class="num">${brl(b.taxa)}</td></tr>`), 'Nenhum delivery no período.') +
-      `<div class="secao-titulo"><h2>Pratos mais pedidos</h2></div>` +
-      tabela(['Prato', '#Quantidade', '#Vendido'], itens.map(i => `<tr><td><b>${esc(i.nome)}</b></td><td class="num">${num(i.qtd)}</td><td class="num">${brl(i.v)}</td></tr>`), 'Nenhum pedido no período.');
+      `<div class="secao-titulo"><h2>Curva do cardápio</h2><span class="ajuda">Ordenado pelo faturamento. Campeões = 15% melhores pratos; Promissores = os 15% seguintes.</span></div>
+      <div class="chips">${CLASSES_CURVA.map(([k, cls, t]) => `<span class="chip" title="${t}"><span class="tag ${cls}">${k}</span> <small>${curva.filter(x => x.classe === k).length} prato(s)</small></span>`).join('')}</div>` +
+      tabela(['Prato', 'Classe', '#Unidades', '#Faturamento', '#% do total', '#Preço no cardápio', '#Preço médio vendido'], curva.map(i => `<tr><td><b>${esc(i.nome)}</b></td><td>${tagCurva(i.classe)}</td><td class="num">${num(i.qtd)}</td><td class="num">${brl(i.v)}</td><td class="num">${i.pct.toFixed(1).replace('.', ',')}%</td><td class="num">${i.precoCardapio == null ? '—' : i.precoCardapio === 'varios' ? 'vários' : brl(i.precoCardapio)}</td><td class="num">${i.qtd ? brl(i.v / i.qtd) : '—'}</td></tr>`), 'Nenhum pedido no período.');
   },
 
   bairros() {
