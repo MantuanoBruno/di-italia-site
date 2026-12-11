@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Mock: tela de login e entrada do CRM</title>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* MOCK (desenho) da entrada do CRM. Não é o sistema de verdade: os botões não fazem nada.
+   Usa as mesmas cores do crm/style.css. */
+:root{--creme:#f7f1e8;--creme-2:#efe5d4;--bege:#e6d6bb;--tinta:#1d1a17;--tinta-2:#5b534b;--tinta-3:#8a8178;
+--verde:#2f4a3a;--verde-2:#3d6650;--verde-claro:#e3ece5;--vermelho:#9e2b25;--vermelho-claro:#f6e1df;--ouro:#b8925a;--branco:#fffdf9;
+--serif:"Cormorant Garamond",Georgia,serif;--sans:"Inter",system-ui,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:#e9e1d3;font-family:var(--sans);color:var(--tinta);padding:32px}
+h1,h2,h3{font-family:var(--serif);margin:0}
+.titulo-pg{font-size:34px}
+.sub{color:var(--tinta-2);margin:6px 0 22px}
+/* fluxo */
+.fluxo{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:28px}
+.passo{background:var(--branco);border:1px solid var(--bege);border-radius:12px;padding:10px 14px;font-size:13px;max-width:210px}
+.passo b{display:block;font-size:14px;margin-bottom:2px}
+.passo.opc{border-style:dashed}
+.seta{color:var(--ouro);font-size:22px}
+.n{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--verde);color:#fff;font-size:12px;margin-right:6px}
+/* quadros */
+.grade{display:grid;grid-template-columns:1fr 1fr;gap:28px;align-items:start}
+.quadro{background:var(--branco);border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,.12);overflow:hidden}
+.rotulo{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--tinta-3);margin:0 0 8px 4px;font-weight:600}
+.barra-nav{background:#ddd3c3;padding:8px 12px;display:flex;gap:6px;align-items:center}
+.barra-nav i{width:10px;height:10px;border-radius:50%;background:#c9bca6;display:block}
+.url{flex:1;background:#f4eee4;border-radius:6px;font-size:12px;padding:4px 10px;color:var(--tinta-2);margin-left:8px}
+/* tela entrar */
+.entrar{display:grid;grid-template-columns:1fr 1.1fr;min-height:420px}
+.lado{background:var(--verde);color:#fff;padding:34px;display:flex;flex-direction:column;justify-content:space-between;position:relative}
+.bandeira{display:flex;gap:3px}.bandeira i{width:7px;height:22px;border-radius:2px;display:block}
+.bandeira i:nth-child(1){background:#5a8f6b}.bandeira i:nth-child(2){background:#fff}.bandeira i:nth-child(3){background:var(--vermelho)}
+.lado .nome{font-family:var(--serif);font-size:34px;line-height:1;margin-top:14px}
+.lado p{color:#cfe0d4;font-size:14px;line-height:1.5}
+.lado small{color:#a9c3b1;font-size:12px}
+.form{padding:38px 40px;background:var(--creme)}
+.form h2{font-size:30px}
+.form .ola{color:var(--tinta-2);font-size:14px;margin:4px 0 22px}
+label{display:block;font-size:13px;font-weight:600;margin:0 0 6px}
+.campo{background:var(--branco);border:1px solid var(--bege);border-radius:10px;padding:11px 12px;font-size:14px;color:var(--tinta-2);margin-bottom:14px;display:flex;justify-content:space-between}
+.linha{display:flex;justify-content:space-between;align-items:center;font-size:13px;margin:2px 0 18px}
+.chk{display:flex;gap:8px;align-items:center;color:var(--tinta-2)}
+.chk span{width:16px;height:16px;border-radius:4px;background:var(--verde);display:inline-block;position:relative}
+.chk span:after{content:"✓";color:#fff;font-size:11px;position:absolute;left:3px;top:0}
+a{color:var(--vermelho);text-decoration:none;font-weight:600}
+.btn{background:var(--verde);color:#fff;border-radius:10px;padding:12px;text-align:center;font-weight:600}
+.btn.verm{background:var(--vermelho)}
+.btn.claro{background:var(--branco);color:var(--verde);border:1px solid var(--bege)}
+.rodape-form{font-size:12px;color:var(--tinta-3);margin-top:18px;text-align:center}
+/* escolher restaurante */
+.pad{padding:28px;background:var(--creme);min-height:300px}
+.rest{display:flex;align-items:center;gap:14px;background:var(--branco);border:1px solid var(--bege);border-radius:12px;padding:14px;margin-top:12px}
+.rest .av{width:42px;height:42px;border-radius:10px;background:var(--verde-claro);display:grid;place-items:center;font-family:var(--serif);font-size:22px;color:var(--verde);font-weight:700}
+.rest b{display:block}.rest small{color:var(--tinta-3)}
+.tag{margin-left:auto;font-size:11px;padding:3px 8px;border-radius:20px;background:var(--ouro);color:#fff;font-weight:600}
+.tag.v{background:var(--verde-2)}
+/* pin */
+.pins{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:14px 0}
+.pessoa{background:var(--branco);border:1px solid var(--bege);border-radius:12px;padding:12px 6px;text-align:center;font-size:13px}
+.pessoa.sel{border:2px solid var(--verde)}
+.pessoa .av{width:38px;height:38px;border-radius:50%;margin:0 auto 6px;background:var(--verde);color:#fff;display:grid;place-items:center;font-weight:700}
+.pessoa small{display:block;color:var(--tinta-3);font-size:11px}
+.bolas{display:flex;gap:12px;justify-content:center;margin:10px 0 14px}
+.bolas i{width:14px;height:14px;border-radius:50%;border:2px solid var(--verde);display:block}
+.bolas i.ch{background:var(--verde)}
+.teclado{display:grid;grid-template-columns:repeat(3,60px);gap:8px;justify-content:center}
+.teclado span{background:var(--branco);border:1px solid var(--bege);border-radius:10px;text-align:center;padding:10px 0;font-weight:600}
+/* celular */
+.cel-area{display:flex;gap:28px;justify-content:center}
+.cel{width:260px;border-radius:30px;background:#1d1a17;padding:10px;box-shadow:0 10px 30px rgba(0,0,0,.18)}
+.cel .tela{background:var(--creme);border-radius:22px;overflow:hidden;min-height:500px}
+.cel .topo{background:var(--verde);color:#fff;padding:22px 18px 18px}
+.cel .topo .nome{font-family:var(--serif);font-size:26px}
+.cel .corpo{padding:18px}
+.entrega{background:var(--branco);border:1px solid var(--bege);border-radius:12px;padding:12px;margin-bottom:10px;font-size:13px}
+.entrega b{font-size:14px}.entrega small{display:block;color:var(--tinta-3);margin:3px 0 8px}
+.mini{display:inline-block;font-size:11px;padding:4px 8px;border-radius:8px;background:var(--verde-claro);color:var(--verde);font-weight:600;margin-right:4px}
+.mini.r{background:var(--vermelho-claro);color:var(--vermelho)}
+.nota{background:var(--ouro-claro,#f3e8d6);border-left:4px solid var(--ouro);padding:10px 12px;border-radius:8px;font-size:12.5px;color:var(--tinta-2);margin-top:14px;line-height:1.45}
+.full{grid-column:1/-1}
+</style>
+</head>
+<body>
+<h1 class="titulo-pg">Como vai ser a entrada no CRM</h1>
+<p class="sub">Desenho (mock) para o Bruno aprovar. Endereço de exemplo: <b>diitalia-itaipuacu.netlify.app/crm/</b>. Os botões não funcionam: é só a aparência.</p>
+
+<div class="fluxo">
+  <div class="passo"><b><span class="n">1</span>Abre o link</b>/crm/ sem estar logado</div><span class="seta">→</span>
+  <div class="passo"><b><span class="n">2</span>Tela "Entrar"</b>e-mail + senha</div><span class="seta">→</span>
+  <div class="passo opc"><b><span class="n">3</span>Escolher restaurante</b>só aparece se a pessoa tem mais de um</div><span class="seta">→</span>
+  <div class="passo opc"><b><span class="n">4</span>Quem está no balcão?</b>PIN rápido no computador da loja (opcional)</div><span class="seta">→</span>
+  <div class="passo"><b><span class="n">5</span>Painel do CRM</b>só com os menus do papel da pessoa</div>
+</div>
+
+<div class="grade">
+  <div class="full">
+    <p class="rotulo">Tela 2 · Entrar (computador)</p>
+    <div class="quadro">
+      <div class="barra-nav"><i></i><i></i><i></i><span class="url">🔒 diitalia-itaipuacu.netlify.app/crm/entrar.html</span></div>
+      <div class="entrar">
+        <div class="lado">
+          <div>
+            <span class="bandeira"><i></i><i></i><i></i></span>
+            <div class="nome">Di Itália</div>
+            <p style="margin-top:6px">Gestão do restaurante: pedidos, entregas, caixa, cardápio e clientes.</p>
+          </div>
+          <div>
+            <p>"Tudo o que acontece na loja, em qualquer aparelho, ao mesmo tempo."</p>
+            <small>Seus dados ficam guardados com segurança na nuvem.</small>
+          </div>
+        </div>
+        <div class="form">
+          <h2>Entrar</h2>
+          <p class="ola">Use o e-mail e a senha que você recebeu no convite.</p>
+          <label>E-mail</label>
+          <div class="campo">bruno@exemplo.com</div>
+          <label>Senha</label>
+          <div class="campo"><span>••••••••••</span><span>👁</span></div>
+          <div class="linha"><span class="chk"><span></span>Continuar conectado neste aparelho</span><a>Esqueci minha senha</a></div>
+          <div class="btn">Entrar</div>
+          <p class="rodape-form">Ainda não tem acesso? Peça um convite ao dono do restaurante.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div>
+    <p class="rotulo">Tela 3 · Escolher restaurante (só se tiver mais de um)</p>
+    <div class="quadro"><div class="pad">
+      <h2 style="font-size:26px">Olá, Bruno</h2>
+      <p class="ola" style="color:var(--tinta-2);font-size:14px;margin:4px 0 4px">Em qual restaurante você quer entrar?</p>
+      <div class="rest"><div class="av">D</div><div><b>Di Itália · Itaipuaçu</b><small>Maricá, RJ</small></div><span class="tag v">Dono</span></div>
+      <div class="rest"><div class="av">P</div><div><b>Pizzaria Exemplo</b><small>Niterói, RJ · cliente do sistema</small></div><span class="tag">Suporte</span></div>
+      <div class="nota">O Bruno vê os dois porque é dono de um e dá suporte ao outro. Um funcionário comum só tem um restaurante e pula esta tela.</div>
+    </div></div>
+  </div>
+
+  <div>
+    <p class="rotulo">Tela 4 · Quem está no balcão? (opcional)</p>
+    <div class="quadro"><div class="pad" style="text-align:center">
+      <h2 style="font-size:26px">Quem vai usar agora?</h2>
+      <div class="pins">
+        <div class="pessoa"><div class="av">B</div>Bruno<small>Dono</small></div>
+        <div class="pessoa sel"><div class="av" style="background:var(--vermelho)">A</div>Ana<small>Caixa</small></div>
+        <div class="pessoa"><div class="av" style="background:var(--ouro)">C</div>Carlos<small>Gerente</small></div>
+        <div class="pessoa"><div class="av" style="background:var(--verde-2)">J</div>Júlia<small>Atendente</small></div>
+      </div>
+      <p style="font-size:13px;color:var(--tinta-2);margin:0">Ana, digite seu PIN</p>
+      <div class="bolas"><i class="ch"></i><i class="ch"></i><i></i><i></i></div>
+      <div class="teclado"><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span><span>8</span><span>9</span><span>⌫</span><span>0</span><span>OK</span></div>
+      <div class="nota" style="text-align:left">O computador da loja fica conectado com a conta do restaurante. Cada pessoa só toca no nome e digita 4 números. Assim o sistema sabe quem lançou cada pedido, sem digitar e-mail toda hora.</div>
+    </div></div>
+  </div>
+
+  <div class="full">
+    <p class="rotulo">No celular · entrar e o que o entregador vê</p>
+    <div class="cel-area">
+      <div class="cel"><div class="tela">
+        <div class="topo"><span class="bandeira"><i></i><i></i><i></i></span><div class="nome">Di Itália</div><small style="color:#cfe0d4">Gestão do restaurante</small></div>
+        <div class="corpo">
+          <h2 style="font-size:26px;margin-bottom:12px">Entrar</h2>
+          <label>E-mail</label><div class="campo">carlos@exemplo.com</div>
+          <label>Senha</label><div class="campo">••••••••</div>
+          <div class="btn">Entrar</div>
+          <p class="rodape-form"><a>Esqueci minha senha</a></p>
+        </div>
+      </div></div>
+      <div class="cel"><div class="tela">
+        <div class="topo"><small style="color:#cfe0d4">Entregador</small><div class="nome">Minhas entregas</div></div>
+        <div class="corpo">
+          <div class="entrega"><b>#14 · Maria Souza</b><small>Rua 12, 340 · Jardim Atlântico · R$ 78,00 (Pix pago)</small><span class="mini">Abrir mapa</span><span class="mini">WhatsApp</span><span class="mini r">Entreguei</span></div>
+          <div class="entrega"><b>#17 · João Lima</b><small>Av. Carlos Marighella, 90 · Barroco · levar troco p/ R$ 100</small><span class="mini">Abrir mapa</span><span class="mini">WhatsApp</span><span class="mini r">Entreguei</span></div>
+          <div class="nota">O entregador só vê as entregas dele e o próprio acerto do dia. Não vê caixa, faturamento nem a lista de clientes.</div>
+        </div>
+      </div></div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

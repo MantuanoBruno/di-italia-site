@@ -154,6 +154,8 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
 - `docs/plano-implementacao.md`: APIs (WhatsApp, iFood, 99Food), banco + login (Supabase),
   NFC-e, impressão, LGPD e ordem das etapas (papelada → banco/login → WhatsApp → iFood).
 - `docs/plano-custos-e-precos.md`: gastos de hoje, para abrir, para manter, e tabela de preço.
+- `docs/plano-banco-e-login.md`: banco online (Supabase) + login, papéis, migração do localStorage;
+  mock das telas em `docs/mock-login.html` (.png). Ainda só plano, aguardando respostas do Bruno.
 - `docs/estudo-brendi.md`: o que a Brendi tem, comparação com Saipos e CRM, o que copiar (grupos A/B/C).
 
 ## Como publicar (deploy)
