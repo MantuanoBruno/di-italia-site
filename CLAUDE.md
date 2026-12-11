@@ -102,6 +102,11 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
 - localStorage tem limite (~5 MB): Configurações tem "Arquivar pedidos antigos" (baixa .json e remove do app).
 - Próximo passo possível: banco online para usar em vários aparelhos; garçons/mesas.
 
+### Plano para virar produto (SaaS)
+
+- Ver `docs/plano-produto-saas.md`: APIs (WhatsApp, iFood, 99Food), banco + login (Supabase),
+  NFC-e, impressão, LGPD, custos e tabela de preço. Ordem: papelada → banco/login → WhatsApp → iFood.
+
 ## Como publicar (deploy)
 
 Hoje a publicação é **manual** no Netlify:
