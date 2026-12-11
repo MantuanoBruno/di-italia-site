@@ -248,6 +248,17 @@ const pinConfere = () => { const el = document.getElementById('pinGerente'); ret
 // Desconto passa do limite livre? (o limite é % do valor dos itens + taxa + acréscimo)
 const descontoPedePin = r => pedePin('desconto') && Number(r.desconto) > 0 && Number(r.desconto) > arred((r.subtotal + Number(r.taxaEntrega || 0) + Number(r.acrescimo || 0)) * (Number(db.config.descontoLivre) || 0) / 100);
 
+/* Turnos (ex.: Almoço 11:00–16:59, Jantar 17:00–23:59). Um turno pode passar da meia-noite (fim menor que início). */
+const turnosIniciais = () => [{ id: novoId(), nome: 'Almoço', inicio: '11:00', fim: '16:59' }, { id: novoId(), nome: 'Jantar', inicio: '17:00', fim: '23:59' }];
+function turnoDe(iso) {
+  const hm = horaDe(iso);
+  const t = (db.turnos || []).find(x => (x.inicio <= x.fim ? hm >= x.inicio && hm <= x.fim : hm >= x.inicio || hm <= x.fim));
+  return t ? t.nome : 'Fora dos turnos';
+}
+// Etapas medidas no relatório de tempo: de uma etapa até a seguinte.
+const TRECHOS_TEMPO = [['Em preparo', 'Pronto', 'Preparo'], ['Pronto', 'Saiu para entrega', 'Espera pelo entregador'], ['Saiu para entrega', 'Entregue', 'Na rua (entrega)']];
+const minutosEntre = (a, b) => (a && b ? (new Date(b) - new Date(a)) / 60000 : NaN);
+
 const NOVO_CLIENTE = '__novo__'; // valor especial do select de clientes na reserva
 
 // Áreas de entrega que o Di Itália já usava no Saipos (taxa do cliente e valor do entregador, em R$).
@@ -287,7 +298,7 @@ const CONFIG_PADRAO = {
 /* ---------- 4. Banco de dados no navegador ---------- */
 let db;
 function bancoVazio() {
-  return { versao: 3, clientes: [], reservas: [], cardapio: [], estoque: [], equipe: [], faltas: [], vendas: [], recebiveis: [], bairros: [], pedidos: [], acertos: [], formas: [], caixas: [], categorias: [], grupos: [], canais: [], cupons: [], config: structuredClone(CONFIG_PADRAO) };
+  return { versao: 3, clientes: [], reservas: [], cardapio: [], estoque: [], equipe: [], faltas: [], vendas: [], recebiveis: [], bairros: [], pedidos: [], acertos: [], formas: [], caixas: [], categorias: [], grupos: [], canais: [], cupons: [], turnos: [], config: structuredClone(CONFIG_PADRAO) };
 }
 function carregar() {
   try {
@@ -305,6 +316,7 @@ function carregar() {
       if (!Array.isArray(db.caixas)) db.caixas = [];
       if (!Array.isArray(db.grupos)) db.grupos = [];
       if (!Array.isArray(db.cupons)) db.cupons = [];
+      if (!Array.isArray(salvo.turnos)) db.turnos = turnosIniciais();
       if (!Array.isArray(salvo.canais) || !salvo.canais.length) db.canais = canaisIniciais();
       // Antes das categorias configuráveis: cria as iniciais (mais as que já estavam nos pratos).
       if (!Array.isArray(salvo.categorias) || !salvo.categorias.length) db.categorias = categoriasIniciais([...new Set(db.cardapio.map(p => p.categoria))]);
@@ -785,6 +797,19 @@ const ENT = {
       return `${n ? `${n} lançamento(s) antigos com essa forma continuam no histórico. ` : ''}Dica: edite e desmarque "Ativa" para só esconder.`;
     },
     texto: x => [x.nome, x.origem, (x.usos || []).join(' ')].join(' ')
+  },
+  turnos: {
+    nome: 'turno', artigo: 'Novo',
+    campos: [
+      { k: 'nome', label: 'Nome do turno', tipo: 'text', obrig: true, largo: true, ajuda: 'Ex.: Almoço, Jantar, Madrugada.' },
+      { k: 'inicio', label: 'Começa às', tipo: 'time', obrig: true },
+      { k: 'fim', label: 'Termina às', tipo: 'time', obrig: true, ajuda: 'Pode passar da meia-noite (ex.: 18:00 às 02:00).' }
+    ],
+    validar(d, item) {
+      if (db.turnos.some(t => t.id !== item?.id && semAcento(t.nome) === semAcento(d.nome))) return 'Já existe um turno com esse nome.';
+      if (d.inicio === d.fim) return 'O início e o fim do turno não podem ser iguais.';
+    },
+    texto: t => t.nome
   },
   cupons: {
     nome: 'cupom', artigo: 'Novo',
@@ -1513,8 +1538,9 @@ const PAGINAS = {
   },
 
   relPedidos() {
-    const mes = f('relMes', '') || mesDe(hoje());
-    const doMes = db.pedidos.filter(p => mesDe(p.data) === mes);
+    const h = hoje(), iniMes = h.slice(0, 8) + '01';
+    const de = f('relDe', iniMes), ate = f('relAte', h);
+    const doMes = db.pedidos.filter(p => p.data >= de && p.data <= ate);
     const validos = doMes.filter(p => p.status !== 'Cancelado');
     const cancelados = doMes.filter(p => p.status === 'Cancelado');
     const total = soma(validos, p => p.total);
@@ -1534,25 +1560,53 @@ const PAGINAS = {
       o[k] ||= { nome: k, n: 0, v: 0, comissao: 0 };
       o[k].n++; o[k].v += p.total; o[k].comissao += p.total * (Number(c && c.comissao) || 0) / 100; return o;
     }, {})).sort((a, b) => b.v - a.v);
+    const porTurno = [...(db.turnos || []).map(t => t.nome), 'Fora dos turnos'].map(nome => {
+      const ps = validos.filter(p => turnoDe(p.criadoEm) === nome);
+      return { nome, n: ps.length, v: soma(ps, p => p.total) };
+    }).filter(t => t.n || t.nome !== 'Fora dos turnos');
+    const tempoTrechos = TRECHOS_TEMPO.map(([a, b, nome]) => {
+      const ms = validos.map(p => minutosEntre((p.horarios || {})[a], (p.horarios || {})[b])).filter(m => m >= 0 && m < 600);
+      return { nome, n: ms.length, media: ms.length ? Math.round(soma(ms, m => m) / ms.length) : 0, max: ms.length ? Math.round(Math.max(...ms)) : 0 };
+    });
+    const atrasados = validos.filter(p => p.prometidoPara && (p.horarios || {})[p.tipo === 'Delivery' ? 'Entregue' : 'Pronto'] > p.prometidoPara).length;
+    const DIAS = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
+    const porDiaSemana = [1, 2, 3, 4, 5, 6, 0].map(d => [DIAS[d], soma(validos.filter(p => deISO(p.data).getDay() === d), p => p.total)]).filter(x => x[1] > 0);
     const motivos = Object.entries(cancelados.reduce((o, p) => ((o[p.motivoCancelamento || '(sem motivo)'] = (o[p.motivoCancelamento || '(sem motivo)'] || 0) + 1), o), {})).sort((a, b) => b[1] - a[1]);
-    return tituloPagina('Relatório de pedidos', 'Como foram os pedidos no mês: tipos, bairros, pratos e tempo de entrega.') +
-      `<div class="filtros">${seletorMes('relMes')}</div>
+    const atalho = (rot, a, b) => `<button class="${de === a && ate === b ? 'ativo' : ''}" data-acao="periodoRel" data-de="${a}" data-ate="${b}">${rot}</button>`;
+    const dH = deISO(h), iniMesPass = isoDe(new Date(dH.getFullYear(), dH.getMonth() - 1, 1)), fimMesPass = isoDe(new Date(dH.getFullYear(), dH.getMonth(), 0));
+    return tituloPagina('Relatório de pedidos', 'Como foram os pedidos no período: canais, turnos, tempos, bairros e pratos.') +
+      `<div class="filtros">
+        <div class="abas">${atalho('Hoje', h, h)}${atalho('7 dias', somaDias(h, -6), h)}${atalho('Este mês', iniMes, h)}${atalho('Mês passado', iniMesPass, fimMesPass)}</div>
+        <label>De <input type="date" data-filtro="relDe" value="${de}"></label>
+        <label>Até <input type="date" data-filtro="relAte" value="${ate}"></label>
+      </div>
       <div class="kpis" style="margin-bottom:18px">
         ${kpi('Pedidos', validos.length, `${cancelados.length} cancelado(s)`, 'destaque')}
         ${kpi('Vendido em pedidos', brl(total))}
         ${kpi('Ticket médio', validos.length ? brl(total / validos.length) : '—')}
-        ${kpi('Tempo médio do delivery', tempoMedio ? tempoMedio + ' min' : '—', tempos.length ? `do pedido até a entrega (${tempos.length} entregas)` : 'sem entregas no mês')}
+        ${kpi('Tempo médio do delivery', tempoMedio ? tempoMedio + ' min' : '—', tempos.length ? `do pedido até a entrega (${tempos.length} entregas)` : 'sem entregas no período')}
       </div>
       <div class="duas-colunas" style="margin-bottom:18px">
-        <div class="caixa"><h3>Vendido por tipo de pedido</h3>${validos.length ? barrasH(agrupar(validos, 'tipo', p => p.total, TIPOS_PEDIDO)) : '<p class="vazio">Sem pedidos neste mês.</p>'}</div>
+        <div class="caixa"><h3>Tempo por etapa</h3>
+          <div class="resumo-linhas" style="border:0;margin:0;padding:0">${tempoTrechos.map(t => `<div><span>${t.nome}<small style="display:block;color:var(--tinta-3)">${t.n} pedido(s) · pior: ${t.max} min</small></span><span><b>${t.n ? t.media + ' min' : '—'}</b></span></div>`).join('')}
+          <div><span>Passaram do horário previsto</span><span><b>${atrasados}</b> de ${validos.length}</span></div></div>
+        </div>
+        <div class="caixa"><h3>Vendas por turno <button class="link" data-acao="novo" data-tipo="turnos">+ turno</button></h3>
+          ${tabela(['Turno', '#Pedidos', '#Vendido', '#Ticket'], porTurno.map(t => { const tt = (db.turnos || []).find(x => x.nome === t.nome); return `<tr><td><b>${esc(t.nome)}</b>${tt ? `<small>${tt.inicio} às ${tt.fim}</small>` : ''}</td><td class="num">${t.n}</td><td class="num">${brl(t.v)}</td><td class="num">${t.n ? brl(t.v / t.n) : '—'}</td></tr>`; }), 'Cadastre os turnos.')}
+          ${(db.turnos || []).length ? `<p style="font-size:12px;margin:8px 0 0">Editar: ${db.turnos.map(t => `<button class="link" data-acao="editar" data-tipo="turnos" data-id="${t.id}">${esc(t.nome)}</button>`).join(' · ')}</p>` : ''}
+        </div>
+      </div>
+      <div class="duas-colunas" style="margin-bottom:18px">
+        <div class="caixa"><h3>Vendido por tipo de pedido</h3>${validos.length ? barrasH(agrupar(validos, 'tipo', p => p.total, TIPOS_PEDIDO)) : '<p class="vazio">Sem pedidos no período.</p>'}
+          <h3 style="margin-top:16px">Por dia da semana</h3>${porDiaSemana.length ? barrasH(porDiaSemana) : '<p class="vazio">—</p>'}</div>
         <div class="caixa"><h3>Cancelamentos</h3>${motivos.length ? `<div class="resumo-linhas" style="border:0;margin:0;padding:0">${motivos.map(([m, n]) => `<div><span>${esc(m)}</span><span>${n}</span></div>`).join('')}</div>` : '<p class="vazio">Nenhum cancelamento. 👏</p>'}</div>
       </div>
       <div class="secao-titulo"><h2>Vendas por canal</h2><button class="link" data-acao="ir" data-pagina="canais">configurar canais →</button></div>` +
-      tabela(['Canal', '#Pedidos', '#Vendido', '#Ticket médio', '#Comissão estimada'], porCanal.map(c => `<tr><td><b>${esc(c.nome)}</b></td><td class="num">${c.n}</td><td class="num">${brl(c.v)}</td><td class="num">${brl(c.v / c.n)}</td><td class="num">${c.comissao ? brl(c.comissao) : '—'}</td></tr>`), 'Nenhum pedido neste mês.') +
+      tabela(['Canal', '#Pedidos', '#Vendido', '#Ticket médio', '#Comissão estimada'], porCanal.map(c => `<tr><td><b>${esc(c.nome)}</b></td><td class="num">${c.n}</td><td class="num">${brl(c.v)}</td><td class="num">${brl(c.v / c.n)}</td><td class="num">${c.comissao ? brl(c.comissao) : '—'}</td></tr>`), 'Nenhum pedido no período.') +
       `<div class="secao-titulo"><h2>Delivery por bairro</h2></div>` +
-      tabela(['Bairro', '#Pedidos', '#Vendido', '#Taxas cobradas'], porBairro.map(b => `<tr><td><b>${esc(b.nome)}</b></td><td class="num">${b.n}</td><td class="num">${brl(b.v)}</td><td class="num">${brl(b.taxa)}</td></tr>`), 'Nenhum delivery neste mês.') +
+      tabela(['Bairro', '#Pedidos', '#Vendido', '#Taxas cobradas'], porBairro.map(b => `<tr><td><b>${esc(b.nome)}</b></td><td class="num">${b.n}</td><td class="num">${brl(b.v)}</td><td class="num">${brl(b.taxa)}</td></tr>`), 'Nenhum delivery no período.') +
       `<div class="secao-titulo"><h2>Pratos mais pedidos</h2></div>` +
-      tabela(['Prato', '#Quantidade', '#Vendido'], itens.map(i => `<tr><td><b>${esc(i.nome)}</b></td><td class="num">${num(i.qtd)}</td><td class="num">${brl(i.v)}</td></tr>`), 'Nenhum pedido neste mês.');
+      tabela(['Prato', '#Quantidade', '#Vendido'], itens.map(i => `<tr><td><b>${esc(i.nome)}</b></td><td class="num">${num(i.qtd)}</td><td class="num">${brl(i.v)}</td></tr>`), 'Nenhum pedido no período.');
   },
 
   bairros() {
@@ -2733,6 +2787,7 @@ const ACOES = {
       estado.rascunho = novoRascunho(r.editandoId ? 'Balcão' : r.tipo); renderizar();
     });
   },
+  periodoRel: el => { estado.filtros.relDe = el.dataset.de; estado.filtros.relAte = el.dataset.ate; renderizar(); },
   aplicarCupom: () => {
     const r = rasc(), cod = normCupom(document.getElementById('cupomEntrada').value);
     if (!cod) return avisar('Digite o código do cupom.', true);
@@ -2885,8 +2940,8 @@ const ACOES = {
   exemplo: () => confirmar('Recarregar exemplo?', 'Isso <b>substitui todos os dados atuais</b> pelos dados de exemplo. Baixe uma cópia antes se precisar.', 'Recarregar', () => {
     db = dadosDeExemplo(); salvar(); irPara('painel'); avisar('Dados de exemplo carregados.');
   }),
-  apagarTudo: () => confirmar('Apagar tudo?', 'Todos os clientes, reservas, pedidos, caixas, estoque, equipe e lançamentos serão apagados <b>deste navegador</b>. As configurações, os bairros, as formas de pagamento, as categorias, os complementos, os canais e os cupons são mantidos.', 'Apagar tudo', () => {
-    const cfg = db.config, bairros = db.bairros, formas = db.formas, categorias = db.categorias, grupos = db.grupos, canais = db.canais, cupons = db.cupons; db = bancoVazio(); db.canais = canais; db.cupons = cupons; db.config = cfg; db.bairros = bairros; db.formas = formas; db.categorias = categorias; db.grupos = grupos;
+  apagarTudo: () => confirmar('Apagar tudo?', 'Todos os clientes, reservas, pedidos, caixas, estoque, equipe e lançamentos serão apagados <b>deste navegador</b>. As configurações, os bairros, as formas de pagamento, as categorias, os complementos, os canais, os cupons e os turnos são mantidos.', 'Apagar tudo', () => {
+    const cfg = db.config, bairros = db.bairros, formas = db.formas, categorias = db.categorias, grupos = db.grupos, canais = db.canais, cupons = db.cupons, turnos = db.turnos; db = bancoVazio(); db.canais = canais; db.cupons = cupons; db.turnos = turnos; db.config = cfg; db.bairros = bairros; db.formas = formas; db.categorias = categorias; db.grupos = grupos;
     db.config.proximoNumero = 1; db.config.dataNumero = ''; estado.rascunho = null; estado.selecionado = null; salvar(); irPara('painel'); avisar('Dados apagados.');
   })
 };
@@ -3021,12 +3076,13 @@ function validarCopia(d) {
     formas: x => typeof x.nome === 'string' && x.nome && Array.isArray(x.usos || []) && ehNum(x.prazo || 0) && ehNum(x.taxa || 0),
     categorias: x => typeof x.nome === 'string' && x.nome,
     canais: x => typeof x.nome === 'string' && x.nome && Array.isArray(x.usos || []),
+    turnos: x => typeof x.nome === 'string' && /^\d{2}:\d{2}$/.test(x.inicio) && /^\d{2}:\d{2}$/.test(x.fim),
     cupons: x => typeof x.codigo === 'string' && x.codigo && ehNum(x.valor) && Array.isArray(x.usos || []),
     grupos: x => typeof x.nome === 'string' && x.nome && Array.isArray(x.opcoes) && x.opcoes.every(o => o && typeof o === 'object' && typeof o.nome === 'string'),
     caixas: x => ehData(x.data) && typeof x.abertoEm === 'string' && ehNum(x.trocoInicial) && Array.isArray(x.movimentos || []) && (x.movimentos || []).every(m => m && typeof m === 'object' && ehNum(m.valor))
   };
   for (const [lista, ok] of Object.entries(regras)) {
-    if (d[lista] === undefined && ['bairros', 'pedidos', 'acertos', 'formas', 'caixas', 'categorias', 'grupos', 'canais', 'cupons'].includes(lista)) continue; // cópias antigas não têm
+    if (d[lista] === undefined && ['bairros', 'pedidos', 'acertos', 'formas', 'caixas', 'categorias', 'grupos', 'canais', 'cupons', 'turnos'].includes(lista)) continue; // cópias antigas não têm
     if (!Array.isArray(d[lista])) throw new Error(`a lista "${lista}" está com formato inválido`);
     const i = d[lista].findIndex(x => !x || typeof x !== 'object' || !x.id || !ok(x));
     if (i >= 0) throw new Error(`registro ${i + 1} de "${lista}" está incompleto ou com data/valor inválido`);
@@ -3098,6 +3154,7 @@ function dadosDeExemplo() {
   d.bairros = bairrosIniciais();
   d.categorias = categoriasIniciais();
   d.canais = canaisIniciais();
+  d.turnos = turnosIniciais();
   d.cupons = [
     { id: id(), codigo: 'BEMVINDO10', tipoDesconto: '%', valor: 10, minimo: 0, validade: '', limite: 0, usos: ['Balcão', 'Delivery'], umPorCliente: true, primeiroPedido: true, ativo: true, descricao: 'Primeiro pedido de cliente novo' },
     { id: id(), codigo: 'PIZZA15', tipoDesconto: 'R$', valor: 15, minimo: 100, validade: somaDias(h, 20), limite: 50, usos: ['Delivery'], umPorCliente: false, primeiroPedido: false, ativo: true, descricao: 'Campanha do Instagram' }
@@ -3307,7 +3364,7 @@ function pedidosDeExemplo(d) {
       const itens = [item(nomes[Math.floor(aleat() * 6)], 1 + Math.floor(aleat() * 2))];
       if (aleat() > 0.5) itens.push(item(nomes[6 + Math.floor(aleat() * 2)], 1));
       const cancelado = aleat() > 0.93;
-      novo({ criado: base.getTime() + k * 25 * min, tipo, status: cancelado ? 'Cancelado' : 'Finalizado', motivo: cancelado ? 'Cliente desistiu' : '',
+      novo({ criado: base.getTime() + k * 25 * min - (k % 3 === 1 ? 6.5 * 60 * min : 0), tipo, status: cancelado ? 'Cancelado' : 'Finalizado', motivo: cancelado ? 'Cliente desistiu' : '',
         cliente: tipo === 'Balcão' ? undefined : c, nomeAvulso: tipo === 'Balcão' ? 'Balcão' : '', itens,
         forma: tipo === 'iFood' ? 'Repasse iFood' : ['Pix', 'Dinheiro', 'Crédito', 'Débito'][Math.floor(aleat() * 4)], ent: tipo === 'Delivery' ? Math.floor(aleat() * 2) : undefined });
     }
