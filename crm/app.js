@@ -2475,6 +2475,37 @@ function janelaPersonalizada(titulo, corpoHTML, textoOk, acao) {
   const primeiro = janela.querySelector('.janela-corpo input, .janela-corpo textarea');
   if (primeiro) primeiro.focus();
 }
+/* ---------- Busca rápida (Ctrl + K): vai para qualquer tela, cliente, pedido ou prato ---------- */
+const TELAS_EXTRAS = [['novoPedido', 'Novo pedido', 'Pedidos e entregas'], ['configuracoes', 'Configurações', 'Geral'], ['categorias', 'Categorias do cardápio', 'Cozinha'], ['complementos', 'Complementos', 'Cozinha'], ['caixa', 'Abrir ou fechar o caixa', 'Financeiro']];
+function resultadosPaleta(q) {
+  const t = semAcento(q.trim()), dig = q.replace(/\D/g, '');
+  const telas = [];
+  let grupo = '';
+  MENU.forEach(m => { if (m.length === 1) grupo = m[0]; else telas.push([m[0], m[1], grupo]); });
+  const res = [...telas, ...TELAS_EXTRAS].filter(([, nome, g]) => !t || semAcento(nome + ' ' + g).includes(t)).map(([p, nome, g]) => ({ rot: nome, sub: g, pagina: p, icone: '📄' }));
+  if (!t) return res.slice(0, 12);
+  db.clientes.filter(c => semAcento(c.nome).includes(t) || (dig.length >= 4 && String(c.telefone || '').replace(/\D/g, '').includes(dig))).slice(0, 6)
+    .forEach(c => res.push({ rot: c.nome, sub: 'Cliente · ' + (c.telefone || segmentoCliente(c)), pagina: 'clientes', tipo: 'clientes', id: c.id, icone: '👤' }));
+  db.pedidos.filter(p => (/^\d+$/.test(q.trim()) && String(p.numero) === q.trim()) || semAcento(nomeDoPedido(p)).includes(t))
+    .sort((a, b) => b.criadoEm.localeCompare(a.criadoEm)).slice(0, 6)
+    .forEach(p => res.push({ rot: `Pedido nº ${p.numero} · ${nomeDoPedido(p)}`, sub: `${dataBR(p.data)} · ${p.status} · ${brl(p.total)}`, pagina: 'pedidos', tipo: 'pedidos', id: p.id, icone: '🧾' }));
+  db.cardapio.filter(p => semAcento(p.nome).includes(t)).slice(0, 5)
+    .forEach(p => res.push({ rot: p.nome, sub: `Cardápio · ${p.categoria}`, pagina: 'cardapio', busca: p.nome, icone: '🍽' }));
+  return res.slice(0, 20);
+}
+function desenharPaleta() {
+  const el = document.getElementById('paletaLista'); if (!el) return;
+  const r = resultadosPaleta(document.getElementById('paleta').value);
+  el.innerHTML = r.map((x, i) => `<button class="paleta-item ${i === 0 ? 'ativo' : ''}" data-acao="paletaIr" data-pagina="${x.pagina}" data-tipo="${x.tipo || ''}" data-id="${x.id || ''}" data-busca="${esc(x.busca || '')}"><span>${x.icone}</span><b>${esc(x.rot)}</b><small>${esc(x.sub)}</small></button>`).join('') || '<p class="vazio">Nada encontrado.</p>';
+}
+function abrirPaleta() {
+  janelaPersonalizada('Ir para...', `<div class="campo largo"><input id="paleta" type="search" placeholder="Tela, cliente, telefone, nº do pedido ou prato" autocomplete="off" aria-label="Buscar em todo o sistema"></div><div id="paletaLista" class="paleta-lista largo"></div>`, 'Abrir', () => {
+    const b = document.querySelector('#paletaLista .paleta-item.ativo') || document.querySelector('#paletaLista .paleta-item');
+    if (!b) return 'Nada encontrado.';
+    setTimeout(() => ACOES.paletaIr(b), 0); return null;
+  });
+  desenharPaleta();
+}
 const valorCampo = id => { const el = document.getElementById(id); return el && el.value !== '' ? arred(Number(el.value)) : NaN; };
 function botoesPedidoHTML(p) {
   const prox = proximaEtapa(p), ant = etapaAnterior(p);
@@ -3170,6 +3201,14 @@ const ACOES = {
       salvar(); renderizar(); avisar('Excluído.');
     });
   },
+  abrirPaleta: () => abrirPaleta(),
+  paletaIr: el => {
+    if (janela.open) janela.close();
+    const { pagina, tipo, id, busca } = el.dataset;
+    irPara(pagina);
+    if (busca) { estado.busca = busca; document.getElementById('busca').value = busca; renderizar(); }
+    if (tipo && id) { estado.selecionado = { tipo, id }; desenharDetalhes(); }
+  },
   detalhe: el => {
     estado.selecionado = { tipo: el.dataset.tipo, id: el.dataset.id };
     desenharDetalhes();
@@ -3515,6 +3554,7 @@ janela.addEventListener('click', e => { if (e.target === janela) { aoConfirmarJa
 function valorRasc(el) { return el.type === 'number' ? (el.value === '' ? 0 : arred(Number(el.value))) : el.value; }
 document.addEventListener('input', e => {
   const el = e.target;
+  if (el.id === 'paleta') { desenharPaleta(); return; }
   if (el.id === 'mtQtd' && montador) { lerMontador(); document.getElementById('mtPreco').textContent = brl(precoMontado(montador) * Math.max(1, montador.qtd || 1)); return; }
   if (el.dataset.rasc && el.tagName !== 'SELECT') {
     rasc()[el.dataset.rasc] = valorRasc(el);
@@ -3700,6 +3740,14 @@ document.addEventListener('mousemove', e => {
 document.addEventListener('keydown', e => {
   // Enter ou espaço num cartão focado (ex.: pedido no quadro) funciona como clique.
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('[data-acao][tabindex]')) { e.preventDefault(); e.target.click(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); if (!janela.open) abrirPaleta(); return; }
+  if (document.getElementById('paleta') && document.activeElement && document.activeElement.id === 'paleta' && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+    e.preventDefault();
+    const itens = [...document.querySelectorAll('#paletaLista .paleta-item')], i = itens.findIndex(x => x.classList.contains('ativo'));
+    if (!itens.length) return;
+    const n = (i + (e.key === 'ArrowDown' ? 1 : -1) + itens.length) % itens.length;
+    itens.forEach((x, k) => x.classList.toggle('ativo', k === n)); itens[n].scrollIntoView({ block: 'nearest' }); return;
+  }
   if (e.key === '/' && !janela.open && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); document.getElementById('busca').focus(); }
 });
 // A cada minuto, atualiza o tempo dos pedidos no quadro (se ninguém estiver digitando).
