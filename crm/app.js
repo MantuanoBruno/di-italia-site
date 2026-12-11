@@ -85,8 +85,17 @@ function ico(nome) {
 /* ---------- 3. Listas fixas usadas nos formulários ---------- */
 const CARGOS = ['Garçom', 'Gerente', 'Maître', 'Cozinheiro(a)', 'Pizzaiolo', 'Auxiliar de cozinha', 'Caixa', 'Barman', 'Entregador', 'Limpeza', 'Outro'];
 const VINCULOS = ['Funcionário fixo', 'Prestador de serviço'];
-const CATS_CARDAPIO = ['Entradas', 'Massas', 'Pizzas', 'Risotos', 'Carnes', 'Sobremesas', 'Bebidas', 'Vinhos'];
-const EMOJI_CAT = { Entradas: '🥗', Massas: '🍝', Pizzas: '🍕', Risotos: '🍚', Carnes: '🥩', Sobremesas: '🍰', Bebidas: '🥤', Vinhos: '🍷' };
+// Categorias do cardápio: cada restaurante monta as suas (menu Cozinha > Categorias).
+// setor = onde o pedido é preparado (Cozinha, Bar, Pizzaria...): a comanda sai separada por setor.
+const CATEGORIAS_INICIAIS = [['Entradas', '🥗', 'Cozinha'], ['Massas', '🍝', 'Cozinha'], ['Pizzas', '🍕', 'Cozinha'], ['Risotos', '🍚', 'Cozinha'], ['Carnes', '🥩', 'Cozinha'], ['Sobremesas', '🍰', 'Cozinha'], ['Bebidas', '🥤', 'Bar'], ['Vinhos', '🍷', 'Bar']];
+const categoriasIniciais = (extras = []) => [...CATEGORIAS_INICIAIS, ...extras.filter(n => n && !CATEGORIAS_INICIAIS.some(c => c[0] === n)).map(n => [n, '🍽️', 'Cozinha'])]
+  .map(([nome, emoji, setor], i) => ({ id: novoId(), nome, emoji, setor, ordem: i + 1 }));
+const categoriasOrdenadas = () => [...db.categorias].sort((a, b) => (Number(a.ordem) || 0) - (Number(b.ordem) || 0) || a.nome.localeCompare(b.nome));
+const nomesCategorias = () => categoriasOrdenadas().map(c => c.nome);
+const categoriaPorNome = nome => db.categorias.find(c => c.nome === nome);
+const emojiCat = nome => (categoriaPorNome(nome) || {}).emoji || '🍽️';
+const setorCat = nome => (categoriaPorNome(nome) || {}).setor || 'Cozinha';
+const ordemCat = nome => { const i = nomesCategorias().indexOf(nome); return i < 0 ? 999 : i; };
 const CATS_ESTOQUE = ['Massas e farinhas', 'Laticínios', 'Carnes', 'Hortifrúti', 'Molhos e conservas', 'Bebidas', 'Vinhos', 'Descartáveis', 'Limpeza', 'Outros'];
 const UNIDADES = ['kg', 'g', 'L', 'ml', 'un', 'cx', 'pct', 'garrafa'];
 const STATUS_RESERVA = ['Pendente', 'Confirmada', 'Concluída', 'Cancelada'];
@@ -195,7 +204,7 @@ const CONFIG_PADRAO = {
 /* ---------- 4. Banco de dados no navegador ---------- */
 let db;
 function bancoVazio() {
-  return { versao: 3, clientes: [], reservas: [], cardapio: [], estoque: [], equipe: [], faltas: [], vendas: [], recebiveis: [], bairros: [], pedidos: [], acertos: [], formas: [], caixas: [], config: structuredClone(CONFIG_PADRAO) };
+  return { versao: 3, clientes: [], reservas: [], cardapio: [], estoque: [], equipe: [], faltas: [], vendas: [], recebiveis: [], bairros: [], pedidos: [], acertos: [], formas: [], caixas: [], categorias: [], config: structuredClone(CONFIG_PADRAO) };
 }
 function carregar() {
   try {
@@ -211,6 +220,8 @@ function carregar() {
       // Dados de antes das formas configuráveis (versão 2): os prazos e taxas das Configurações viram as formas iniciais.
       if (!Array.isArray(salvo.formas) || !salvo.formas.length) db.formas = formasIniciais(db.config);
       if (!Array.isArray(db.caixas)) db.caixas = [];
+      // Antes das categorias configuráveis: cria as iniciais (mais as que já estavam nos pratos).
+      if (!Array.isArray(salvo.categorias) || !salvo.categorias.length) db.categorias = categoriasIniciais([...new Set(db.cardapio.map(p => p.categoria))]);
       db.versao = 3;
       return;
     }
@@ -418,13 +429,35 @@ const ENT = {
     nome: 'prato', artigo: 'Novo',
     campos: [
       { k: 'nome', label: 'Nome do prato', tipo: 'text', obrig: true, largo: true },
-      { k: 'categoria', label: 'Categoria', tipo: 'select', opcoes: CATS_CARDAPIO, obrig: true },
+      { k: 'categoria', label: 'Categoria', tipo: 'select', opcoes: item => [...new Set([...nomesCategorias(), ...(item && item.categoria ? [item.categoria] : [])])], obrig: true, ajuda: 'Crie e organize as categorias em Cozinha > Categorias.' },
       { k: 'preco', label: 'Preço (R$)', tipo: 'number', obrig: true, min: 0.01, step: 0.01 },
       { k: 'descricao', label: 'Descrição', tipo: 'textarea', largo: true },
       { k: 'disponivel', label: 'Disponível hoje', tipo: 'checkbox', padrao: () => true }
     ],
     validar(d) { if (!(Number(d.preco) > 0)) return 'O preço precisa ser maior que zero.'; },
     texto: p => [p.nome, p.categoria, p.descricao].join(' ')
+  },
+  categorias: {
+    nome: 'categoria', artigo: 'Nova',
+    campos: [
+      { k: 'nome', label: 'Nome', tipo: 'text', obrig: true, ajuda: 'Ex.: Pizzas, Lanches, Açaí, Bebidas.' },
+      { k: 'emoji', label: 'Ícone (emoji)', tipo: 'text', padrao: () => '🍽️' },
+      { k: 'setor', label: 'Setor de preparo', tipo: 'text', obrig: true, padrao: () => 'Cozinha', ajuda: 'Onde é preparado: Cozinha, Bar, Pizzaria, Copa... A comanda sai separada por setor.' },
+      { k: 'ordem', label: 'Ordem no cardápio', tipo: 'number', min: 0, step: 1, padrao: () => db.categorias.length + 1 }
+    ],
+    validar(d, item) {
+      d.nome = d.nome.replace(/\s+/g, ' '); d.setor = d.setor.replace(/\s+/g, ' ');
+      d.emoji = [...(d.emoji || '')].slice(0, 2).join('') || '🍽️';
+      d.ordem = Number(d.ordem) || 0;
+      if (db.categorias.some(c => c.id !== item?.id && semAcento(c.nome) === semAcento(d.nome))) return 'Já existe uma categoria com esse nome.';
+    },
+    // Renomear a categoria leva os pratos junto.
+    depoisValidar(d, item) {
+      if (!item || item.nome === d.nome) return;
+      db.cardapio.forEach(p => { if (p.categoria === item.nome) p.categoria = d.nome; (p.etapas || []).forEach(e => { if (e.categoria === item.nome) e.categoria = d.nome; }); });
+    },
+    podeExcluir: c => { const n = db.cardapio.filter(p => p.categoria === c.nome).length; return n ? `A categoria "${c.nome}" tem ${n} prato(s). Mude os pratos de categoria antes de excluir.` : ''; },
+    texto: c => [c.nome, c.setor].join(' ')
   },
   estoque: {
     nome: 'item de estoque', artigo: 'Novo',
@@ -645,6 +678,7 @@ const MENU = [
   ['relPedidos', 'Relatório de pedidos', 'relatorio'],
   ['Cozinha'],
   ['cardapio', 'Cardápio', 'cardapio'],
+  ['categorias', 'Categorias', 'relatorio'],
   ['estoque', 'Estoque', 'estoque', () => db.estoque.filter(i => statusEstoque(i).cls !== 'ok').length || ''],
   ['Equipe'],
   ['equipe', 'Funcionários e prestadores', 'equipe'],
@@ -892,15 +926,15 @@ const PAGINAS = {
     const cat = f('catCardapio', '');
     const disp = f('dispCardapio', '');
     let lista = db.cardapio.filter(p => (!cat || p.categoria === cat) && (disp === '' || String(!!p.disponivel) === disp));
-    lista = filtrarBusca('cardapio', lista).sort((a, b) => CATS_CARDAPIO.indexOf(a.categoria) - CATS_CARDAPIO.indexOf(b.categoria) || a.nome.localeCompare(b.nome));
-    const chips = [['', 'Todos', '🇮🇹', db.cardapio.length], ...CATS_CARDAPIO.map(c => [c, c, EMOJI_CAT[c], db.cardapio.filter(p => p.categoria === c).length])];
+    lista = filtrarBusca('cardapio', lista).sort((a, b) => ordemCat(a.categoria) - ordemCat(b.categoria) || a.nome.localeCompare(b.nome));
+    const chips = [['', 'Todos', '🇮🇹', db.cardapio.length], ...nomesCategorias().map(c => [c, c, emojiCat(c), db.cardapio.filter(p => p.categoria === c).length])];
     const disponiveis = db.cardapio.filter(p => p.disponivel).length;
     return tituloPagina('Cardápio', `${disponiveis} de ${db.cardapio.length} pratos disponíveis hoje.`, botaoNovo('cardapio', 'Novo prato')) +
       `<div class="chips">${chips.map(([k, t, e, n]) => `<button class="chip ${cat === k ? 'ativo' : ''}" data-acao="filtro" data-chave="catCardapio" data-valor="${k}"><b>${e}</b>${t} <small>(${n})</small></button>`).join('')}</div>
       <div class="filtros"><div class="abas">${[['', 'Todos'], ['true', 'Disponíveis'], ['false', 'Esgotados']].map(([k, t]) => `<button class="${disp === k ? 'ativo' : ''}" data-acao="filtro" data-chave="dispCardapio" data-valor="${k}">${t}</button>`).join('')}</div></div>` +
       (lista.length ? `<div class="grade-pratos">${lista.map(p => `
         <article class="prato ${p.disponivel ? '' : 'esgotado'}">
-          <div class="selo-cat" aria-hidden="true">${EMOJI_CAT[p.categoria] || '🍽️'}</div>
+          <div class="selo-cat" aria-hidden="true">${emojiCat(p.categoria)}</div>
           <div class="corpo">
             <h3>${esc(p.nome)}</h3>
             <p>${esc(p.descricao || p.categoria)}</p>
@@ -913,6 +947,20 @@ const PAGINAS = {
             </div>
           </div>
         </article>`).join('')}</div>` : tabela([], [], 'Nenhum prato nesse filtro.'));
+  },
+
+  categorias() {
+    const lista = filtrarBusca('categorias', categoriasOrdenadas());
+    const linhas = lista.map(c => `<tr>
+      <td><b>${esc(c.emoji)} ${esc(c.nome)}</b></td>
+      <td>${esc(c.setor)}</td>
+      <td class="num">${db.cardapio.filter(p => p.categoria === c.nome).length}</td>
+      <td class="num">${num(c.ordem)}</td>
+      <td class="acoes">${botoesLinha('categorias', c.id)}</td></tr>`);
+    const setores = [...new Set(db.categorias.map(c => c.setor))];
+    return tituloPagina('Categorias do cardápio', 'Como o cardápio é dividido e em que setor cada categoria é preparada.', botaoNovo('categorias', 'Nova categoria')) +
+      `<p class="nota">💡 Setores em uso: <b>${setores.map(esc).join(', ') || '—'}</b>. A comanda de preparo sai uma por setor (ex.: bebidas vão para o Bar, pratos para a Cozinha).</p>` +
+      tabela(['Categoria', 'Setor', '#Pratos', '#Ordem', ''], linhas, 'Cadastre as categorias no botão acima.');
   },
 
   estoque() {
@@ -1137,8 +1185,8 @@ const PAGINAS = {
     const r = rasc();
     const cat = f('npCat', '');
     const lista = filtrarBusca('cardapio', db.cardapio.filter(p => !cat || p.categoria === cat))
-      .sort((a, b) => CATS_CARDAPIO.indexOf(a.categoria) - CATS_CARDAPIO.indexOf(b.categoria) || a.nome.localeCompare(b.nome));
-    const chips = [['', 'Todos', '🇮🇹'], ...CATS_CARDAPIO.filter(c => db.cardapio.some(p => p.categoria === c)).map(c => [c, c, EMOJI_CAT[c]])];
+      .sort((a, b) => ordemCat(a.categoria) - ordemCat(b.categoria) || a.nome.localeCompare(b.nome));
+    const chips = [['', 'Todos', '🇮🇹'], ...nomesCategorias().filter(c => db.cardapio.some(p => p.categoria === c)).map(c => [c, c, emojiCat(c)])];
     const editando = r.editandoId && buscarPor('pedidos', r.editandoId);
     calcularTotais(r);
     return tituloPagina(editando ? `Editar pedido nº ${editando.numero}` : 'Novo pedido', 'Clique nos pratos para colocar no pedido. O resumo fica à direita.', `<button class="btn-sec" data-acao="ir" data-pagina="pedidos">← Voltar ao quadro</button>`) + (editando ? '' : avisoCaixaHTML()) +
@@ -1146,7 +1194,7 @@ const PAGINAS = {
       (lista.length ? `<div class="grade-add">${lista.map(p => {
         const noPedido = soma(r.itens.filter(i => i.pratoId === p.id), i => i.qtd);
         return `<button class="prato-add" data-acao="addItem" data-id="${p.id}" ${p.disponivel ? '' : 'disabled'}>
-          <span class="selo-cat" aria-hidden="true">${EMOJI_CAT[p.categoria] || '🍽️'}</span>
+          <span class="selo-cat" aria-hidden="true">${emojiCat(p.categoria)}</span>
           <span class="info"><b>${esc(p.nome)}</b><small>${p.disponivel ? brl(p.preco) : 'Esgotado'}</small></span>
           ${noPedido ? `<span class="no-pedido">${num(noPedido)}</span>` : '<span class="mais">+</span>'}
         </button>`;
@@ -1884,7 +1932,7 @@ function renderizar() {
   desenharDetalhes();
   document.getElementById('btnNovoTopo').hidden = !TIPO_DA_PAGINA[estado.pagina] && estado.pagina !== 'pedidos';
 }
-const TIPO_DA_PAGINA = { formas: 'formas', bairros: 'bairros', clientes: 'clientes', reservas: 'reservas', cardapio: 'cardapio', estoque: 'estoque', equipe: 'equipe', faltas: 'faltas', faturamento: 'vendas', recebiveis: 'recebiveis', painel: 'vendas' };
+const TIPO_DA_PAGINA = { categorias: 'categorias', formas: 'formas', bairros: 'bairros', clientes: 'clientes', reservas: 'reservas', cardapio: 'cardapio', estoque: 'estoque', equipe: 'equipe', faltas: 'faltas', faturamento: 'vendas', recebiveis: 'recebiveis', painel: 'vendas' };
 
 /* ---------- 13. Formulário genérico (janela) ---------- */
 const janela = document.getElementById('janela');
@@ -2300,8 +2348,8 @@ const ACOES = {
   exemplo: () => confirmar('Recarregar exemplo?', 'Isso <b>substitui todos os dados atuais</b> pelos dados de exemplo. Baixe uma cópia antes se precisar.', 'Recarregar', () => {
     db = dadosDeExemplo(); salvar(); irPara('painel'); avisar('Dados de exemplo carregados.');
   }),
-  apagarTudo: () => confirmar('Apagar tudo?', 'Todos os clientes, reservas, pedidos, caixas, estoque, equipe e lançamentos serão apagados <b>deste navegador</b>. As configurações, os bairros e as formas de pagamento são mantidos.', 'Apagar tudo', () => {
-    const cfg = db.config, bairros = db.bairros, formas = db.formas; db = bancoVazio(); db.config = cfg; db.bairros = bairros; db.formas = formas;
+  apagarTudo: () => confirmar('Apagar tudo?', 'Todos os clientes, reservas, pedidos, caixas, estoque, equipe e lançamentos serão apagados <b>deste navegador</b>. As configurações, os bairros, as formas de pagamento e as categorias são mantidos.', 'Apagar tudo', () => {
+    const cfg = db.config, bairros = db.bairros, formas = db.formas, categorias = db.categorias; db = bancoVazio(); db.config = cfg; db.bairros = bairros; db.formas = formas; db.categorias = categorias;
     db.config.proximoNumero = 1; db.config.dataNumero = ''; estado.rascunho = null; estado.selecionado = null; salvar(); irPara('painel'); avisar('Dados apagados.');
   })
 };
@@ -2412,10 +2460,11 @@ function validarCopia(d) {
       Array.isArray(x.pagamentos || []) && (x.pagamentos || []).every(pg => pg && typeof pg.forma === 'string' && ehNum(pg.valor)),
     acertos: x => x.entregadorId && ehNum(x.total),
     formas: x => typeof x.nome === 'string' && x.nome && Array.isArray(x.usos || []) && ehNum(x.prazo || 0) && ehNum(x.taxa || 0),
+    categorias: x => typeof x.nome === 'string' && x.nome,
     caixas: x => ehData(x.data) && typeof x.abertoEm === 'string' && ehNum(x.trocoInicial) && Array.isArray(x.movimentos || [])
   };
   for (const [lista, ok] of Object.entries(regras)) {
-    if (d[lista] === undefined && ['bairros', 'pedidos', 'acertos', 'formas', 'caixas'].includes(lista)) continue; // cópias antigas não têm
+    if (d[lista] === undefined && ['bairros', 'pedidos', 'acertos', 'formas', 'caixas', 'categorias'].includes(lista)) continue; // cópias antigas não têm
     if (!Array.isArray(d[lista])) throw new Error(`a lista "${lista}" está com formato inválido`);
     const i = d[lista].findIndex(x => !x || typeof x !== 'object' || !x.id || !ok(x));
     if (i >= 0) throw new Error(`registro ${i + 1} de "${lista}" está incompleto ou com data/valor inválido`);
@@ -2485,6 +2534,7 @@ function dadosDeExemplo() {
   ].map(([nome, telefone, email, aniversario, origem, preferencias]) => ({ id: id(), nome, telefone, email, aniversario, origem, preferencias }));
   d.clientes = clientes;
   d.bairros = bairrosIniciais();
+  d.categorias = categoriasIniciais();
   d.formas = formasIniciais(d.config);
   const enderecos = [
     ['Rua Doutor Franco Montoro', '69', '', 'Jardim Atlântico Central', 'Perto da praça'],
