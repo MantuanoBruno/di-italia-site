@@ -532,6 +532,10 @@ a.btn-ver, a.btn-sec, a.btn-pri { text-decoration: none; }
   .comanda .grande { font-size: 16px; font-weight: 700; margin: 4px 0; }
   .comanda .l { display: flex; justify-content: space-between; gap: 8px; }
   .comanda .item { margin-bottom: 4px; font-size: 13px; }
+  .comanda.fonte-grande { font-size: 15px; }
+  .comanda.fonte-grande .item { font-size: 16px; }
+  .comanda.fonte-grande .grande { font-size: 20px; }
+  .comanda .incentivo { font-size: 13px; padding: 4px 0; }
 }
 
 /* ---------- Caixa do dia ---------- */

@@ -351,6 +351,15 @@ const CONFIG_PADRAO = {
   trocoInicial: 100,       // valor sugerido de troco ao abrir o caixa (R$)
   fechamentoCego: false,   // true = quem fecha conta o dinheiro sem ver o valor esperado
   imprimirPorSetor: true,  // comanda de preparo: uma por setor (Cozinha, Bar...) ou tudo junto
+  // O que sai em cada papel (cada restaurante liga e desliga).
+  comandaPrecos: true,        // preço de cada item na via do cliente/entregador
+  comandaTelefone: true,      // telefone do cliente na via do cliente/entregador
+  comandaEndCozinha: false,   // endereço do delivery também na comanda de preparo
+  comandaFonteGrande: false,  // letra maior (bom para impressora de cozinha longe)
+  comandaVias: 1,             // quantas cópias da via do cliente/entregador
+  // Incentivo no pedido do iFood/99: mensagem na via que vai no pacote, chamando para pedir direto.
+  incentivoApps: false,
+  incentivoTexto: 'Da próxima vez, peça direto com a gente pelo WhatsApp e ganhe 10% de desconto!',
   // Cancelamento e senha do gerente (PIN). Sem PIN cadastrado, nada é pedido.
   motivosCancelamento: ['Cliente desistiu', 'Endereço fora da área de entrega', 'Item em falta', 'Pedido duplicado', 'Demora no preparo ou na entrega', 'Erro no pedido'],
   pinGerente: '',
@@ -1994,6 +2003,14 @@ const PAGINAS = {
         <div class="caixa"><h3>Impressão</h3>
           <label class="check-linha" style="margin-top:0"><input type="checkbox" data-config-check="imprimirPorSetor" ${c.imprimirPorSetor ? 'checked' : ''}> Uma comanda de preparo por setor (ex.: Cozinha e Bar em papéis separados)</label>
           <label class="check-linha"><input type="checkbox" data-config-check="imprimirAoConfirmar" ${c.imprimirAoConfirmar ? 'checked' : ''}> Imprimir a comanda de preparo ao confirmar o pedido</label>
+          <label class="check-linha"><input type="checkbox" data-config-check="comandaPrecos" ${c.comandaPrecos !== false ? 'checked' : ''}> Preço de cada item na via do cliente</label>
+          <label class="check-linha"><input type="checkbox" data-config-check="comandaTelefone" ${c.comandaTelefone !== false ? 'checked' : ''}> Telefone do cliente na via do cliente</label>
+          <label class="check-linha"><input type="checkbox" data-config-check="comandaEndCozinha" ${c.comandaEndCozinha ? 'checked' : ''}> Endereço do delivery também na comanda de preparo</label>
+          <label class="check-linha"><input type="checkbox" data-config-check="comandaFonteGrande" ${c.comandaFonteGrande ? 'checked' : ''}> Letra maior nas comandas</label>
+          <div class="campo" style="margin-top:8px"><label for="cfg-vias">Cópias da via do cliente/entregador</label><input id="cfg-vias" type="number" min="1" max="3" step="1" data-config="comandaVias" value="${c.comandaVias || 1}" style="width:80px"></div>
+          <h4 style="margin:14px 0 4px">Incentivo nos pedidos do iFood e 99Food</h4>
+          <label class="check-linha" style="margin-top:0"><input type="checkbox" data-config-check="incentivoApps" ${c.incentivoApps ? 'checked' : ''}> Imprimir uma mensagem na via que vai no pacote</label>
+          <div class="campo"><label for="cfg-incentivo">Mensagem</label><textarea id="cfg-incentivo" rows="2" maxlength="200" data-config-texto="incentivoTexto">${esc(c.incentivoTexto || '')}</textarea><span class="ajuda">Ex.: chame o cliente para pedir direto (WhatsApp, site ou cardápio online) com um cupom. Assim você não paga a comissão do app no próximo pedido.</span></div>
           <p style="margin:10px 0 0;color:var(--tinta-2);font-size:13px">O setor de cada prato vem da categoria dele (<button class="link" data-acao="ir" data-pagina="categorias">Categorias</button>).</p>
         </div>
         <div class="caixa"><h3>Meta</h3>
@@ -2250,12 +2267,14 @@ function comandaHTML(p, via, setor = '') {
     const itens = (p.itens || []).filter(i => !setor || !db.config.imprimirPorSetor || setoresDoItem(i).includes(setor));
     const st = db.config.imprimirPorSetor ? setor : '';
     return cab + itens.map(i => `<div class="item"><b>${num(i.qtd)}x ${esc(i.nome)}</b>${detalheItemLinhas(i, st).map(l => `<br>&nbsp;&nbsp;${esc(l)}`).join('')}${i.obs ? `<br>&nbsp;&nbsp;» ${esc(i.obs)}` : ''}</div>`).join('') +
-      (p.obs ? `<hr><b>OBS:</b> ${esc(p.obs)}` : '') + `<hr><div class="c">${esc(nomeDoPedido(p))}</div>`;
+      (p.obs ? `<hr><b>OBS:</b> ${esc(p.obs)}` : '') + `<hr><div class="c">${esc(nomeDoPedido(p))}</div>` +
+      (db.config.comandaEndCozinha && p.tipo === 'Delivery' ? `<div class="c">${esc(enderecoTexto(e))}</div>` : '');
   }
   const dinheiro = somaDinheiro(p.pagamentos);
-  return cab + `<b>${esc(nomeDoPedido(p))}</b><br>${esc((c && c.telefone) || p.telefoneAvulso || '')}` +
+  const precos = db.config.comandaPrecos !== false;
+  return cab + `<b>${esc(nomeDoPedido(p))}</b>${db.config.comandaTelefone !== false ? `<br>${esc((c && c.telefone) || p.telefoneAvulso || '')}` : ''}` +
     (p.tipo === 'Delivery' ? `<br>${esc(enderecoTexto(e))}${e.referencia ? `<br>Ref.: ${esc(e.referencia)}` : ''}` : '') + '<hr>' +
-    (p.itens || []).map(i => L(`${num(i.qtd)}x ${esc(i.nome)}${i.obs ? ` (${esc(i.obs)})` : ''}`, brl(i.preco * i.qtd)) + detalheItemLinhas(i).map(l => `<div>&nbsp;&nbsp;${esc(l)}</div>`).join('')).join('') + '<hr>' +
+    (p.itens || []).map(i => L(`${num(i.qtd)}x ${esc(i.nome)}${i.obs ? ` (${esc(i.obs)})` : ''}`, precos ? brl(i.preco * i.qtd) : '') + detalheItemLinhas(i).map(l => `<div>&nbsp;&nbsp;${esc(l)}</div>`).join('')).join('') + '<hr>' +
     L('Itens', brl(p.subtotal)) + (Number(p.taxaEntrega) ? L('Entrega', brl(p.taxaEntrega)) : '') +
     (Number(p.acrescimo) ? L('Acréscimo', brl(p.acrescimo)) : '') + (Number(p.desconto) ? L('Desconto', '- ' + brl(p.desconto)) : '') + (Number(p.descontoCupom) ? L('Cupom ' + esc(p.cupomCodigo), '- ' + brl(p.descontoCupom)) : '') + (Number(p.cashbackUsado) ? L('Cashback', '- ' + brl(p.cashbackUsado)) : '') +
     (Number(p.acrescimoForma) ? L('Acréscimo pagamento', brl(p.acrescimoForma)) : '') + (Number(p.caixinha) ? L('Caixinha', brl(p.caixinha)) : '') +
@@ -2263,11 +2282,12 @@ function comandaHTML(p, via, setor = '') {
     (p.pagamentos || []).map(x => L(esc(x.forma), brl(x.valor))).join('') +
     (Number(p.trocoPara) > dinheiro && dinheiro ? L('Troco para ' + brl(p.trocoPara), 'levar ' + brl(p.trocoPara - dinheiro)) : '') +
     (p.obs ? `<hr><b>OBS:</b> ${esc(p.obs)}` : '') + (p.entregadorId ? `<hr>Entregador: ${esc(nomePessoa(p.entregadorId))}` : '') +
-    (db.config.rodapeComanda ? `<hr><div class="c">${esc(db.config.rodapeComanda)}</div>` : '');
+    (db.config.rodapeComanda ? `<hr><div class="c">${esc(db.config.rodapeComanda)}</div>` : '') +
+    (db.config.incentivoApps && ehApp(p.tipo) && db.config.incentivoTexto ? `<hr><div class="c incentivo"><b>${esc(db.config.incentivoTexto)}</b></div>` : '');
 }
 function imprimir(html) {
   // Vários papéis (ex.: uma comanda por setor): cada um sai numa folha.
-  document.getElementById('impressao').innerHTML = (Array.isArray(html) ? html : [html]).map(h => `<div class="comanda">${h}</div>`).join('');
+  document.getElementById('impressao').innerHTML = (Array.isArray(html) ? html : [html]).map(h => `<div class="comanda ${db.config.comandaFonteGrande ? 'fonte-grande' : ''}">${h}</div>`).join('');
   window.print();
 }
 // Fechamento (ou parcial) do caixa no mesmo papel de 72 mm da comanda.
@@ -3252,7 +3272,7 @@ const ACOES = {
   imprimirPedido: el => {
     const p = buscarPor('pedidos', el.dataset.id); if (!p) return;
     if (el.dataset.via === 'cozinha') imprimir(el.dataset.setor ? [comandaHTML(p, 'cozinha', el.dataset.setor)] : comandasPreparo(p));
-    else imprimir(comandaHTML(p, el.dataset.via));
+    else imprimir(Array(Math.min(3, Math.max(1, Number(db.config.comandaVias) || 1))).fill(comandaHTML(p, el.dataset.via)));
   },
   verCarrinho: () => document.getElementById('detalhes').scrollIntoView({ behavior: 'smooth' }),
   fecharJanela: () => { aoConfirmarJanela = null; montador = null; janela.close(); },
@@ -3404,6 +3424,7 @@ document.addEventListener('change', e => {
     else if (g.startsWith('tempo') && (!Number.isInteger(v) || v > 600)) erro = 'Use um número inteiro de minutos (0 a 600).';
     else if (g === 'descontoLivre' && temPin() && !estado.pinLiberado) { renderizar(); return; }
     else if (g === 'descontoLivre' && v > 100) erro = 'O desconto livre deve ficar entre 0 e 100%.';
+    else if (g === 'comandaVias' && (!Number.isInteger(v) || v < 1 || v > 3)) erro = 'Use de 1 a 3 cópias.';
     else if (g === 'cashbackPct' && v > 50) erro = 'O cashback deve ficar entre 0 e 50%.';
     else if (g === 'cashbackValidade' && (!Number.isInteger(v) || v > 3650)) erro = 'Use um número inteiro de dias.';
     else if (['pedidosFiel', 'diasEmRisco', 'diasPerdido'].includes(g) && (!Number.isInteger(v) || v < 1 || v > 3650)) erro = 'Use um número inteiro maior que zero.';
