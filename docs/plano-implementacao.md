@@ -144,6 +144,18 @@ Fontes: [Mobile Time](https://www.mobiletime.com.br/noticias/07/11/2025/99food-k
 - **Monitoramento de erros** (saber quando algo quebrou antes do cliente reclamar).
 - Futuro: garçons/mesas, cardápio digital próprio (pedido online sem taxa de app).
 
+### 5.8 Achados da 2ª pesquisa no Saipos (11/12/2026)
+Relatório completo: [Saipos x CRM: o que falta e o que melhorar](https://claude.ai/artifact/SvSg5hQuza1qhq5GbBnB8X).
+O que dá para fazer **já, sem servidor**, em ordem:
+1. **Caixa do dia** (abertura, sangria, reforço, fechamento conferido por forma de pagamento): no Saipos,
+   todos os fechamentos de 01 a 10/12 tiveram diferença.
+2. **Complementos, pizza grande meio a meio e combos** (os pedidos reais usam muito; rever a decisão do plano 1).
+3. **Canal Brendi** (9 de 26 pedidos de entrega em 10–11/12) e formas "Pago online" e "Maquininha com entregador".
+4. **Motivos de cancelamento prontos e PIN do gerente** para cancelar e dar desconto.
+5. **Contas a pagar e fornecedores**.
+6. **Relatórios**: tempo por etapa (mín./méd./máx.), vendas por período com canal e turno, itens vendidos.
+Para a fase online, somar à lista de integrações a **Brendi** (perguntar se tem API ou Open Delivery).
+
 ## 6. O que depende do Bruno (não dá para fazer por código)
 
 | O quê | Para quê | Quanto demora / custa |
