@@ -204,6 +204,19 @@ function avisoCaixaHTML() {
   return `<p class="nota alerta">🔒 <b>O caixa está fechado.</b> Abra o caixa para lançar e finalizar pedidos. <button class="btn-pri" data-acao="abrirCaixa" style="margin-left:8px;padding:6px 12px">Abrir caixa</button></p>`;
 }
 
+/* Canais de venda: de onde o pedido veio (Telefone, WhatsApp, Site, Brendi...). Cada restaurante monta os seus.
+   iFood e 99Food já são o próprio tipo do pedido. comissao = % que o aplicativo cobra (só para o relatório). */
+const USOS_CANAL = ['Balcão', 'Delivery'];
+const CANAIS_INICIAIS = [['Presencial', ['Balcão']], ['Telefone', ['Balcão', 'Delivery']], ['WhatsApp', ['Balcão', 'Delivery']], ['Site', ['Balcão', 'Delivery']], ['Brendi', ['Balcão', 'Delivery']]];
+const canaisIniciais = () => CANAIS_INICIAIS.map(([nome, usos]) => ({ id: novoId(), nome, usos, ativo: true, comissao: 0 }));
+const ehApp = t => t === 'iFood' || t === '99Food';
+function canaisDoTipo(t) {
+  if (ehApp(t)) return [t];
+  const l = (db.canais || []).filter(c => c.ativo && (c.usos || []).includes(t)).map(c => c.nome);
+  return l.length ? l : ['Presencial'];
+}
+const origemDoPedido = p => p.canal || (ehApp(p.tipo) ? p.tipo : '(não informado)');
+
 const NOVO_CLIENTE = '__novo__'; // valor especial do select de clientes na reserva
 
 // Áreas de entrega que o Di Itália já usava no Saipos (taxa do cliente e valor do entregador, em R$).
@@ -236,7 +249,7 @@ const CONFIG_PADRAO = {
 /* ---------- 4. Banco de dados no navegador ---------- */
 let db;
 function bancoVazio() {
-  return { versao: 3, clientes: [], reservas: [], cardapio: [], estoque: [], equipe: [], faltas: [], vendas: [], recebiveis: [], bairros: [], pedidos: [], acertos: [], formas: [], caixas: [], categorias: [], grupos: [], config: structuredClone(CONFIG_PADRAO) };
+  return { versao: 3, clientes: [], reservas: [], cardapio: [], estoque: [], equipe: [], faltas: [], vendas: [], recebiveis: [], bairros: [], pedidos: [], acertos: [], formas: [], caixas: [], categorias: [], grupos: [], canais: [], config: structuredClone(CONFIG_PADRAO) };
 }
 function carregar() {
   try {
@@ -253,6 +266,7 @@ function carregar() {
       if (!Array.isArray(salvo.formas) || !salvo.formas.length) db.formas = formasIniciais(db.config);
       if (!Array.isArray(db.caixas)) db.caixas = [];
       if (!Array.isArray(db.grupos)) db.grupos = [];
+      if (!Array.isArray(salvo.canais) || !salvo.canais.length) db.canais = canaisIniciais();
       // Antes das categorias configuráveis: cria as iniciais (mais as que já estavam nos pratos).
       if (!Array.isArray(salvo.categorias) || !salvo.categorias.length) db.categorias = categoriasIniciais([...new Set(db.cardapio.map(p => p.categoria))]);
       db.versao = 3;
@@ -370,7 +384,7 @@ function novoRascunho(tipo = 'Balcão') {
     tipo, clienteId: '', nomeAvulso: '', telefoneAvulso: '',
     endereco: { rua: '', numeroCasa: '', complemento: '', referencia: '', bairroId: '' },
     itens: [], taxaEntrega: 0, valorEntregador: 0, desconto: 0, acrescimo: 0, motivoAjuste: '',
-    forma: formasDoTipo(tipo)[0], forma2: '', valor2: 0, trocoPara: 0, obs: '', editandoId: ''
+    forma: formasDoTipo(tipo)[0], forma2: '', valor2: 0, trocoPara: 0, obs: '', editandoId: '', canal: canaisDoTipo(tipo)[0]
   };
 }
 const rasc = () => (estado.rascunho ||= novoRascunho());
@@ -712,6 +726,28 @@ const ENT = {
     },
     texto: x => [x.nome, x.origem, (x.usos || []).join(' ')].join(' ')
   },
+  canais: {
+    nome: 'canal de venda', artigo: 'Novo',
+    campos: [
+      { k: 'nome', label: 'Nome do canal', tipo: 'text', obrig: true, largo: true, ajuda: 'De onde o pedido chega. Ex.: WhatsApp, Telefone, Site próprio, Brendi, Instagram.' },
+      { k: 'usos', label: 'Aparece nos pedidos do tipo', tipo: 'multi', opcoes: USOS_CANAL, padrao: () => ['Balcão', 'Delivery'] },
+      { k: 'comissao', label: 'Comissão cobrada pelo canal (%)', tipo: 'number', min: 0, step: 0.01, padrao: () => 0, ajuda: 'Para plataformas que cobram por pedido. Usado só no relatório (custo estimado).' },
+      { k: 'ativo', label: 'Ativo', tipo: 'checkbox', padrao: () => true }
+    ],
+    validar(d, item) {
+      d.nome = d.nome.replace(/\s+/g, ' '); d.comissao = Number(d.comissao) || 0;
+      if (ehApp(d.nome) || db.canais.some(c => c.id !== item?.id && semAcento(c.nome) === semAcento(d.nome))) return 'Já existe um canal com esse nome (iFood e 99Food já são tipos de pedido).';
+      if (d.comissao > 100) return 'A comissão deve ficar entre 0 e 100%.';
+      if (!d.usos.length) return 'Marque em qual tipo de pedido o canal aparece.';
+    },
+    depoisValidar(d, item) {
+      if (!item || item.nome === d.nome) return;
+      db.pedidos.forEach(p => { if (p.canal === item.nome) p.canal = d.nome; });
+      if (estado.rascunho && estado.rascunho.canal === item.nome) estado.rascunho.canal = d.nome;
+    },
+    avisoExcluir: c => { const n = db.pedidos.filter(p => p.canal === c.nome).length; return n ? `${n} pedido(s) antigos continuam com o canal "${c.nome}" no histórico. Dica: desmarque "Ativo" para só esconder.` : ''; },
+    texto: c => [c.nome, (c.usos || []).join(' ')].join(' ')
+  },
   caixas: {
     nome: 'abertura de caixa', artigo: 'Nova',
     campos: [
@@ -728,7 +764,7 @@ const ENT = {
   pedidos: {
     nome: 'pedido', artigo: 'Novo',
     campos: [], // pedidos têm tela própria ("Novo pedido"); aqui fica só a busca
-    texto: p => [p.numero, p.tipo, p.status, nomeDoPedido(p), enderecoTexto(p.endereco), formasDoPedido(p), p.entregadorId ? nomePessoa(p.entregadorId) : '', (p.itens || []).map(i => i.nome).join(' ')].join(' ')
+    texto: p => [p.numero, p.tipo, origemDoPedido(p), p.status, nomeDoPedido(p), enderecoTexto(p.endereco), formasDoPedido(p), p.entregadorId ? nomePessoa(p.entregadorId) : '', (p.itens || []).map(i => i.nome).join(' ')].join(' ')
   },
   recebiveis: {
     nome: 'pagamento a receber', artigo: 'Novo',
@@ -775,6 +811,7 @@ const MENU = [
   ['pedidos', 'Pedidos', 'pedidos', () => db.pedidos.filter(pedidoAberto).length || ''],
   ['bairros', 'Bairros e taxas', 'mapa'],
   ['acerto', 'Acerto de entregadores', 'moto'],
+  ['canais', 'Canais de venda', 'mapa'],
   ['relPedidos', 'Relatório de pedidos', 'relatorio'],
   ['Cozinha'],
   ['cardapio', 'Cardápio', 'cardapio'],
@@ -1053,6 +1090,21 @@ const PAGINAS = {
         </article>`).join('')}</div>` : tabela([], [], 'Nenhum prato nesse filtro.'));
   },
 
+  canais() {
+    const lista = filtrarBusca('canais', [...db.canais]);
+    const mes = mesDe(hoje());
+    const linhas = lista.map(c => `<tr>
+      <td><b>${esc(c.nome)}</b></td>
+      <td>${(c.usos || []).map(esc).join(', ')}</td>
+      <td class="num">${Number(c.comissao) ? num(c.comissao) + '%' : '—'}</td>
+      <td class="num">${db.pedidos.filter(p => p.canal === c.nome && mesDe(p.data) === mes && p.status !== 'Cancelado').length}</td>
+      <td>${c.ativo ? '<span class="tag ok">Ativo</span>' : '<span class="tag neutro">Desativado</span>'}</td>
+      <td class="acoes">${botoesLinha('canais', c.id)}</td></tr>`);
+    return tituloPagina('Canais de venda', 'De onde os pedidos chegam. Escolhido no Novo pedido e usado no relatório.', botaoNovo('canais', 'Novo canal')) +
+      `<p class="nota">💡 iFood e 99Food já são tipos de pedido. Cadastre aqui os outros canais (WhatsApp, telefone, site, Brendi...). A comissão serve para o relatório mostrar quanto cada canal custa.</p>` +
+      tabela(['Canal', 'Aparece em', '#Comissão', '#Pedidos no mês', 'Situação', ''], linhas, 'Cadastre os canais no botão acima.');
+  },
+
   complementos() {
     const lista = filtrarBusca('grupos', [...db.grupos]).sort((a, b) => a.nome.localeCompare(b.nome));
     const linhas = lista.map(g => `<tr>
@@ -1261,7 +1313,7 @@ const PAGINAS = {
     const cartao = p => {
       const min = minutosDesde(p.criadoEm);
       return `<article class="cartao-pedido ${pedidoAtrasado(p) ? 'atrasado' : ''} ${sel === p.id ? 'sel' : ''}" data-acao="detalhe" data-tipo="pedidos" data-id="${p.id}" tabindex="0" role="button" aria-label="Pedido nº ${p.numero}, ${esc(nomeDoPedido(p))}">
-        <header><b>nº ${p.numero}</b><span class="tag-tipo ${classeTipo(p.tipo)}">${esc(p.tipo)}</span><span class="tempo" title="Feito às ${horaDe(p.criadoEm)}">${min < 60 ? min + ' min' : Math.floor(min / 60) + 'h' + String(min % 60).padStart(2, '0')}</span></header>
+        <header><b>nº ${p.numero}</b><span class="tag-tipo ${classeTipo(p.tipo)}">${esc(p.tipo)}</span>${p.canal && !ehApp(p.tipo) ? `<span class="tag-canal">${esc(p.canal)}</span>` : ''}<span class="tempo" title="Feito às ${horaDe(p.criadoEm)}">${min < 60 ? min + ' min' : Math.floor(min / 60) + 'h' + String(min % 60).padStart(2, '0')}</span></header>
         <strong>${esc(nomeDoPedido(p))}</strong>
         <small>${p.tipo === 'Delivery' ? esc(nomeBairro(p.endereco && p.endereco.bairroId) || 'sem bairro') : `${qtdItens(p)} item(ns)`}${p.entregadorId ? ' · 🛵 ' + esc(nomePessoa(p.entregadorId).split(' ')[0]) : ''}</small>
         <footer><span>${brl(p.total)}</span><small>${esc(formasDoPedido(p))}</small></footer>
@@ -1367,6 +1419,11 @@ const PAGINAS = {
     const itens = Object.values(validos.flatMap(p => p.itens || []).reduce((o, i) => {
       o[i.nome] ||= { nome: i.nome, qtd: 0, v: 0 }; o[i.nome].qtd += Number(i.qtd); o[i.nome].v += i.preco * i.qtd; return o;
     }, {})).sort((a, b) => b.qtd - a.qtd || b.v - a.v).slice(0, 10);
+    const porCanal = Object.values(validos.reduce((o, p) => {
+      const k = origemDoPedido(p), c = db.canais.find(x => x.nome === k);
+      o[k] ||= { nome: k, n: 0, v: 0, comissao: 0 };
+      o[k].n++; o[k].v += p.total; o[k].comissao += p.total * (Number(c && c.comissao) || 0) / 100; return o;
+    }, {})).sort((a, b) => b.v - a.v);
     const motivos = Object.entries(cancelados.reduce((o, p) => ((o[p.motivoCancelamento || '(sem motivo)'] = (o[p.motivoCancelamento || '(sem motivo)'] || 0) + 1), o), {})).sort((a, b) => b[1] - a[1]);
     return tituloPagina('Relatório de pedidos', 'Como foram os pedidos no mês: tipos, bairros, pratos e tempo de entrega.') +
       `<div class="filtros">${seletorMes('relMes')}</div>
@@ -1380,7 +1437,9 @@ const PAGINAS = {
         <div class="caixa"><h3>Vendido por tipo de pedido</h3>${validos.length ? barrasH(agrupar(validos, 'tipo', p => p.total, TIPOS_PEDIDO)) : '<p class="vazio">Sem pedidos neste mês.</p>'}</div>
         <div class="caixa"><h3>Cancelamentos</h3>${motivos.length ? `<div class="resumo-linhas" style="border:0;margin:0;padding:0">${motivos.map(([m, n]) => `<div><span>${esc(m)}</span><span>${n}</span></div>`).join('')}</div>` : '<p class="vazio">Nenhum cancelamento. 👏</p>'}</div>
       </div>
-      <div class="secao-titulo"><h2>Delivery por bairro</h2></div>` +
+      <div class="secao-titulo"><h2>Vendas por canal</h2><button class="link" data-acao="ir" data-pagina="canais">configurar canais →</button></div>` +
+      tabela(['Canal', '#Pedidos', '#Vendido', '#Ticket médio', '#Comissão estimada'], porCanal.map(c => `<tr><td><b>${esc(c.nome)}</b></td><td class="num">${c.n}</td><td class="num">${brl(c.v)}</td><td class="num">${brl(c.v / c.n)}</td><td class="num">${c.comissao ? brl(c.comissao) : '—'}</td></tr>`), 'Nenhum pedido neste mês.') +
+      `<div class="secao-titulo"><h2>Delivery por bairro</h2></div>` +
       tabela(['Bairro', '#Pedidos', '#Vendido', '#Taxas cobradas'], porBairro.map(b => `<tr><td><b>${esc(b.nome)}</b></td><td class="num">${b.n}</td><td class="num">${brl(b.v)}</td><td class="num">${brl(b.taxa)}</td></tr>`), 'Nenhum delivery neste mês.') +
       `<div class="secao-titulo"><h2>Pratos mais pedidos</h2></div>` +
       tabela(['Prato', '#Quantidade', '#Vendido'], itens.map(i => `<tr><td><b>${esc(i.nome)}</b></td><td class="num">${num(i.qtd)}</td><td class="num">${brl(i.v)}</td></tr>`), 'Nenhum pedido neste mês.');
@@ -1639,6 +1698,7 @@ function detalhePedido(p) {
       <dl>
         <dt>Telefone</dt><dd>${linkWhats(tel)}</dd>
         ${p.tipo === 'Delivery' ? `<dt>Endereço</dt><dd>${esc(enderecoTexto(end) || '—')}${end.referencia ? `<br><small>Ref.: ${esc(end.referencia)}</small>` : ''}${end.rua ? `<br><a href="${linkMapa(end)}" target="_blank" rel="noopener">Abrir no mapa</a>` : ''}</dd>` : ''}
+        <dt>Canal</dt><dd>${esc(origemDoPedido(p))}</dd>
         <dt>Feito às</dt><dd>${horaDe(p.criadoEm)} de ${dataBR(p.data)}</dd>
         ${pedidoAberto(p) ? `<dt>Previsto</dt><dd>${horaDe(p.prometidoPara)}</dd>` : ''}
         ${p.entregadorId ? `<dt>Entregador</dt><dd>${esc(nomePessoa(p.entregadorId))}</dd>` : ''}
@@ -1732,7 +1792,7 @@ function comandaHTML(p, via, setor = '') {
   const L = (a, b = '') => `<div class="l"><span>${a}</span><span>${b}</span></div>`;
   const cab = `<div class="c"><b>DI ITÁLIA</b><br>${via === 'cozinha' ? 'COMANDA · ' + esc((setor || 'PREPARO').toUpperCase()) : p.tipo === 'Delivery' ? 'VIA DO ENTREGADOR' : 'VIA DO CLIENTE'}</div>
     <div class="grande">PEDIDO Nº ${p.numero}</div>
-    ${L(esc(p.tipo.toUpperCase()), `${dataCurta(p.data)} ${horaDe(p.criadoEm)}`)}${pedidoAberto(p) ? L('Previsto', horaDe(p.prometidoPara)) : ''}<hr>`;
+    ${L(esc(p.tipo.toUpperCase()) + (p.canal && !ehApp(p.tipo) ? ' · ' + esc(p.canal) : ''), `${dataCurta(p.data)} ${horaDe(p.criadoEm)}`)}${pedidoAberto(p) ? L('Previsto', horaDe(p.prometidoPara)) : ''}<hr>`;
   if (via === 'cozinha') {
     const itens = (p.itens || []).filter(i => !setor || !db.config.imprimirPorSetor || setoresDoItem(i).includes(setor));
     const st = db.config.imprimirPorSetor ? setor : '';
@@ -1965,6 +2025,7 @@ function carrinhoHTML(r) {
     <div class="detalhes-topo"><h2>${r.editandoId ? 'Editando' : 'Pedido'}</h2>${r.itens.length || r.editandoId ? `<button class="link" data-acao="limparPedido">${r.editandoId ? 'descartar edição' : 'limpar'}</button>` : ''}</div>
     ${r.editandoId ? '' : `<div class="abas abas-tipo">${TIPOS_NOVO_PEDIDO.map(t => `<button class="${r.tipo === t ? 'ativo' : ''}" data-acao="tipoPedido" data-valor="${t}">${t}</button>`).join('')}</div>`}
     <div class="carrinho">
+      ${ehApp(r.tipo) ? '' : (() => { const cs = [...new Set([...canaisDoTipo(r.tipo), ...(r.canal ? [r.canal] : [])])]; return campo('Canal (de onde veio o pedido)', `<select data-rasc="canal">${cs.map(x => `<option ${x === r.canal ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>`); })()}
       ${clienteDoCarrinhoHTML(r, campo, inp)}
       <h3>Itens</h3>
       <div class="lista-mini">${r.itens.map((i, n) => `
@@ -2088,7 +2149,8 @@ function confirmarRascunho() {
     itens: r.itens.map(i => ({ ...i, obs: String(i.obs || '').trim() })),
     taxaEntrega: arred(Number(r.taxaEntrega) || 0), valorEntregador: arred(Number(r.valorEntregador) || 0),
     desconto: arred(Number(r.desconto) || 0), acrescimo: arred(Number(r.acrescimo) || 0), motivoAjuste: String(r.motivoAjuste).trim(),
-    pagamentos, trocoPara: arred(Number(r.trocoPara) || 0), obs: String(r.obs).trim()
+    pagamentos, trocoPara: arred(Number(r.trocoPara) || 0), obs: String(r.obs).trim(),
+    canal: ehApp(r.tipo) ? r.tipo : r.canal || canaisDoTipo(r.tipo)[0]
   };
   calcularTotais(dados);
   let p = r.editandoId && buscarPor('pedidos', r.editandoId);
@@ -2182,7 +2244,7 @@ function renderizar() {
   desenharDetalhes();
   document.getElementById('btnNovoTopo').hidden = !TIPO_DA_PAGINA[estado.pagina] && estado.pagina !== 'pedidos';
 }
-const TIPO_DA_PAGINA = { complementos: 'grupos', categorias: 'categorias', formas: 'formas', bairros: 'bairros', clientes: 'clientes', reservas: 'reservas', cardapio: 'cardapio', estoque: 'estoque', equipe: 'equipe', faltas: 'faltas', faturamento: 'vendas', recebiveis: 'recebiveis', painel: 'vendas' };
+const TIPO_DA_PAGINA = { canais: 'canais', complementos: 'grupos', categorias: 'categorias', formas: 'formas', bairros: 'bairros', clientes: 'clientes', reservas: 'reservas', cardapio: 'cardapio', estoque: 'estoque', equipe: 'equipe', faltas: 'faltas', faturamento: 'vendas', recebiveis: 'recebiveis', painel: 'vendas' };
 
 /* ---------- 13. Formulário genérico (janela) ---------- */
 const janela = document.getElementById('janela');
@@ -2473,6 +2535,7 @@ const ACOES = {
   tipoPedido: el => {
     const r = rasc();
     r.tipo = el.dataset.valor;
+    if (!canaisDoTipo(r.tipo).includes(r.canal)) r.canal = canaisDoTipo(r.tipo)[0];
     if (!formasDoTipo(r.tipo).includes(r.forma)) r.forma = formasDoTipo(r.tipo)[0];
     if (r.forma2 && !formasDoTipo(r.tipo).includes(r.forma2)) { r.forma2 = ''; r.valor2 = 0; }
     aoMudarTipoRascunho(r);
@@ -2508,7 +2571,7 @@ const ACOES = {
       ...novoRascunho(p.tipo), tipo: p.tipo, clienteId: p.clienteId, nomeAvulso: p.nomeAvulso || '', telefoneAvulso: p.telefoneAvulso || '',
       endereco: { ...novoRascunho().endereco, ...(p.endereco || {}) }, itens: p.itens.map(i => ({ ...i })),
       taxaEntrega: p.taxaEntrega, desconto: p.desconto, acrescimo: p.acrescimo, motivoAjuste: p.motivoAjuste || '',
-      forma: p1 ? p1.forma : formasDoTipo(p.tipo)[0], forma2: p2 ? p2.forma : '', valor2: p2 ? p2.valor : 0, trocoPara: p.trocoPara || 0, obs: p.obs || '', editandoId: p.id
+      forma: p1 ? p1.forma : formasDoTipo(p.tipo)[0], forma2: p2 ? p2.forma : '', valor2: p2 ? p2.valor : 0, trocoPara: p.trocoPara || 0, obs: p.obs || '', editandoId: p.id, canal: p.canal || canaisDoTipo(p.tipo)[0]
     };
     irPara('novoPedido');
   },
@@ -2644,8 +2707,8 @@ const ACOES = {
   exemplo: () => confirmar('Recarregar exemplo?', 'Isso <b>substitui todos os dados atuais</b> pelos dados de exemplo. Baixe uma cópia antes se precisar.', 'Recarregar', () => {
     db = dadosDeExemplo(); salvar(); irPara('painel'); avisar('Dados de exemplo carregados.');
   }),
-  apagarTudo: () => confirmar('Apagar tudo?', 'Todos os clientes, reservas, pedidos, caixas, estoque, equipe e lançamentos serão apagados <b>deste navegador</b>. As configurações, os bairros, as formas de pagamento, as categorias e os complementos são mantidos.', 'Apagar tudo', () => {
-    const cfg = db.config, bairros = db.bairros, formas = db.formas, categorias = db.categorias, grupos = db.grupos; db = bancoVazio(); db.config = cfg; db.bairros = bairros; db.formas = formas; db.categorias = categorias; db.grupos = grupos;
+  apagarTudo: () => confirmar('Apagar tudo?', 'Todos os clientes, reservas, pedidos, caixas, estoque, equipe e lançamentos serão apagados <b>deste navegador</b>. As configurações, os bairros, as formas de pagamento, as categorias, os complementos e os canais são mantidos.', 'Apagar tudo', () => {
+    const cfg = db.config, bairros = db.bairros, formas = db.formas, categorias = db.categorias, grupos = db.grupos, canais = db.canais; db = bancoVazio(); db.canais = canais; db.config = cfg; db.bairros = bairros; db.formas = formas; db.categorias = categorias; db.grupos = grupos;
     db.config.proximoNumero = 1; db.config.dataNumero = ''; estado.rascunho = null; estado.selecionado = null; salvar(); irPara('painel'); avisar('Dados apagados.');
   })
 };
@@ -2763,11 +2826,12 @@ function validarCopia(d) {
     acertos: x => x.entregadorId && ehNum(x.total),
     formas: x => typeof x.nome === 'string' && x.nome && Array.isArray(x.usos || []) && ehNum(x.prazo || 0) && ehNum(x.taxa || 0),
     categorias: x => typeof x.nome === 'string' && x.nome,
+    canais: x => typeof x.nome === 'string' && x.nome && Array.isArray(x.usos || []),
     grupos: x => typeof x.nome === 'string' && x.nome && Array.isArray(x.opcoes) && x.opcoes.every(o => o && typeof o === 'object' && typeof o.nome === 'string'),
     caixas: x => ehData(x.data) && typeof x.abertoEm === 'string' && ehNum(x.trocoInicial) && Array.isArray(x.movimentos || []) && (x.movimentos || []).every(m => m && typeof m === 'object' && ehNum(m.valor))
   };
   for (const [lista, ok] of Object.entries(regras)) {
-    if (d[lista] === undefined && ['bairros', 'pedidos', 'acertos', 'formas', 'caixas', 'categorias', 'grupos'].includes(lista)) continue; // cópias antigas não têm
+    if (d[lista] === undefined && ['bairros', 'pedidos', 'acertos', 'formas', 'caixas', 'categorias', 'grupos', 'canais'].includes(lista)) continue; // cópias antigas não têm
     if (!Array.isArray(d[lista])) throw new Error(`a lista "${lista}" está com formato inválido`);
     const i = d[lista].findIndex(x => !x || typeof x !== 'object' || !x.id || !ok(x));
     if (i >= 0) throw new Error(`registro ${i + 1} de "${lista}" está incompleto ou com data/valor inválido`);
@@ -2838,6 +2902,7 @@ function dadosDeExemplo() {
   d.clientes = clientes;
   d.bairros = bairrosIniciais();
   d.categorias = categoriasIniciais();
+  d.canais = canaisIniciais();
   d.formas = formasIniciais(d.config);
   const enderecos = [
     ['Rua Doutor Franco Montoro', '69', '', 'Jardim Atlântico Central', 'Perto da praça'],
@@ -3017,7 +3082,8 @@ function pedidosDeExemplo(d) {
       endereco: o.cliente !== undefined && o.tipo === 'Delivery' ? { rua: cli[o.cliente].rua, numeroCasa: cli[o.cliente].numeroCasa, complemento: cli[o.cliente].complemento, referencia: cli[o.cliente].referencia, bairroId: cli[o.cliente].bairroId } : null,
       itens: o.itens, taxaEntrega: b ? b.taxa : 0, valorEntregador: b ? (Number(b.valorEntregador) > 0 ? b.valorEntregador : b.taxa) : 0,
       desconto: 0, acrescimo: 0, motivoAjuste: '', trocoPara: o.troco || 0, entregadorId: o.ent !== undefined ? ent[o.ent].id : '',
-      obs: o.obs || '', motivoCancelamento: o.motivo || '', horarios: {}, vendaIds: [], acertoId: ''
+      obs: o.obs || '', motivoCancelamento: o.motivo || '', horarios: {}, vendaIds: [], acertoId: '',
+      canal: ehApp(o.tipo) ? o.tipo : o.canal || (o.tipo === 'Balcão' ? 'Presencial' : ['WhatsApp', 'Brendi', 'Telefone', 'Brendi', 'WhatsApp'][numero % 5])
     };
     calcularTotais(p);
     p.pagamentos = [{ forma: o.forma, valor: p.total }];
