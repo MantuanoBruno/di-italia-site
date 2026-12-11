@@ -168,6 +168,7 @@ const formaPorNome = nome => db.formas.find(x => x.nome === nome);
 // "Dinheiro" é a forma marcada como dinheiro (usada no troco, no caixa e no acerto do entregador).
 const ehDinheiro = nome => { const x = formaPorNome(nome); return x ? !!x.dinheiro : nome === 'Dinheiro'; };
 const formasAtivas = () => db.formas.filter(x => x.ativo);
+const acrescimoDaForma = nome => Number((formaPorNome(nome) || {}).acrescimoPct) || 0;
 const nomesFormas = () => formasAtivas().map(x => x.nome);
 const somaDinheiro = pagamentos => soma((pagamentos || []).filter(x => ehDinheiro(x.forma)), x => x.valor);
 // Origens dos pagamentos a receber: as das formas, mais as que já existem nos lançamentos.
@@ -310,6 +311,7 @@ const CONFIG_PADRAO = {
   numeracaoContinua: false,  // true = 1, 2, 3... sem voltar a 1 no dia seguinte
   mostrarCronometro: true,   // mostra há quanto tempo o pedido está no quadro
   confirmarFinalizar: false, // pergunta "tem certeza?" antes de finalizar um pedido
+  caixinhaAtiva: false,      // campo "Caixinha (gorjeta)" no pedido
   imprimirAoConfirmar: false, // imprime a comanda da cozinha assim que o pedido é confirmado
   // Caixa do dia: cada restaurante escolhe se é obrigatório abrir o caixa para lançar pedidos.
   caixaObrigatorio: true,
@@ -461,7 +463,11 @@ function calcularTotais(p) {
   p.subtotal = arred(soma(p.itens || [], i => Number(i.preco) * Number(i.qtd)));
   // Cupom: no pedido sendo montado (sem número) o desconto é recalculado; no pedido salvo fica o valor gravado.
   if (!p.numero) p.descontoCupom = !p.cupomCodigo ? 0 : cupomMantido(p) && !cupomPorCodigo(p.cupomCodigo) ? arred(Math.min(p.subtotal, p.descontoCupomOriginal || 0)) : valorCupom(cupomPorCodigo(p.cupomCodigo), p.subtotal);
-  p.total = Math.max(0, arred(p.subtotal + Number(p.taxaEntrega || 0) + Number(p.acrescimo || 0) - Number(p.desconto || 0) - Number(p.descontoCupom || 0)));
+  const base = Math.max(0, arred(p.subtotal + Number(p.taxaEntrega || 0) + Number(p.acrescimo || 0) - Number(p.desconto || 0) - Number(p.descontoCupom || 0)));
+  // Acréscimo da forma de pagamento (ex.: +5% no vale): só quando o pedido é pago numa forma só.
+  if (!p.numero && 'forma' in p) p.acrescimoForma = !p.forma2 ? arred(base * acrescimoDaForma(p.forma) / 100) : 0;
+  // Caixinha (gorjeta): valor a mais que o cliente quis deixar.
+  p.total = arred(base + Number(p.acrescimoForma || 0) + Number(p.caixinha || 0));
   return p;
 }
 // Número do pedido: 1, 2, 3... e volta a 1 no dia seguinte (como nos sistemas de restaurante).
@@ -495,7 +501,7 @@ function novoRascunho(tipo = 'Balcão') {
   return {
     tipo, clienteId: '', nomeAvulso: '', telefoneAvulso: '',
     endereco: { rua: '', numeroCasa: '', complemento: '', referencia: '', bairroId: '' },
-    itens: [], taxaEntrega: 0, valorEntregador: 0, desconto: 0, acrescimo: 0, motivoAjuste: '',
+    itens: [], taxaEntrega: 0, valorEntregador: 0, desconto: 0, acrescimo: 0, motivoAjuste: '', caixinha: 0, acrescimoForma: 0,
     forma: formasDoTipo(tipo)[0], forma2: '', valor2: 0, trocoPara: 0, obs: '', editandoId: '', canal: canaisDoTipo(tipo)[0]
   };
 }
@@ -813,6 +819,7 @@ const ENT = {
       { k: 'origem', label: 'Quem paga', tipo: 'text', ajuda: 'Só para formas que caem depois. Ex.: Maquininha, iFood, Alelo.' },
       { k: 'prazo', label: 'Dias para cair na conta', tipo: 'number', min: 0, step: 1, padrao: () => 0 },
       { k: 'taxa', label: 'Taxa cobrada (%)', tipo: 'number', min: 0, step: 0.01, padrao: () => 0 },
+      { k: 'acrescimoPct', label: 'Acréscimo cobrado do cliente (%)', tipo: 'number', min: 0, step: 0.01, padrao: () => 0, ajuda: 'Opcional. Ex.: 5% a mais no vale-refeição. Vale quando o pedido é pago só nessa forma.' },
       { k: 'conferir', label: 'Conferir no fechamento do caixa', tipo: 'checkbox', padrao: () => true }
     ],
     validar(d, item) {
@@ -821,6 +828,8 @@ const ENT = {
       if (db.formas.some(x => x.id !== item?.id && semAcento(x.nome).trim() === semAcento(d.nome).trim())) return 'Já existe uma forma de pagamento com esse nome.';
       if (!Number.isInteger(d.prazo) || d.prazo > 365) return 'O prazo deve ser um número inteiro de dias (0 a 365).';
       if (d.taxa > 100) return 'A taxa deve ficar entre 0 e 100%.';
+      d.acrescimoPct = Number(d.acrescimoPct) || 0;
+      if (d.acrescimoPct < 0 || d.acrescimoPct > 20) return 'O acréscimo cobrado do cliente deve ficar entre 0 e 20%.';
       if (d.recebivel && !d.origem) d.origem = d.nome;
       if (!d.recebivel) { d.origem = ''; d.prazo = 0; d.taxa = 0; }
     },
@@ -1637,7 +1646,7 @@ const PAGINAS = {
       ${de > ate ? '<p class="aviso-sem-pin">⚠ A data "De" está depois da data "Até". Troque as datas para ver os pedidos.</p>' : ''}
       <div class="kpis" style="margin-bottom:18px">
         ${kpi('Pedidos', validos.length, `${cancelados.length} cancelado(s)`, 'destaque')}
-        ${kpi('Vendido em pedidos', brl(total))}
+        ${kpi('Vendido em pedidos', brl(total), soma(validos, p => p.caixinha) ? `inclui ${brl(soma(validos, p => p.caixinha))} de caixinha` : '')}
         ${kpi('Ticket médio', validos.length ? brl(total / validos.length) : '—')}
         ${kpi('Tempo médio do delivery', tempoMedio ? tempoMedio + ' min' : '—', tempos.length ? `do pedido até a entrega (${tempos.length} ${tempos.length === 1 ? 'entrega' : 'entregas'})` : 'sem entregas no período')}
       </div>
@@ -1745,7 +1754,7 @@ const PAGINAS = {
     const linhas = lista.map(x => `<tr>
       <td><b>${esc(x.nome)}</b>${x.dinheiro ? '<small>usada no troco e no caixa</small>' : ''}</td>
       <td>${(x.usos || []).length ? (x.usos || []).map(esc).join(', ') : '<small>só no faturamento</small>'}</td>
-      <td>${x.recebivel ? `${esc(x.origem || x.nome)}<small>cai em ${num(x.prazo)} dia(s) · taxa ${num(x.taxa)}%</small>` : 'Na hora'}</td>
+      <td>${x.recebivel ? `${esc(x.origem || x.nome)}<small>cai em ${num(x.prazo)} dia(s) · taxa ${num(x.taxa)}%</small>` : 'Na hora'}${Number(x.acrescimoPct) ? `<small>cliente paga +${num(x.acrescimoPct)}%</small>` : ''}</td>
       <td>${x.conferir ? 'Sim' : 'Não'}</td>
       <td>${x.ativo ? '<span class="tag ok">Ativa</span>' : '<span class="tag neutro">Desativada</span>'}</td>
       <td class="acoes">${botoesLinha('formas', x.id)}</td></tr>`);
@@ -1779,6 +1788,7 @@ const PAGINAS = {
           <label class="check-linha" style="margin-top:0"><input type="checkbox" data-config-check="numeracaoContinua" ${c.numeracaoContinua ? 'checked' : ''}> Numeração contínua (não volta a 1 a cada dia)</label>
           <label class="check-linha"><input type="checkbox" data-config-check="mostrarCronometro" ${c.mostrarCronometro ? 'checked' : ''}> Mostrar há quantos minutos o pedido está no quadro</label>
           <label class="check-linha"><input type="checkbox" data-config-check="confirmarFinalizar" ${c.confirmarFinalizar ? 'checked' : ''}> Perguntar antes de finalizar um pedido</label>
+          <label class="check-linha"><input type="checkbox" data-config-check="caixinhaAtiva" ${c.caixinhaAtiva ? 'checked' : ''}> Campo de caixinha (gorjeta) no pedido</label>
           <p style="margin:10px 0 0;color:var(--tinta-2);font-size:13px">Próximo número: <b>${c.numeracaoContinua || c.dataNumero === hoje() ? c.proximoNumero : 1}</b>.</p>
         </div>
         <div class="caixa"><h3>Caixa do dia</h3>
@@ -1968,6 +1978,8 @@ function detalhePedido(p) {
       ${Number(p.acrescimo) ? linhaTotal('Acréscimo', brl(p.acrescimo)) : ''}
       ${Number(p.desconto) ? linhaTotal('Desconto', '− ' + brl(p.desconto)) : ''}
       ${Number(p.descontoCupom) ? linhaTotal('Cupom ' + esc(p.cupomCodigo), '− ' + brl(p.descontoCupom)) : ''}
+      ${Number(p.acrescimoForma) ? linhaTotal('Acréscimo da forma de pagamento', brl(p.acrescimoForma)) : ''}
+      ${Number(p.caixinha) ? linhaTotal('Caixinha', brl(p.caixinha)) : ''}
       ${p.motivoAjuste && (Number(p.acrescimo) || Number(p.desconto)) ? `<div><small>Motivo: ${esc(p.motivoAjuste)}</small></div>` : ''}
       ${linhaTotal('Total', brl(p.total), 'total')}
       ${(p.pagamentos || []).map(x => linhaTotal(esc(x.forma), brl(x.valor))).join('')}
@@ -2059,6 +2071,7 @@ function comandaHTML(p, via, setor = '') {
     (p.itens || []).map(i => L(`${num(i.qtd)}x ${esc(i.nome)}${i.obs ? ` (${esc(i.obs)})` : ''}`, brl(i.preco * i.qtd)) + detalheItemLinhas(i).map(l => `<div>&nbsp;&nbsp;${esc(l)}</div>`).join('')).join('') + '<hr>' +
     L('Itens', brl(p.subtotal)) + (Number(p.taxaEntrega) ? L('Entrega', brl(p.taxaEntrega)) : '') +
     (Number(p.acrescimo) ? L('Acréscimo', brl(p.acrescimo)) : '') + (Number(p.desconto) ? L('Desconto', '- ' + brl(p.desconto)) : '') + (Number(p.descontoCupom) ? L('Cupom ' + esc(p.cupomCodigo), '- ' + brl(p.descontoCupom)) : '') +
+    (Number(p.acrescimoForma) ? L('Acréscimo pagamento', brl(p.acrescimoForma)) : '') + (Number(p.caixinha) ? L('Caixinha', brl(p.caixinha)) : '') +
     `<div class="l grande"><span>TOTAL</span><span>${brl(p.total)}</span></div>` +
     (p.pagamentos || []).map(x => L(esc(x.forma), brl(x.valor))).join('') +
     (Number(p.trocoPara) > dinheiro && dinheiro ? L('Troco para ' + brl(p.trocoPara), 'levar ' + brl(p.trocoPara - dinheiro)) : '') +
@@ -2296,6 +2309,8 @@ function carrinhoHTML(r) {
         ${campo('Acréscimo (R$)', inp('acrescimo', 'number'))}
         ${campo('Motivo do desconto ou acréscimo', inp('motivoAjuste', 'text', 'placeholder="Obrigatório se houver desconto ou acréscimo"'), 'largo')}
         ${campo(r.forma2 ? 'Forma 1' : 'Forma de pagamento', `<select data-rasc="forma">${formas.map(x => `<option ${x === r.forma ? 'selected' : ''}>${x}</option>`).join('')}</select>`)}
+        ${db.config.caixinhaAtiva || Number(r.caixinha) ? campo('Caixinha / gorjeta (R$)', inp('caixinha', 'number')) : ''}
+        ${acrescimoDaForma(r.forma) || acrescimoDaForma(r.forma2) ? `<p class="ajuda largo" style="margin:0">${r.forma2 ? `Com o pagamento dividido, o acréscimo de ${esc(acrescimoDaForma(r.forma) ? r.forma : r.forma2)} não é cobrado.` : `${esc(r.forma)} tem acréscimo de ${num(acrescimoDaForma(r.forma))}% para o cliente.`}</p>` : ''}
         ${ehDinheiro(r.forma) || ehDinheiro(r.forma2) ? campo('Troco para (R$)', inp('trocoPara', 'number', 'placeholder="Ex.: 100"')) : ''}
         ${r.forma2 ? campo('Forma 2', `<select data-rasc="forma2">${['', ...formas].map(x => `<option value="${x}" ${x === r.forma2 ? 'selected' : ''}>${x || '(não dividir)'}</option>`).join('')}</select>`) + campo('Valor na forma 2 (R$)', inp('valor2', 'number')) : ''}
         ${r.cupomCodigo ? `<div class="cupom-aplicado largo">🎟 Cupom <b>${esc(r.cupomCodigo)}</b> · − ${brl(r.descontoCupom)} <button class="link" data-acao="removerCupom">remover</button></div>`
@@ -2367,6 +2382,8 @@ function totaisCarrinhoHTML(r) {
     (Number(r.acrescimo) ? l('Acréscimo', brl(r.acrescimo)) : '') +
     (Number(r.desconto) ? l('Desconto', '− ' + brl(r.desconto)) : '') +
     (Number(r.descontoCupom) ? l('Cupom ' + esc(r.cupomCodigo), '− ' + brl(r.descontoCupom)) : '') +
+    (Number(r.acrescimoForma) ? l(`Acréscimo ${esc(r.forma)} (${num(acrescimoDaForma(r.forma))}%)`, brl(r.acrescimoForma)) : '') +
+    (Number(r.caixinha) ? l('Caixinha', brl(r.caixinha)) : '') +
     l('Total', brl(r.total), 'total') +
     (r.forma2 ? l(esc(r.forma), brl(r.total - (Number(r.valor2) || 0))) + l(esc(r.forma2), brl(r.valor2)) : '') +
     (Number(r.trocoPara) > dinheiro && dinheiro > 0 ? l('Troco a levar', brl(Number(r.trocoPara) - dinheiro)) : '');
@@ -2385,7 +2402,7 @@ function confirmarRascunho() {
   if (!r.editandoId && precisaAbrirCaixa()) return MSG_CAIXA_FECHADO;
   if (!r.itens.length) return 'Coloque pelo menos um item no pedido.';
   if (r.itens.some(i => !(Number(i.qtd) > 0))) return 'Há item com quantidade inválida.';
-  for (const k of ['desconto', 'acrescimo', 'trocoPara', 'valor2', 'taxaEntrega']) if (!(Number(r[k] || 0) >= 0)) return 'Os valores não podem ser negativos.';
+  for (const k of ['desconto', 'acrescimo', 'trocoPara', 'valor2', 'taxaEntrega', 'caixinha']) if (!(Number(r[k] || 0) >= 0)) return 'Os valores não podem ser negativos.';
   if (Number(r.desconto) > r.subtotal + Number(r.taxaEntrega || 0) + Number(r.acrescimo || 0)) return 'O desconto é maior que o valor do pedido.';
   if ((Number(r.desconto) || Number(r.acrescimo)) && !String(r.motivoAjuste).trim()) return 'Escreva o motivo do desconto ou do acréscimo.';
   if (!Number(r.desconto) && !Number(r.acrescimo)) r.motivoAjuste = '';
@@ -2412,6 +2429,7 @@ function confirmarRascunho() {
     desconto: arred(Number(r.desconto) || 0), acrescimo: arred(Number(r.acrescimo) || 0), motivoAjuste: String(r.motivoAjuste).trim(),
     pagamentos, trocoPara: arred(Number(r.trocoPara) || 0), obs: String(r.obs).trim(),
     canal: ehApp(r.tipo) ? r.tipo : r.canal || canaisDoTipo(r.tipo)[0],
+    caixinha: arred(Number(r.caixinha) || 0), acrescimoForma: arred(Number(r.acrescimoForma) || 0),
     cupomCodigo: r.cupomCodigo || '', descontoCupom: r.descontoCupom || 0, numero: 1 // numero provisório: não recalcula o cupom (já calculado no carrinho)
   };
   calcularTotais(dados); delete dados.numero;
@@ -2854,7 +2872,7 @@ const ACOES = {
     estado.rascunho = {
       ...novoRascunho(p.tipo), tipo: p.tipo, clienteId: p.clienteId, nomeAvulso: p.nomeAvulso || '', telefoneAvulso: p.telefoneAvulso || '',
       endereco: { ...novoRascunho().endereco, ...(p.endereco || {}) }, itens: p.itens.map(i => ({ ...i })),
-      taxaEntrega: p.taxaEntrega, desconto: p.desconto, acrescimo: p.acrescimo, motivoAjuste: p.motivoAjuste || '',
+      taxaEntrega: p.taxaEntrega, desconto: p.desconto, acrescimo: p.acrescimo, motivoAjuste: p.motivoAjuste || '', caixinha: Number(p.caixinha) || 0,
       forma: p1 ? p1.forma : formasDoTipo(p.tipo)[0], forma2: p2 ? p2.forma : '', valor2: p2 ? p2.valor : 0, trocoPara: p.trocoPara || 0, obs: p.obs || '', editandoId: p.id, canal: p.canal || canaisDoTipo(p.tipo)[0], canalEscolhido: true, cupomCodigo: p.cupomCodigo || '',
       cupomOriginal: p.cupomCodigo || '', descontoCupomOriginal: Number(p.descontoCupom) || 0, descontoAutorizado: Number(p.desconto) || 0
     };
