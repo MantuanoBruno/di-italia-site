@@ -309,10 +309,10 @@ function taxaBase(r) {
     const km = Number(r.distanciaKm);
     if (!(km > 0)) return null;
     const fx = faixaDe(km);
-    return fx ? { taxa: Number(fx.taxa) || 0, entregador: Number(fx.valorEntregador) > 0 ? Number(fx.valorEntregador) : Number(fx.taxa) || 0, rotulo: `até ${num(fx.ate)} km` } : { fora: true };
+    return fx ? { taxa: Number(fx.taxa) || 0, entregador: Number(fx.valorEntregador) > 0 ? Number(fx.valorEntregador) : Number(fx.taxa) || 0, ficaComTaxa: !(Number(fx.valorEntregador) > 0), rotulo: `até ${num(fx.ate)} km` } : { fora: true };
   }
   const b = r.endereco && r.endereco.bairroId && buscarPor('bairros', r.endereco.bairroId);
-  return b ? { taxa: Number(b.taxa) || 0, entregador: Number(b.valorEntregador) > 0 ? Number(b.valorEntregador) : Number(b.taxa) || 0, rotulo: 'bairro' } : null;
+  return b ? { taxa: Number(b.taxa) || 0, entregador: Number(b.valorEntregador) > 0 ? Number(b.valorEntregador) : Number(b.taxa) || 0, ficaComTaxa: !(Number(b.valorEntregador) > 0), rotulo: 'bairro' } : null;
 }
 const freteGratisPara = subtotal => Number(db.config.freteGratisAcima) > 0 && subtotal >= Number(db.config.freteGratisAcima);
 const bairrosIniciais = () => BAIRROS_INICIAIS.map(([nome, taxa, valorEntregador]) => ({ id: novoId(), nome, taxa, valorEntregador, ativo: true }));
@@ -474,7 +474,7 @@ const CATS_VARIAVEIS = ['insumos e mercadorias', 'bebidas', 'embalagens', 'gas',
 const tipoCusto = c => c.tipoCusto || (CATS_VARIAVEIS.includes(semAcento(c.categoria || '')) ? 'Variável' : 'Fixo');
 const contaVencida = c => !c.pago && c.vencimento < hoje();
 const nomeFornecedor = id => (buscarPor('fornecedores', id) || {}).nome || '';
-const opcoesCategoriaConta = () => [...new Set([...(db.config.categoriasConta || []), 'Outros'])].map(x => [x, x]);
+const opcoesCategoriaConta = item => [...new Set([...(Array.isArray(db.config.categoriasConta) ? db.config.categoriasConta : []), 'Outros', ...(item && item.categoria ? [item.categoria] : [])])].map(x => [x, x]);
 const opcoesFornecedor = () => [['', '(nenhum)'], ...[...db.fornecedores].sort((a, b) => a.nome.localeCompare(b.nome)).map(x => [x.id, x.nome])];
 function statusRecebivel(r) {
   if (r.recebido) return { txt: 'Recebido', cls: 'ok' };
@@ -546,6 +546,7 @@ const pedidoAberto = p => COLUNAS_PEDIDO.includes(p.status);
 // Pedido agendado: só entra no quadro quando chega a hora de começar a preparar (horário marcado − tempo de preparo/entrega).
 const minutosPreparo = p => Number(p.tipo === 'Balcão' ? db.config.tempoRetirada : db.config.tempoEntrega) || 0;
 const inicioPreparo = p => new Date(new Date(p.agendadoPara).getTime() - minutosPreparo(p) * 60000);
+const inicioReal = p => (p.agendadoPara && p.horarios && p.horarios['Em preparo']) || p.criadoEm; // agendado conta do início do preparo
 const pedidoAguardando = p => !!p.agendadoPara && p.status === 'Em preparo' && Date.now() < inicioPreparo(p);
 const textoAgendado = iso => `${dataCurta(isoDe(new Date(iso)))} às ${horaDe(iso)}`;
 const pedidoAtrasado = p => pedidoAberto(p) && p.prometidoPara && Date.now() > new Date(p.prometidoPara);
@@ -553,6 +554,8 @@ const nomeDoPedido = p => (p.clienteId ? nomeCliente(p.clienteId) : p.nomeAvulso
 const formasDoPedido = p => (p.pagamentos || []).map(x => x.forma).join(' + ') || '—';
 const qtdItens = p => soma(p.itens || [], i => i.qtd);
 // Soma o pedido: itens + taxa de entrega + acréscimo − desconto. Nunca fica negativo.
+// % de acréscimo da forma no pedido sendo montado. Na edição, mantém o % combinado quando a forma não mudou.
+const pctFormaRasc = r => (r.editandoId && r.forma === r.formaOriginal && r.acrescimoPctOriginal != null ? Number(r.acrescimoPctOriginal) : acrescimoDaForma(r.forma));
 function calcularTotais(p) {
   p.subtotal = arred(soma(p.itens || [], i => Number(i.preco) * Number(i.qtd)));
   // Pedido sendo montado (delivery): a taxa vem do bairro ou da distância, e zera com o frete grátis.
@@ -568,7 +571,7 @@ function calcularTotais(p) {
   if (!p.numero && 'forma' in p) p.cashbackUsado = p.usarCashback && p.clienteId && (db.config.cashbackAtivo || p.editandoId) ? arred(Math.min(saldoCashback(p.clienteId, p.editandoId).saldo, semCash)) : 0;
   const base = Math.max(0, arred(semCash - Number(p.cashbackUsado || 0)));
   // Acréscimo da forma de pagamento (ex.: +5% no vale): só quando o pedido é pago numa forma só.
-  if (!p.numero && 'forma' in p) p.acrescimoForma = !p.forma2 ? arred(base * acrescimoDaForma(p.forma) / 100) : 0;
+  if (!p.numero && 'forma' in p) p.acrescimoForma = !p.forma2 ? arred(base * pctFormaRasc(p) / 100) : 0;
   // Caixinha (gorjeta): valor a mais que o cliente quis deixar.
   p.total = arred(base + Number(p.acrescimoForma || 0) + Number(p.caixinha || 0));
   return p;
@@ -580,7 +583,7 @@ function saldoCashback(clienteId, excetoId = '') {
   db.pedidos.forEach(p => {
     if (p.clienteId !== clienteId || p.id === excetoId || p.status === 'Cancelado') return;
     if (Number(p.cashbackUsado) > 0) eventos.push({ t: p.criadoEm, uso: Number(p.cashbackUsado) });
-    if (Number(p.cashbackGanho) > 0 && p.status === 'Finalizado') eventos.push({ t: (p.horarios && p.horarios.Finalizado) || p.criadoEm, ganho: Number(p.cashbackGanho), vence: p.cashbackVence || '' });
+    if (Number(p.cashbackGanho) > 0 && p.status === 'Finalizado') eventos.push({ t: p.criadoEm, ganho: Number(p.cashbackGanho), vence: p.cashbackVence || '' });
   });
   eventos.sort((a, b) => String(a.t).localeCompare(String(b.t)) || (a.ganho ? -1 : 1));
   const creditos = [];
@@ -593,6 +596,16 @@ function saldoCashback(clienteId, excetoId = '') {
   const vivos = creditos.filter(c => c.v > 0.004 && valido(c, hoje()));
   const proximo = vivos.filter(c => c.vence).sort((a, b) => a.vence.localeCompare(b.vence))[0];
   return { saldo: arred(soma(vivos, c => c.v)), vence: proximo ? proximo.vence : '', valorVence: proximo ? arred(proximo.v) : 0 };
+}
+// Trava: reabrir um cancelado cujo cashback já foi gasto em outro pedido, ou desfazer/cancelar
+// um finalizado cujo cashback ganho já foi usado, deixaria desconto sem saldo.
+function erroCashbackAoMexer(p) {
+  if (!p.clienteId) return '';
+  if (p.status === 'Cancelado' && Number(p.cashbackUsado) > 0 && saldoCashback(p.clienteId, p.id).saldo + 0.004 < Number(p.cashbackUsado))
+    return `Este pedido usou ${brl(p.cashbackUsado)} de cashback, mas esse saldo já foi gasto em outro pedido. Para reabrir, faça um pedido novo.`;
+  if (p.status === 'Finalizado' && Number(p.cashbackGanho) > 0 && saldoCashback(p.clienteId).saldo + 0.004 < Number(p.cashbackGanho))
+    return `O cashback que este pedido gerou (${brl(p.cashbackGanho)}) já foi usado pelo cliente. Por isso ele não pode ser desfeito nem cancelado.`;
+  return '';
 }
 // Quanto o pedido gera de cashback (só cliente cadastrado, fora iFood/99, que têm o cliente deles).
 function cashbackDoPedido(p) {
@@ -1538,7 +1551,7 @@ const PAGINAS = {
       </div>
       <div class="filtros">${seletorMes('contasMes')}
         <div class="abas">${[['', 'Todas do mês'], ['abertas', 'A pagar'], ['pagas', 'Pagas'], ['vencidas', 'Vencidas (todas)']].map(([k, t]) => `<button class="${sit === k ? 'ativo' : ''}" data-acao="filtro" data-chave="contasSit" data-valor="${k}">${t}</button>`).join('')}</div>
-        <details class="ajuste-seg"><summary>Categorias</summary><textarea rows="6" data-config-lista="categoriasConta" style="width:260px">${esc((db.config.categoriasConta || []).join('\n'))}</textarea><span class="ajuda">Uma por linha.</span></details>
+        <details class="ajuste-seg"><summary>Categorias</summary><textarea rows="6" data-config-lista="categoriasConta" style="width:260px">${esc((Array.isArray(db.config.categoriasConta) ? db.config.categoriasConta : []).join('\n'))}</textarea><span class="ajuda">Uma por linha.</span></details>
       </div>` +
       tabela(['Conta', 'Categoria', 'Vencimento', '#Valor', 'Situação', ''], linhas, 'Nenhuma conta nesse mês. Lance as compras e os custos fixos (aba "Custos fixos").');
   },
@@ -1556,7 +1569,7 @@ const PAGINAS = {
         ${kpi('Vendas', brl(r.receita), comparar(r.receita, ant.receita, nomeMes(ant.mes)), 'destaque')}
         ${kpi('Margem de contribuição', brl(r.margem), r.receita ? `${(r.margem / r.receita * 100).toFixed(1).replace('.', ',')}% das vendas` : '')}
         ${kpi(r.resultado >= 0 ? 'Lucro' : 'Prejuízo', brl(Math.abs(r.resultado)), ant.receita || ant.fixos ? `no mês anterior: ${brl(ant.resultado)}` : '', r.resultado >= 0 ? '' : 'alerta')}
-        ${kpi('Ponto de equilíbrio', r.pontoEquilibrio ? brl(r.pontoEquilibrio) : '—', r.pontoEquilibrio ? (falta ? `faltam ${brl(falta)} em vendas para empatar` : 'já passou: o mês está pagando as contas ✔') : r.fixos ? 'a margem está negativa' : 'cadastre os custos fixos')}
+        ${kpi('Ponto de equilíbrio', r.pontoEquilibrio ? brl(r.pontoEquilibrio) : '—', r.pontoEquilibrio ? (falta ? `faltam ${brl(falta)} em vendas para empatar` : 'já passou: o mês está pagando as contas ✔') : !r.receita && r.fixos ? 'sem vendas no mês' : r.fixos ? 'a margem está negativa' : db.custosFixos.some(c => c.ativo) ? 'lance os custos fixos do mês em Contas a pagar' : 'cadastre os custos fixos')}
       </div>
       <div class="duas-colunas">
         <div class="caixa"><h3>Demonstrativo de ${nomeMes(mes)}</h3><div class="resumo-linhas dre">
@@ -1846,7 +1859,7 @@ const PAGINAS = {
       <td><span class="tag ${clsStatusPedido(p.status)}">${p.status}</span>${p.status === 'Cancelado' && p.motivoCancelamento ? `<small>${esc(textoCancelamento(p))}</small>` : ''}</td></tr>`);
     return tituloPagina('Pedidos', 'Balcão, delivery e aplicativos. Clique num pedido para ver os detalhes.', PAGINAS.novoPedido ? `<button class="btn-pri" data-acao="ir" data-pagina="novoPedido">+ Novo pedido</button>` : '') + avisoCaixaHTML() +
       `<div class="kpis" style="margin-bottom:18px">
-        ${kpi('Em andamento', db.pedidos.filter(pedidoAberto).length, 'pedidos no quadro', 'destaque')}
+        ${kpi('Em andamento', db.pedidos.filter(p => pedidoAberto(p) && !pedidoAguardando(p)).length, db.pedidos.some(pedidoAguardando) ? `+ ${db.pedidos.filter(pedidoAguardando).length} agendado(s)` : 'pedidos no quadro', 'destaque')}
         ${kpi('Atrasados', atrasados.length, atrasados.length ? 'passaram do horário previsto' : 'nenhum atraso', atrasados.length ? 'alerta' : '')}
         ${kpi('Pedidos hoje', deHoje.length, `${db.pedidos.filter(p => p.data === h && p.status === 'Cancelado').length} cancelado(s)`)}
         ${kpi('Vendido hoje', brl(soma(deHoje, p => p.total)), deHoje.length ? 'ticket médio ' + brl(soma(deHoje, p => p.total) / deHoje.length) : '')}
@@ -1926,7 +1939,7 @@ const PAGINAS = {
     const cancelados = doMes.filter(p => p.status === 'Cancelado');
     const total = soma(validos, p => p.total);
     // Tempo de entrega: da criação até "Entregue", só delivery.
-    const tempos = validos.filter(p => p.tipo === 'Delivery' && p.horarios && p.horarios.Entregue).map(p => (new Date(p.horarios.Entregue) - new Date(p.criadoEm)) / 60000).filter(m => m >= 0 && m < 600);
+    const tempos = validos.filter(p => p.tipo === 'Delivery' && p.horarios && p.horarios.Entregue).map(p => (new Date(p.horarios.Entregue) - new Date(inicioReal(p))) / 60000).filter(m => m >= 0 && m < 600);
     const tempoMedio = tempos.length ? Math.round(soma(tempos, m => m) / tempos.length) : 0;
     const porBairro = Object.values(validos.filter(p => p.tipo === 'Delivery').reduce((o, p) => {
       const k = (p.endereco && p.endereco.bairroId) || '';
@@ -1946,7 +1959,7 @@ const PAGINAS = {
       o[k].n++; o[k].v += p.total; o[k].comissao += p.total * (Number(c && c.comissao) || 0) / 100; return o;
     }, {})).sort((a, b) => b.v - a.v);
     const porTurno = [...(db.turnos || []).map(t => t.nome), 'Fora dos turnos'].map(nome => {
-      const ps = validos.filter(p => turnoDe(p.criadoEm) === nome);
+      const ps = validos.filter(p => turnoDe(inicioReal(p)) === nome);
       return { nome, n: ps.length, v: soma(ps, p => p.total) };
     }).filter(t => t.n || t.nome !== 'Fora dos turnos');
     const tempoTrechos = TRECHOS_TEMPO.map(([a, b, nome]) => {
@@ -2131,12 +2144,12 @@ const PAGINAS = {
         </div>
         <div class="caixa"><h3>🪙 Cashback</h3>
           <label class="check-linha" style="margin-top:0"><input type="checkbox" data-config-check="cashbackAtivo" ${c.cashbackAtivo ? 'checked' : ''}> Dar cashback aos clientes cadastrados</label>
-          <div class="grade-3" style="margin-top:8px">
+          <div style="margin-top:8px">
             <div class="campo"><label for="cfg-cbPct">% que volta</label><input id="cfg-cbPct" type="number" min="0" max="50" step="0.5" data-config="cashbackPct" value="${c.cashbackPct}"></div>
             <div class="campo"><label for="cfg-cbVal">Vale por (dias)</label><input id="cfg-cbVal" type="number" min="0" step="1" data-config="cashbackValidade" value="${c.cashbackValidade}"><span class="ajuda">0 = não vence.</span></div>
             <div class="campo"><label for="cfg-cbMin">Pedido mínimo (R$)</label><input id="cfg-cbMin" type="number" min="0" step="0.01" data-config="cashbackMinimo" value="${c.cashbackMinimo}"></div>
           </div>
-          <p style="margin:8px 0 0;color:var(--tinta-2);font-size:13px">O cliente ganha ao <b>finalizar</b> o pedido (sobre os itens, sem a entrega) e usa como desconto nos próximos. iFood e 99Food não geram cashback.</p>
+          <p style="margin:8px 0 0;color:var(--tinta-2);font-size:13px">O cliente ganha ao <b>finalizar</b> o pedido (sobre os itens, sem a entrega) e usa como desconto nos próximos. iFood e 99Food não geram cashback. Vale para pedidos com cliente escolhido (Delivery e Balcão).</p>
         </div>
         <div class="caixa"><h3>Caixa do dia</h3>
           <label class="check-linha" style="margin-top:0"><input type="checkbox" data-config-check="caixaObrigatorio" ${c.caixaObrigatorio ? 'checked' : ''}> Obrigatório abrir o caixa para lançar e finalizar pedidos</label>
@@ -2418,7 +2431,7 @@ function comandaHTML(p, via, setor = '') {
   const L = (a, b = '') => `<div class="l"><span>${a}</span><span>${b}</span></div>`;
   const cab = `<div class="c"><b>${esc(nomeLoja().toUpperCase())}</b><br>${via === 'cozinha' ? 'COMANDA · ' + esc((setor || 'PREPARO').toUpperCase()) : p.tipo === 'Delivery' ? 'VIA DO ENTREGADOR' : 'VIA DO CLIENTE'}</div>
     <div class="grande">PEDIDO Nº ${p.numero}</div>
-    ${L(esc(p.tipo.toUpperCase()) + (p.canal && !ehApp(p.tipo) ? ' · ' + esc(p.canal) : ''), `${dataCurta(p.data)} ${horaDe(p.criadoEm)}`)}${p.agendadoPara ? L('<b>AGENDADO</b>', `<b>${textoAgendado(p.agendadoPara)}</b>`) : pedidoAberto(p) ? L('Previsto', horaDe(p.prometidoPara)) : ''}<hr>`;
+    ${L(esc(p.tipo.toUpperCase()) + (p.canal && !ehApp(p.tipo) ? ' · ' + esc(p.canal) : ''), `${dataCurta(isoDe(new Date(p.criadoEm)))} ${horaDe(p.criadoEm)}`)}${p.agendadoPara ? L('<b>AGENDADO</b>', `<b>${textoAgendado(p.agendadoPara)}</b>`) : pedidoAberto(p) ? L('Previsto', horaDe(p.prometidoPara)) : ''}<hr>`;
   if (via === 'cozinha') {
     const itens = (p.itens || []).filter(i => !setor || !db.config.imprimirPorSetor || setoresDoItem(i).includes(setor));
     const st = db.config.imprimirPorSetor ? setor : '';
@@ -2540,7 +2553,7 @@ function finalizarPedido(p) {
   p.cashbackGanho = cashbackDoPedido(p);
   p.cashbackVence = p.cashbackGanho && Number(db.config.cashbackValidade) > 0 ? somaDias(hoje(), Number(db.config.cashbackValidade)) : '';
   p.vendaIds = (p.pagamentos || []).filter(x => Number(x.valor) > 0).map(x => {
-    const v = { id: novoId(), criadoEm: new Date().toISOString(), data: p.data, valor: arred(Number(x.valor)), canal: canalDoPedido(p), forma: x.forma, obs: `Pedido nº ${p.numero} · ${nomeDoPedido(p)}`, pedidoId: p.id, caixaId: (caixaAberto() || {}).id || '' };
+    const v = { id: novoId(), criadoEm: new Date().toISOString(), data: p.data > hoje() ? hoje() : p.data, valor: arred(Number(x.valor)), canal: canalDoPedido(p), forma: x.forma, obs: `Pedido nº ${p.numero} · ${nomeDoPedido(p)}`, pedidoId: p.id, caixaId: (caixaAberto() || {}).id || '' };
     db.vendas.push(v);
     sincronizarRecebivel(v);
     return v.id;
@@ -2729,16 +2742,16 @@ function cashbackCarrinhoHTML(r) {
   return `<label class="check-linha largo"><input type="checkbox" data-rasc="usarCashback" ${r.usarCashback ? 'checked' : ''}> 🪙 Usar cashback (saldo ${brl(s.saldo)}${s.vence ? `, ${brl(s.valorVence)} vence em ${dataBR(s.vence)}` : ''})</label>`;
 }
 function clienteDoCarrinhoHTML(r, campo, inp) {
-  if (r.tipo === 'Balcão') return `<div class="grade-2">${campo('Nome para chamar (opcional)', inp('nomeAvulso', 'text', 'placeholder="Ex.: Marcela"'))}${campo('Telefone (opcional)', inp('telefoneAvulso', 'tel'))}</div>`;
   const c = r.clienteId && buscarPor('clientes', r.clienteId);
-  let html = '<h3>Cliente</h3>';
+  let html = r.tipo === 'Balcão' ? '<h3>Cliente <small style="font-weight:400">(opcional: escolha um cadastrado para histórico e cashback)</small></h3>' : '<h3>Cliente</h3>';
   if (c) {
     const n = db.pedidos.filter(p => p.clienteId === c.id && p.status !== 'Cancelado').length;
     html += `<div class="cliente-escolhido"><div><b>${esc(c.nome)}</b>${esc(c.telefone || 'sem telefone')} · ${n ? n + ' pedido(s) antes' : 'primeiro pedido'}${c.preferencias ? `<br><small>⚠ ${esc(c.preferencias)}</small>` : ''}</div><button class="link" data-acao="trocarCliente">trocar</button></div>`;
   } else {
     html += `<div class="campo"><label for="buscaClienteRasc">Telefone ou nome do cliente</label><input id="buscaClienteRasc" type="search" autocomplete="off" value="${esc(r.buscaCliente || '')}" placeholder="Digite e escolha na lista"></div>
       <div class="busca-cliente" id="resultadosCliente">${resultadosClienteHTML(r.buscaCliente || '')}</div>`;
-    if (r.tipo !== 'Delivery') html += `<div class="grade-2" style="margin-top:8px">${campo('Ou só o nome do cliente', inp('nomeAvulso', 'text', 'placeholder="Nome que veio no app"'), 'largo')}</div>`;
+    if (r.tipo === 'Balcão') html += `<div class="grade-2" style="margin-top:8px">${campo('Ou só o nome para chamar', inp('nomeAvulso', 'text', 'placeholder="Ex.: Marcela"'))}${campo('Telefone (opcional)', inp('telefoneAvulso', 'tel'))}</div>`;
+    else if (r.tipo !== 'Delivery') html += `<div class="grade-2" style="margin-top:8px">${campo('Ou só o nome do cliente', inp('nomeAvulso', 'text', 'placeholder="Nome que veio no app"'), 'largo')}</div>`;
   }
   if (r.tipo === 'Delivery') {
     const e = r.endereco;
@@ -2815,7 +2828,7 @@ function confirmarRascunho() {
   if (Number(r.desconto) > r.subtotal + Number(r.taxaEntrega || 0) + Number(r.acrescimo || 0)) return 'O desconto é maior que o valor do pedido.';
   if ((Number(r.desconto) || Number(r.acrescimo)) && !String(r.motivoAjuste).trim()) return 'Escreva o motivo do desconto ou do acréscimo.';
   if (!Number(r.desconto) && !Number(r.acrescimo)) r.motivoAjuste = '';
-  if (!(r.total > 0)) return 'O total do pedido precisa ser maior que zero.';
+  if (!(r.total > 0) && !(Number(r.cashbackUsado) > 0 && r.total === 0)) return 'O total do pedido precisa ser maior que zero.';
   const erroCliente = validarClienteDoRascunho(r);
   if (erroCliente) return erroCliente;
   if (r.cupomCodigo && !cupomMantido(r)) { const e = erroCupom(r.cupomCodigo, r); if (e) return e + ' Remova o cupom para continuar.'; }
@@ -2849,7 +2862,7 @@ function confirmarRascunho() {
     desconto: arred(Number(r.desconto) || 0), acrescimo: arred(Number(r.acrescimo) || 0), motivoAjuste: String(r.motivoAjuste).trim(),
     pagamentos, trocoPara: arred(Number(r.trocoPara) || 0), obs: String(r.obs).trim(),
     canal: ehApp(r.tipo) ? r.tipo : r.canal || canaisDoTipo(r.tipo)[0],
-    agendadoPara, caixinha: arred(Number(r.caixinha) || 0), acrescimoForma: arred(Number(r.acrescimoForma) || 0),
+    agendadoPara, caixinha: arred(Number(r.caixinha) || 0), acrescimoForma: arred(Number(r.acrescimoForma) || 0), acrescimoPct: r.forma2 ? 0 : pctFormaRasc(r),
     cupomCodigo: r.cupomCodigo || '', descontoCupom: r.descontoCupom || 0, cashbackUsado: arred(Number(r.cashbackUsado) || 0), numero: 1 // numero provisório: não recalcula o cupom (já calculado no carrinho)
   };
   calcularTotais(dados); delete dados.numero;
@@ -2883,6 +2896,7 @@ function confirmarRascunho() {
   avisar(editou ? `Pedido nº ${p.numero} atualizado.` : p.agendadoPara ? `Pedido nº ${p.numero} agendado para ${textoAgendado(p.agendadoPara)}.` : `Pedido nº ${p.numero} criado!`);
   return null;
 }
+const chaveEntrega = r => [r.endereco && r.endereco.bairroId, Number(r.distanciaKm) || 0, arred(Number(r.taxaEntrega) || 0)].join('|');
 function validarClienteDoRascunho(r) {
   if (r.tipo === 'Delivery') {
     if (!r.clienteId || !buscarPor('clientes', r.clienteId)) return 'Escolha o cliente do delivery (ou cadastre um novo).';
@@ -2894,9 +2908,14 @@ function validarClienteDoRascunho(r) {
     const t = taxaBase(r);
     if (t && t.fora && !db.faixas.length) return 'Cadastre as faixas de distância em Taxas de entrega (ou volte a cobrar por bairro).';
     if (t && t.fora) return `${num(r.distanciaKm)} km está fora da área de entrega (a maior faixa é até ${num((faixasOrdenadas().pop() || { ate: 0 }).ate)} km).`;
-    if (Number(db.config.pedidoMinimoDelivery) > 0 && r.subtotal < Number(db.config.pedidoMinimoDelivery)) return `O pedido mínimo para entrega é ${brl(db.config.pedidoMinimoDelivery)} em itens (faltam ${brl(db.config.pedidoMinimoDelivery - r.subtotal)}).`;
+    // Na edição, o mínimo só vale se os itens diminuíram (pedido antigo não fica preso a uma regra nova).
+    const minimoVale = !r.editandoId || r.subtotal < Number(r.subtotalOriginal || 0);
+    if (minimoVale && Number(db.config.pedidoMinimoDelivery) > 0 && r.subtotal < Number(db.config.pedidoMinimoDelivery)) return `O pedido mínimo para entrega é ${brl(db.config.pedidoMinimoDelivery)} em itens (faltam ${brl(db.config.pedidoMinimoDelivery - r.subtotal)}).`;
     // Valor do entregador: o do bairro/faixa; com valor 0 ele fica com a taxa cheia (mesmo com frete grátis para o cliente).
-    r.valorEntregador = t ? t.entregador : Number(r.taxaEntrega) || 0;
+    // Na edição, sem mudar endereço, distância nem taxa, o entregador mantém o valor que já tinha.
+    if (r.editandoId && r.chaveEntregaOriginal === chaveEntrega(r)) r.valorEntregador = Number(r.entregadorOriginal) || 0;
+    // Taxa digitada à mão num bairro/faixa em que o entregador "fica com a taxa": ele recebe a taxa digitada.
+    else r.valorEntregador = t ? (t.ficaComTaxa && r.taxaManual ? Number(r.taxaEntrega) || 0 : t.entregador) : Number(r.taxaEntrega) || 0;
   } else if (r.tipo !== 'Balcão') {
     if (!r.clienteId && !String(r.nomeAvulso).trim()) return 'Escolha o cliente ou digite o nome que veio no aplicativo.';
   }
@@ -3193,7 +3212,7 @@ const ACOES = {
     const bloqueio = def.podeExcluir && def.podeExcluir(item);
     if (bloqueio) return avisar(bloqueio, true);
     const extra = def.avisoExcluir ? def.avisoExcluir(item) : '';
-    const nome = item.nome || (tipo === 'reservas' ? `a reserva de ${nomeCliente(item.clienteId)} em ${dataBR(item.data)}` : tipo === 'faltas' ? `a ocorrência de ${nomePessoa(item.funcionarioId)} em ${dataBR(item.data)}` : tipo === 'vendas' ? `o lançamento de ${brl(item.valor)} em ${dataBR(item.data)}` : `o pagamento de ${brl(item.valor)}`);
+    const nome = item.nome || (tipo === 'faixas' ? `a faixa até ${num(item.ate)} km` : tipo === 'reservas' ? `a reserva de ${nomeCliente(item.clienteId)} em ${dataBR(item.data)}` : tipo === 'faltas' ? `a ocorrência de ${nomePessoa(item.funcionarioId)} em ${dataBR(item.data)}` : tipo === 'vendas' ? `o lançamento de ${brl(item.valor)} em ${dataBR(item.data)}` : `o pagamento de ${brl(item.valor)}`);
     confirmar('Excluir?', `Tem certeza que deseja excluir <b>${esc(nome)}</b>? ${esc(extra)}<br><br>Essa ação não pode ser desfeita.`, 'Sim, excluir', () => {
       if (def.aoExcluir) def.aoExcluir(item);
       db[tipo] = db[tipo].filter(x => x.id !== item.id);
@@ -3279,6 +3298,9 @@ const ACOES = {
     const erro = antesDeAvancar(p, prox);
     if (erro) { estado.selecionado = { tipo: 'pedidos', id: p.id }; renderizar(); return avisar(erro, true); }
     const fazer = () => { mudarEtapa(p, prox); salvar(); renderizar(); avisar(`Pedido nº ${p.numero}: ${prox.toLowerCase()}.`); };
+    if (pedidoAguardando(p)) return confirmar(`Começar o pedido nº ${p.numero} agora?`, `Ele está agendado para ${textoAgendado(p.agendadoPara)}. Avançar agora tira o pedido da faixa de agendados.`, 'Começar agora', () => {
+      p.horarios['Em preparo'] = new Date().toISOString(); if (p.data > hoje()) p.data = hoje(); fazer();
+    });
     // Configurável: perguntar antes de finalizar (o pedido vira lançamento no Faturamento).
     if (prox === 'Finalizado' && db.config.confirmarFinalizar) return confirmar(`Finalizar o pedido nº ${p.numero}?`, `${brl(p.total)} em ${esc(formasDoPedido(p))} vão para o Faturamento${p.entregadorId ? ` (entregador: ${esc(nomePessoa(p.entregadorId))})` : ''}.`, 'Finalizar', fazer);
     fazer();
@@ -3286,6 +3308,7 @@ const ACOES = {
   voltarPedido: el => {
     const p = buscarPor('pedidos', el.dataset.id); if (!p) return;
     const ant = etapaAnterior(p); if (!ant) return;
+    const eCb = erroCashbackAoMexer(p); if (eCb) return avisar(eCb, true);
     if (p.status === 'Finalizado' && pedidoEmCaixaFechado(p)) return avisar(`O caixa em que o pedido nº ${p.numero} foi finalizado já foi fechado. Reabra esse caixa para desfazer.`, true);
     const fazer = () => { mudarEtapa(p, ant); salvar(); renderizar(); avisar(`Pedido nº ${p.numero} voltou para "${ant}".`); };
     if (p.status === 'Cancelado' && pedePin('cancelar')) return janelaPersonalizada('Reabrir pedido?', `<p class="largo" style="margin:0">O pedido nº ${p.numero} volta para "${ant}".</p>${campoPinHTML()}`, 'Reabrir', () => { const e = checarPin(); if (e) return e; fazer(); return null; });
@@ -3295,6 +3318,7 @@ const ACOES = {
   },
   cancelarPedido: el => {
     const p = buscarPor('pedidos', el.dataset.id); if (!p || !podeCancelar(p)) return;
+    const eCb = erroCashbackAoMexer(p); if (eCb) return avisar(eCb, true);
     const motivos = db.config.motivosCancelamento || [];
     janelaPersonalizada(`Cancelar pedido nº ${p.numero}?`,
       `<div class="campo largo"><label for="motivoCanc">Motivo <span class="obrig">*</span></label><select id="motivoCanc"><option value="">Escolha o motivo...</option>${motivos.map(m => `<option>${esc(m)}</option>`).join('')}<option value="__outro">Outro motivo</option></select></div>
@@ -3317,8 +3341,10 @@ const ACOES = {
       endereco: { ...novoRascunho().endereco, ...(p.endereco || {}) }, itens: p.itens.map(i => ({ ...i })),
       taxaEntrega: p.taxaEntrega, taxaManual: true, distanciaKm: Number(p.distanciaKm) || 0, desconto: p.desconto, acrescimo: p.acrescimo, motivoAjuste: p.motivoAjuste || '', caixinha: Number(p.caixinha) || 0,
       forma: p1 ? p1.forma : formasDoTipo(p.tipo)[0], forma2: p2 ? p2.forma : '', valor2: p2 ? p2.valor : 0, trocoPara: p.trocoPara || 0, obs: p.obs || '', agendadoPara: p.agendadoPara || '', editandoId: p.id, canal: p.canal || canaisDoTipo(p.tipo)[0], canalEscolhido: true, cupomCodigo: p.cupomCodigo || '',
-      usarCashback: Number(p.cashbackUsado) > 0, cupomOriginal: p.cupomCodigo || '', descontoCupomOriginal: Number(p.descontoCupom) || 0, descontoAutorizado: Number(p.desconto) || 0
+      usarCashback: Number(p.cashbackUsado) > 0, entregadorOriginal: Number(p.valorEntregador) || 0, subtotalOriginal: Number(p.subtotal) || 0,
+      formaOriginal: p1 ? p1.forma : '', acrescimoPctOriginal: p.acrescimoPct ?? null, cupomOriginal: p.cupomCodigo || '', descontoCupomOriginal: Number(p.descontoCupom) || 0, descontoAutorizado: Number(p.desconto) || 0
     };
+    estado.rascunho.chaveEntregaOriginal = chaveEntrega(estado.rascunho);
     irPara('novoPedido');
   },
   escolherCliente: el => { const c = buscarPor('clientes', el.dataset.id); if (c) { escolherClienteRasc(rasc(), c); renderizar(); } },
@@ -3525,13 +3551,13 @@ const ACOES = {
     const mes = f('contasMes', '') || mesDe(hoje());
     const [a, m] = mes.split('-').map(Number), ultimo = new Date(a, m, 0).getDate();
     const novos = db.custosFixos.filter(c => c.ativo && !db.contas.some(x => x.custoFixoId === c.id && mesDe(x.vencimento) === mes));
-    if (!novos.length) return avisar(db.custosFixos.some(c => c.ativo) ? `Os custos fixos de ${nomeMes(mes)} já foram lançados.` : 'Cadastre os custos fixos primeiro.', true);
+    if (!novos.length) return avisar(db.custosFixos.some(c => c.ativo) ? `Os custos fixos de ${nomeMes(mes)} já foram lançados.` : db.custosFixos.length ? 'Nenhum custo fixo ativo.' : 'Cadastre os custos fixos primeiro.', true);
     novos.forEach(c => db.contas.push({ id: novoId(), criadoEm: new Date().toISOString(), nome: c.nome, valor: c.valor, vencimento: `${mes}-${String(Math.min(Number(c.dia) || 1, ultimo)).padStart(2, '0')}`,
       categoria: c.categoria, tipoCusto: 'Fixo', fornecedorId: c.fornecedorId || '', pago: false, dataPagamento: '', forma: '', obs: '', custoFixoId: c.id }));
     salvar(); estado.filtros.contasAba = 'contas'; renderizar();
     avisar(`${novos.length} conta(s) de ${nomeMes(mes)} lançada(s): ${brl(soma(novos, c => c.valor))}.`);
   },
-  apagarTudo: () => confirmar('Apagar tudo?', 'Todos os clientes, reservas, pedidos, caixas, estoque, equipe e lançamentos serão apagados <b>deste navegador</b>. As configurações, os bairros, as formas de pagamento, as categorias, os complementos, os canais, os cupons, os turnos, os fornecedores e os custos fixos são mantidos.', 'Apagar tudo', () => {
+  apagarTudo: () => confirmar('Apagar tudo?', 'Todos os clientes, reservas, pedidos, caixas, pratos do cardápio, estoque, equipe, contas a pagar e lançamentos serão apagados <b>deste navegador</b>. As configurações, os bairros, as formas de pagamento, as categorias, os complementos, os canais, os cupons, os turnos, os fornecedores e os custos fixos são mantidos.', 'Apagar tudo', () => {
     const cfg = db.config, bairros = db.bairros, formas = db.formas, categorias = db.categorias, grupos = db.grupos, canais = db.canais, cupons = db.cupons, turnos = db.turnos, faixas = db.faixas, fornecedores = db.fornecedores, custosFixos = db.custosFixos; db = bancoVazio(); db.faixas = faixas; db.fornecedores = fornecedores; db.custosFixos = custosFixos; db.canais = canais; db.cupons = cupons; db.turnos = turnos; db.config = cfg; db.bairros = bairros; db.formas = formas; db.categorias = categorias; db.grupos = grupos;
     db.config.proximoNumero = 1; db.config.dataNumero = ''; estado.rascunho = null; estado.selecionado = null; salvar(); irPara('painel'); avisar('Dados apagados.');
   })
