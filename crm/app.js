@@ -86,7 +86,7 @@ function ico(nome) {
 /* ---------- 3. Listas fixas usadas nos formulários ---------- */
 const CARGOS = ['Garçom', 'Gerente', 'Maître', 'Cozinheiro(a)', 'Pizzaiolo', 'Auxiliar de cozinha', 'Caixa', 'Barman', 'Entregador', 'Limpeza', 'Outro'];
 const VINCULOS = ['Funcionário fixo', 'Prestador de serviço'];
-// Categorias do cardápio: cada restaurante monta as suas (menu Cozinha > Categorias).
+// Categorias do cardápio: cada restaurante monta as suas (Cardápio > aba Categorias).
 // setor = onde o pedido é preparado (Cozinha, Bar, Pizzaria...): a comanda sai separada por setor.
 const CATEGORIAS_INICIAIS = [['Entradas', '🥗', 'Cozinha'], ['Massas', '🍝', 'Cozinha'], ['Pizzas', '🍕', 'Cozinha'], ['Risotos', '🍚', 'Cozinha'], ['Carnes', '🥩', 'Cozinha'], ['Sobremesas', '🍰', 'Cozinha'], ['Bebidas', '🥤', 'Bar'], ['Vinhos', '🍷', 'Bar'], ['Combos', '🎁', 'Cozinha']];
 const categoriasIniciais = (extras = []) => [...CATEGORIAS_INICIAIS, ...extras.filter(n => n && !CATEGORIAS_INICIAIS.some(c => c[0] === n)).map(n => [n, '🍽️', 'Cozinha'])]
@@ -106,7 +106,11 @@ const ordemCat = nome => { const i = nomesCategorias().indexOf(nome); return i <
 const REGRAS_SABOR = [['media', 'Média dos sabores'], ['maior', 'Sabor mais caro']];
 const ehCombo = p => p && p.tipoProduto === 'Combo';
 const tamanhosDe = p => (p && !ehCombo(p) && Array.isArray(p.tamanhos) ? p.tamanhos : []);
-const gruposDe = p => ((p && p.grupoIds) || []).map(id => buscarPor('grupos', id)).filter(g => g && g.ativo !== false);
+// Complementos de um prato = os da categoria dele (valem para todos os pratos da categoria) + os do próprio prato.
+const gruposDe = p => (!p ? [] : [...new Set([...((categoriaPorNome(p.categoria) || {}).grupoIds || []), ...(p.grupoIds || [])])])
+  .map(id => buscarPor('grupos', id)).filter(g => g && g.ativo !== false);
+// Quantos pratos usam o grupo (direto ou pela categoria).
+const pratosDoGrupo = g => db.cardapio.filter(p => gruposDe(p).some(x => x.id === g.id) || (p.grupoIds || []).includes(g.id));
 const precisaMontar = p => !!(tamanhosDe(p).length || gruposDe(p).length || ehCombo(p));
 const tamanhoDe = (p, nome) => tamanhosDe(p).find(t => semAcento(t.nome).trim() === semAcento(nome).trim());
 // Sabores que podem dividir a pizza: pratos disponíveis da mesma categoria que têm o mesmo tamanho.
@@ -584,7 +588,7 @@ const ENT = {
     nome: 'prato', artigo: 'Novo',
     campos: [
       { k: 'nome', label: 'Nome do prato', tipo: 'text', obrig: true, largo: true },
-      { k: 'categoria', label: 'Categoria', tipo: 'select', opcoes: item => [...new Set([...nomesCategorias(), ...(item && item.categoria ? [item.categoria] : [])])], obrig: true, ajuda: 'Crie e organize as categorias em Cozinha > Categorias.' },
+      { k: 'categoria', label: 'Categoria', tipo: 'select', opcoes: item => [...new Set([...nomesCategorias(), ...(item && item.categoria ? [item.categoria] : [])])], obrig: true, ajuda: 'Crie e organize as categorias em Cardápio > aba Categorias.' },
       { k: 'tipoProduto', label: 'Tipo', tipo: 'select', opcoes: [['Simples', 'Produto'], ['Combo', 'Combo']], padrao: () => 'Simples', ajuda: 'Combo = preço fechado e o cliente escolhe os itens (ex.: pizza + refri).' },
       { k: 'preco', label: 'Preço (R$)', tipo: 'number', min: 0, step: 0.01, ajuda: 'Produto com tamanhos: deixe em branco, vale o preço de cada tamanho.' },
       { k: 'tamanhos', label: 'Tamanhos (opcional)', tipo: 'lista', mostrarSe: 'tipoProduto=Simples', textoAdd: 'Adicionar tamanho',
@@ -593,7 +597,7 @@ const ENT = {
       { k: 'regraSabores', label: 'Preço com mais de um sabor', tipo: 'select', opcoes: REGRAS_SABOR, padrao: () => 'media', mostrarSe: 'tipoProduto=Simples' },
       { k: 'etapas', label: 'Etapas do combo', tipo: 'lista', mostrarSe: 'tipoProduto=Combo', textoAdd: 'Adicionar etapa',
         colunas: [{ k: 'nome', label: 'Etapa', ph: 'Ex.: Escolha a pizza' }, { k: 'categoria', label: 'Itens da categoria', tipo: 'select', opcoes: () => nomesCategorias() }, { k: 'min', label: 'Mínimo', tipo: 'number', step: 1, ph: '1' }, { k: 'max', label: 'Máximo', tipo: 'number', step: 1, ph: '1' }] },
-      { k: 'grupoIds', label: 'Complementos que o cliente pode escolher', tipo: 'multi', opcoes: () => db.grupos.map(g => [g.id, `${g.nome} (${regraTexto(g)})`]), ajuda: 'Crie os grupos em Cozinha > Complementos (borda, ponto da carne, adicionais...).' },
+      { k: 'grupoIds', label: 'Complementos que o cliente pode escolher', tipo: 'multi', opcoes: () => db.grupos.map(g => [g.id, `${g.nome} (${regraTexto(g)})`]), ajuda: 'Só os complementos deste prato. Os da categoria já entram sozinhos. Crie os grupos em Cardápio > aba Complementos.' },
       { k: 'descricao', label: 'Descrição', tipo: 'textarea', largo: true },
       { k: 'disponivel', label: 'Disponível hoje', tipo: 'checkbox', padrao: () => true }
     ],
@@ -632,10 +636,12 @@ const ENT = {
       { k: 'nome', label: 'Nome', tipo: 'text', obrig: true, ajuda: 'Ex.: Pizzas, Lanches, Açaí, Bebidas.' },
       { k: 'emoji', label: 'Ícone (emoji)', tipo: 'text', padrao: () => '🍽️' },
       { k: 'setor', label: 'Setor de preparo', tipo: 'text', obrig: true, padrao: () => 'Cozinha', ajuda: 'Onde é preparado: Cozinha, Bar, Pizzaria, Copa... A comanda sai separada por setor.' },
-      { k: 'ordem', label: 'Ordem no cardápio', tipo: 'number', min: 0, step: 1, padrao: () => db.categorias.length + 1 }
+      { k: 'ordem', label: 'Ordem no cardápio', tipo: 'number', min: 0, step: 1, padrao: () => db.categorias.length + 1 },
+      { k: 'grupoIds', label: 'Complementos de todos os pratos desta categoria', tipo: 'multi', opcoes: () => db.grupos.map(g => [g.id, `${g.nome} (${regraTexto(g)})`]), ajuda: 'Ex.: "Borda recheada" na categoria Pizzas vale para todas as pizzas. Crie os grupos na aba Complementos.' }
     ],
     validar(d, item) {
       d.nome = d.nome.replace(/\s+/g, ' '); d.setor = d.setor.replace(/\s+/g, ' ');
+      d.grupoIds = (d.grupoIds || []).filter(id => buscarPor('grupos', id));
       d.emoji = [...(d.emoji || '')].slice(0, 2).join('') || '🍽️';
       d.ordem = Number(d.ordem) || 0;
       if (db.categorias.some(c => c.id !== item?.id && semAcento(c.nome) === semAcento(d.nome))) return 'Já existe uma categoria com esse nome.';
@@ -677,8 +683,8 @@ const ENT = {
       if (d.min > d.opcoes.length) return `O mínimo (${d.min}) é maior que o número de opções (${d.opcoes.length}).`;
       if (d.max > d.opcoes.length) return `O máximo (${d.max}) é maior que o número de opções (${d.opcoes.length}).`;
     },
-    aoExcluir(g) { db.cardapio.forEach(p => { if (p.grupoIds) p.grupoIds = p.grupoIds.filter(id => id !== g.id); }); },
-    avisoExcluir: g => { const n = db.cardapio.filter(p => (p.grupoIds || []).includes(g.id)).length; return n ? `Ele sai de ${n} prato(s). Dica: para só esconder, edite e desmarque "Ativo".` : ''; },
+    aoExcluir(g) { [...db.cardapio, ...db.categorias].forEach(p => { if (p.grupoIds) p.grupoIds = p.grupoIds.filter(id => id !== g.id); }); },
+    avisoExcluir: g => { const n = pratosDoGrupo(g).length; return n ? `Ele sai de ${n} prato(s). Dica: para só esconder, edite e desmarque "Ativo".` : ''; },
     texto: g => [g.nome, ...(g.opcoes || []).map(o => o.nome)].join(' ')
   },
   estoque: {
@@ -968,8 +974,6 @@ const MENU = [
   ['relPedidos', 'Relatório de pedidos', 'relatorio'],
   ['Cozinha'],
   ['cardapio', 'Cardápio', 'cardapio'],
-  ['categorias', 'Categorias', 'relatorio'],
-  ['complementos', 'Complementos', 'camadas'],
   ['estoque', 'Estoque', 'estoque', () => db.estoque.filter(i => statusEstoque(i).cls !== 'ok').length || ''],
   ['Equipe'],
   ['equipe', 'Funcionários e prestadores', 'equipe'],
@@ -985,7 +989,7 @@ function desenharMenu() {
     if (m.length === 1) return `<div class="grupo">${m[0]}</div>`;
     const [id, txt, icone, selo] = m;
     const n = selo ? selo() : '';
-    const ativo = estado.pagina === id || (estado.pagina === 'novoPedido' && id === 'pedidos');
+    const ativo = estado.pagina === id || (estado.pagina === 'novoPedido' && id === 'pedidos') || (id === 'cardapio' && PAGINAS_CARDAPIO.some(x => x[0] === estado.pagina));
     return `<button data-acao="ir" data-pagina="${id}" class="${ativo ? 'ativo' : ''}" ${ativo ? 'aria-current="page"' : ''}>${ico(icone)}<span>${txt}</span>${n ? `<span class="selo">${n}</span>` : ''}</button>`;
   }).join('');
 }
@@ -1008,6 +1012,9 @@ function tabela(cabecalho, linhas, vazio = 'Nada por aqui ainda.') {
   if (!linhas.length) return `<div class="tabela-caixa"><div class="vazio"><b>${estado.busca ? 'Nenhum resultado para a busca' : 'Lista vazia'}</b>${estado.busca ? 'Tente outro termo.' : vazio}</div></div>`;
   return `<div class="tabela-caixa"><table><thead><tr>${cabecalho.map(c => `<th class="${c.startsWith('#') ? 'num' : ''}">${c.replace(/^#/, '')}</th>`).join('')}</tr></thead><tbody>${linhas.join('')}</tbody></table></div>`;
 }
+// Cardápio, Categorias e Complementos ficam juntos, em abas, dentro do Cardápio.
+const PAGINAS_CARDAPIO = [['cardapio', '🍽 Produtos'], ['categorias', '🗂 Categorias'], ['complementos', '➕ Complementos']];
+const abasCardapio = atual => `<div class="abas abas-cardapio">${PAGINAS_CARDAPIO.map(([p, t]) => `<button class="${p === atual ? 'ativo' : ''}" data-acao="ir" data-pagina="${p}">${t}</button>`).join('')}</div>`;
 function tituloPagina(titulo, sub, botao) {
   return `<div class="titulo-pagina"><div><h1>${titulo}</h1><p>${sub}</p></div>${botao || ''}</div>`;
 }
@@ -1223,7 +1230,7 @@ const PAGINAS = {
     lista = filtrarBusca('cardapio', lista).sort((a, b) => ordemCat(a.categoria) - ordemCat(b.categoria) || a.nome.localeCompare(b.nome));
     const chips = [['', 'Todos', '🍽', db.cardapio.length], ...nomesCategorias().map(c => [c, c, emojiCat(c), db.cardapio.filter(p => p.categoria === c).length])];
     const disponiveis = db.cardapio.filter(p => p.disponivel).length;
-    return tituloPagina('Cardápio', `${disponiveis} de ${db.cardapio.length} pratos disponíveis hoje.`, botaoNovo('cardapio', 'Novo prato')) +
+    return tituloPagina('Cardápio', `${disponiveis} de ${db.cardapio.length} pratos disponíveis hoje.`, botaoNovo('cardapio', 'Novo prato')) + abasCardapio('cardapio') +
       `<div class="chips">${chips.map(([k, t, e, n]) => `<button class="chip ${cat === k ? 'ativo' : ''}" data-acao="filtro" data-chave="catCardapio" data-valor="${k}"><b>${e}</b>${t} <small>(${n})</small></button>`).join('')}</div>
       <div class="filtros"><div class="abas">${[['', 'Todos'], ['true', 'Disponíveis'], ['false', 'Esgotados']].map(([k, t]) => `<button class="${disp === k ? 'ativo' : ''}" data-acao="filtro" data-chave="dispCardapio" data-valor="${k}">${t}</button>`).join('')}</div></div>` +
       (lista.length ? `<div class="grade-pratos">${lista.map(p => `
@@ -1283,11 +1290,11 @@ const PAGINAS = {
     const linhas = lista.map(g => `<tr>
       <td><b>${esc(g.nome)}</b><small>${regraTexto(g)}</small></td>
       <td><span>${(g.opcoes || []).map(o => `${esc(o.nome)}${Number(o.preco) ? ' <small style="display:inline;margin:0">+' + brl(o.preco) + '</small>' : ''}`).join(', ')}</span></td>
-      <td class="num">${db.cardapio.filter(p => (p.grupoIds || []).includes(g.id)).length}</td>
+      <td class="num">${pratosDoGrupo(g).length}${db.categorias.some(c => (c.grupoIds || []).includes(g.id)) ? `<small>via ${db.categorias.filter(c => (c.grupoIds || []).includes(g.id)).map(c => esc(c.nome)).join(', ')}</small>` : ''}</td>
       <td>${g.ativo !== false ? '<span class="tag ok">Ativo</span>' : '<span class="tag neutro">Desativado</span>'}</td>
       <td class="acoes">${botoesLinha('grupos', g.id)}</td></tr>`);
-    return tituloPagina('Complementos', 'Grupos de escolhas que podem ser ligados a vários pratos: borda, ponto da carne, adicionais, molhos...', botaoNovo('grupos', 'Novo grupo')) +
-      `<p class="nota">💡 Depois de criar o grupo, abra o prato no Cardápio e marque o grupo em "Complementos". Mínimo 0 = opcional; mínimo 1 = o atendente é obrigado a escolher.</p>` +
+    return tituloPagina('Complementos', 'Grupos de escolhas que podem ser ligados a vários pratos: borda, ponto da carne, adicionais, molhos...', botaoNovo('grupos', 'Novo grupo')) + abasCardapio('complementos') +
+      `<p class="nota">💡 Depois de criar o grupo, ligue ele a uma <b>categoria</b> (vale para todos os pratos dela, na aba Categorias) ou a um <b>prato</b> só (na aba Produtos). Mínimo 0 = opcional; mínimo 1 = o atendente é obrigado a escolher.</p>` +
       tabela(['Grupo', 'Opções', '#Pratos', 'Situação', ''], linhas, 'Nenhum grupo de complementos ainda.');
   },
 
@@ -1297,12 +1304,13 @@ const PAGINAS = {
       <td><b>${esc(c.emoji)} ${esc(c.nome)}</b></td>
       <td>${esc(c.setor)}</td>
       <td class="num">${db.cardapio.filter(p => p.categoria === c.nome).length}</td>
+      <td>${(c.grupoIds || []).map(id => buscarPor('grupos', id)).filter(Boolean).map(g => esc(g.nome)).join(', ') || '—'}</td>
       <td class="num">${num(c.ordem)}</td>
       <td class="acoes">${botoesLinha('categorias', c.id)}</td></tr>`);
     const setores = [...new Set(db.categorias.map(c => c.setor))];
-    return tituloPagina('Categorias do cardápio', 'Como o cardápio é dividido e em que setor cada categoria é preparada.', botaoNovo('categorias', 'Nova categoria')) +
+    return tituloPagina('Categorias do cardápio', 'Como o cardápio é dividido e em que setor cada categoria é preparada.', botaoNovo('categorias', 'Nova categoria')) + abasCardapio('categorias') +
       `<p class="nota">💡 Setores em uso: <b>${setores.map(esc).join(', ') || '—'}</b>. A comanda de preparo sai uma por setor (ex.: bebidas vão para o Bar, pratos para a Cozinha).</p>` +
-      tabela(['Categoria', 'Setor', '#Pratos', '#Ordem', ''], linhas, 'Cadastre as categorias no botão acima.');
+      tabela(['Categoria', 'Setor', '#Pratos', 'Complementos', '#Ordem', ''], linhas, 'Cadastre as categorias no botão acima.');
   },
 
   estoque() {
@@ -3315,13 +3323,13 @@ function dadosDeExemplo() {
     ['Adicionais', 0, 3, [['Parmesão extra', 6], ['Bacon', 8], ['Cogumelos', 9]]]
   ].map(([nome, min, max, ops]) => ({ id: id(), nome, min, max, ativo: true, opcoes: ops.map(([n, preco]) => ({ nome: n, preco })) }));
   const [gBorda, gPonto, gAdic] = d.grupos;
+  // Complementos ligados à categoria: valem para todos os pratos dela.
+  [['Pizzas', gBorda], ['Carnes', gPonto], ['Massas', gAdic]].forEach(([nome, g]) => { const c = d.categorias.find(x => x.nome === nome); if (c) c.grupoIds = [g.id]; });
   d.cardapio.forEach(p => {
     if (p.categoria === 'Pizzas') {
       p.tamanhos = [{ nome: 'Média', preco: p.preco - 14, sabores: 1 }, { nome: 'Grande', preco: p.preco, sabores: 2 }];
-      p.preco = p.preco - 14; p.grupoIds = [gBorda.id];
+      p.preco = p.preco - 14;
     }
-    if (p.categoria === 'Carnes') p.grupoIds = [gPonto.id];
-    if (p.categoria === 'Massas') p.grupoIds = [gAdic.id];
     if (p.categoria === 'Combos') { p.tipoProduto = 'Combo'; p.etapas = [{ nome: 'Pizza grande', categoria: 'Pizzas', min: 1, max: 1 }, { nome: 'Bebida', categoria: 'Bebidas', min: 1, max: 1 }]; }
   });
 
