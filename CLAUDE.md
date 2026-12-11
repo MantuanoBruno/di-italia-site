@@ -104,8 +104,9 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
 
 ### Plano para virar produto (SaaS)
 
-- Ver `docs/plano-produto-saas.md`: APIs (WhatsApp, iFood, 99Food), banco + login (Supabase),
-  NFC-e, impressão, LGPD, custos e tabela de preço. Ordem: papelada → banco/login → WhatsApp → iFood.
+- `docs/plano-implementacao.md`: APIs (WhatsApp, iFood, 99Food), banco + login (Supabase),
+  NFC-e, impressão, LGPD e ordem das etapas (papelada → banco/login → WhatsApp → iFood).
+- `docs/plano-custos-e-precos.md`: gastos de hoje, para abrir, para manter, e tabela de preço.
 
 ## Como publicar (deploy)
 

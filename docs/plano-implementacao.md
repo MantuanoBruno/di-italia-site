@@ -1,20 +1,15 @@
-# Plano: do CRM do Di Itália a um produto para vender (SaaS)
+# Plano 1: implementação técnica (o que construir e em que ordem)
 
-> Escrito em 11/12/2026. Preços e regras pesquisados na web nesta data: confira de novo antes de contratar,
-> porque mudam com frequência. Valores em dólar convertidos a **US$ 1 ≈ R$ 5,50** (aproximado).
-> Onde está escrito **"estimativa"**, o número não veio de uma tabela oficial.
+> Escrito em 11/12/2026, com pesquisa na web nesta data. Regras das plataformas mudam: confira antes de cada etapa.
+> Os valores (quanto custa cada coisa) estão no outro plano: [`plano-custos-e-precos.md`](plano-custos-e-precos.md).
 
 ## 1. Resumo em 1 minuto
 
-- Hoje o site e o CRM custam **R$ 0 por mês** em serviços (Netlify e GitHub grátis). O CRM guarda tudo
-  no navegador (`localStorage`), sem login, e só funciona num computador por vez.
-- Para virar um sistema "parecido com o Saipos, mas no nosso modelo" e ser vendido, faltam **4 peças grandes**:
+- Hoje o CRM guarda tudo no navegador (`localStorage`), sem login, e só funciona num computador por vez.
+- Para virar um sistema "parecido com o Saipos, mas no nosso modelo", faltam **3 peças técnicas grandes**:
   1. **Servidor + banco de dados online + login** (sem isso, nenhuma API funciona com segurança).
   2. **Integrações**: WhatsApp (oficial da Meta), iFood e 99Food.
   3. **Nota fiscal (NFC-e)** e impressão automática de comandas.
-  4. **A parte de empresa**: CNPJ, contrato, LGPD, cobrança da assinatura.
-- Custo fixo estimado do produto no começo: **cerca de R$ 350 a R$ 550 por mês** (incluindo contador; + R$ 120 com nota fiscal).
-  Com um preço de **R$ 149/mês por restaurante**, o produto se paga a partir de **4 clientes** (conta na seção 9).
 - O que mais demora **não é código**: é aprovação (Meta, iFood, 99Food) e documentação (CNPJ). Por isso essas
   coisas devem começar **já**, em paralelo com a programação.
 
@@ -27,19 +22,7 @@
 
 **O que resolve:** hoje o CRM abre o WhatsApp Web com a mensagem pronta e o atendente aperta Enter.
 Com a API, a mensagem "Pedido confirmado" e "Saiu para entrega" sai sozinha.
-
-**Como funciona o preço (Brasil, desde 01/10/2026):** cobrança por mensagem entregue.
-
-| Tipo de mensagem | Preço por mensagem | Quando é grátis |
-|---|---|---|
-| Utilidade (ex.: "seu pedido saiu") | R$ 0,035 | Grátis se o cliente falou com você nas últimas 24 h |
-| Marketing (promoções) | R$ 0,3217 | Nunca |
-| Autenticação (códigos) | R$ 0,035 | — |
-| Atendimento (resposta livre) | R$ 0,035 | 1.000 grátis por número por mês |
-
-**Exemplo Di Itália:** 1.000 pedidos/mês × 2 mensagens = 2.000 mensagens × R$ 0,035 = **até R$ 70/mês**.
-Se o cliente pediu pelo WhatsApp (janela de 24 h aberta), essas mensagens saem **de graça**.
-Pedidos do iFood não entram aqui: o iFood não passa o telefone real do cliente.
+A Meta cobra por mensagem (valores no plano de custos).
 
 **Requisitos (dependem do Bruno):**
 - Conta no **Meta Business** (Gerenciador de Negócios) e **verificação da empresa** (nome, endereço, CNPJ,
@@ -194,99 +177,7 @@ Fontes: [Mobile Time](https://www.mobiletime.com.br/noticias/07/11/2025/99food-k
 
 > Os tempos são **estimativas** para um ritmo de estudo e trabalho com o Claude, não promessas.
 
-## 8. Tabelas de custos
-
-### 8.1 O que se gasta HOJE (site + CRM)
-
-| Item | Custo mensal | Observação |
-|---|---|---|
-| Hospedagem Netlify (site + CRM) | R$ 0 | Plano grátis |
-| GitHub (repositório) | R$ 0 | Plano grátis |
-| Domínio | R$ 0 | Usa `diitalia-itaipuacu.netlify.app` |
-| WhatsApp (abre o WhatsApp Web) | R$ 0 | Atendente aperta Enter |
-| Assinatura do Claude | **preencha: R$ ___** | Valor do seu plano |
-| **Total em serviços hoje** | **R$ 0 + seu plano do Claude** | |
-
-### 8.2 Custos para criar o produto (pagos uma vez)
-
-| Item | Valor | Observação |
-|---|---|---|
-| Abertura de CNPJ (ME) | Estimativa R$ 0 a R$ 1.000 | Muitos contadores abrem grátis se você fechar o mensal |
-| Domínio `.com.br` (1º ano) | ≈ R$ 40 | |
-| Advogado: termos de uso, privacidade, contrato | Estimativa R$ 500 a R$ 1.500 | Pode começar com modelos e revisar depois |
-| Certificado A1 do próprio CNPJ (se precisar emitir nota da assinatura) | R$ 165 a R$ 280 | Contador confirma |
-| Logo / identidade visual do produto | R$ 0 a R$ 500 | Opcional no começo |
-| **Total para começar** | **≈ R$ 700 a R$ 3.300** | |
-
-### 8.3 Custos fixos mensais do produto (pagos pelo Bruno, valem para todos os clientes)
-
-| Item | Mensal | Observação |
-|---|---|---|
-| Supabase Pro (banco, login, servidor) | ≈ R$ 140 | US$ 25 |
-| Netlify | R$ 0 | Grátis até um bom volume de acessos |
-| Domínio | ≈ R$ 4 | R$ 40 ÷ 12 |
-| Contador | Estimativa R$ 200 a R$ 400 | |
-| Emissor NFC-e (Focus "Start", até 3 restaurantes) | R$ 119,90 | Só quando vender o módulo fiscal |
-| Assinatura do Claude | R$ ___ (seu plano) | Ferramenta de desenvolvimento |
-| **Total (sem o Claude)** | **≈ R$ 344 a R$ 544** | ≈ R$ 464 a R$ 664 com o módulo fiscal |
-
-### 8.4 Custos variáveis (por restaurante cliente, por mês)
-
-| Item | Por restaurante | Quem paga |
-|---|---|---|
-| Mensagens WhatsApp | R$ 0 a ≈ R$ 70 | **O restaurante paga direto à Meta** |
-| Cobrança da assinatura (Asaas, Pix/boleto) | R$ 1,59 | Bruno |
-| CNPJ extra no emissor de NFC-e (a partir do 4º) | R$ 39,90 + notas extras | Bruno (repassar no preço do módulo fiscal) |
-| Imposto sobre a venda (Simples Nacional) | Estimativa 6% a 15,5% do preço | Bruno; o contador define a faixa |
-| Certificado A1 do restaurante | R$ 165 a R$ 280/ano | **O restaurante** |
-| Tempo de suporte | Estimativa 1 a 2 h/mês | Bruno |
-
-### 8.5 Custo do próprio Di Itália usando o sistema novo
-
-| Item | Mensal |
-|---|---|
-| Supabase (plano grátis basta para 1 restaurante usando todo dia) | R$ 0 |
-| WhatsApp API | R$ 0 a R$ 70 |
-| NFC-e (Focus "Retail", 1 CNPJ) | R$ 62,90 (se emitir pelo sistema) |
-| Certificado A1 | ≈ R$ 14 a R$ 23 (R$ 165 a R$ 280 ÷ 12) |
-| **Total** | **≈ R$ 0 a R$ 156/mês**, contra **R$ 240,79/mês** do Saipos no plano mensal |
-
-## 9. Montando a tabela de preço
-
-**Concorrentes (preço mensal, pesquisa 2026):** Saipos R$ 240,79; Consumer R$ 99,90 a R$ 359,90
-(tem plano grátis até 200 pedidos); Anota AI R$ 99,99 (até 150 pedidos); Goomer a partir de R$ 99,90.
-[Fonte](https://hackceleration.com/pt/labs/melhor/pdv-para-restaurante).
-
-**Fórmula simples:**
-
-```
-preço mínimo por restaurante = (custos fixos ÷ nº de clientes) + custos variáveis por cliente
-preço de venda              = preço mínimo ÷ (1 − imposto − margem desejada)
-```
-
-**Exemplo com 10 restaurantes, sem módulo fiscal, preço R$ 149/mês:**
-
-| Linha | Valor |
-|---|---|
-| Receita (10 × R$ 149) | R$ 1.490 |
-| Imposto (estimativa 6%) | − R$ 89 |
-| Asaas (10 × R$ 1,59) | − R$ 16 |
-| Custos fixos (Supabase + domínio + contador R$ 300) | − R$ 444 |
-| **Sobra (antes do seu plano do Claude e do seu tempo)** | **≈ R$ 941/mês** |
-
-Ponto de equilíbrio: R$ 444 ÷ (R$ 149 − 6% − R$ 1,59) ≈ **3,2 → a partir de 4 clientes** o produto se paga.
-
-**Sugestão de planos (para discutir):**
-
-| Plano | Preço sugerido | O que inclui |
-|---|---|---|
-| Essencial | R$ 99/mês | Pedidos balcão/delivery, entregadores, clientes, caixa, WhatsApp automático |
-| Completo | R$ 149/mês | Essencial + iFood + 99Food + estoque + equipe + relatórios |
-| Módulo fiscal | + R$ 59/mês | NFC-e (até 500 notas; acima disso, cobrança por nota) |
-
-Como o Saipos cobra R$ 240,79, dá para anunciar "o mesmo do dia a dia por menos" e ainda ter margem.
-
-## 10. Próximo passo sugerido
+## 8. Próximo passo sugerido
 
 1. Bruno: começar a **papelada da etapa 0** (contador/CNPJ, Meta Business, cadastro no iFood Developer).
 2. Claude + Bruno: começar a **etapa 1** (Supabase e login), que destrava o WhatsApp automático.
