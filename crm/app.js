@@ -217,6 +217,14 @@ function canaisDoTipo(t) {
 }
 const origemDoPedido = p => p.canal || (ehApp(p.tipo) ? p.tipo : '(não informado)');
 
+/* Senha (PIN) do gerente: uma trava simples para ações sensíveis. Fica salva só neste navegador. */
+const temPin = () => /^\d{4,8}$/.test(String(db.config.pinGerente || ''));
+const pedePin = acao => temPin() && !!db.config[acao === 'cancelar' ? 'pinCancelar' : 'pinDesconto'];
+const campoPinHTML = () => `<div class="campo"><label for="pinGerente">Senha do gerente <span class="obrig">*</span></label><input id="pinGerente" type="password" inputmode="numeric" autocomplete="off" maxlength="8"></div>`;
+const pinConfere = () => { const el = document.getElementById('pinGerente'); return !el || el.value === String(db.config.pinGerente); };
+// Desconto passa do limite livre? (o limite é % do valor dos itens + taxa + acréscimo)
+const descontoPedePin = r => pedePin('desconto') && Number(r.desconto) > 0 && Number(r.desconto) > arred((r.subtotal + Number(r.taxaEntrega || 0) + Number(r.acrescimo || 0)) * (Number(db.config.descontoLivre) || 0) / 100);
+
 const NOVO_CLIENTE = '__novo__'; // valor especial do select de clientes na reserva
 
 // Áreas de entrega que o Di Itália já usava no Saipos (taxa do cliente e valor do entregador, em R$).
@@ -243,7 +251,13 @@ const CONFIG_PADRAO = {
   caixaObrigatorio: true,
   trocoInicial: 100,       // valor sugerido de troco ao abrir o caixa (R$)
   fechamentoCego: false,   // true = quem fecha conta o dinheiro sem ver o valor esperado
-  imprimirPorSetor: true   // comanda de preparo: uma por setor (Cozinha, Bar...) ou tudo junto
+  imprimirPorSetor: true,  // comanda de preparo: uma por setor (Cozinha, Bar...) ou tudo junto
+  // Cancelamento e senha do gerente (PIN). Sem PIN cadastrado, nada é pedido.
+  motivosCancelamento: ['Cliente desistiu', 'Endereço fora da área de entrega', 'Item em falta', 'Pedido duplicado', 'Demora no preparo ou na entrega', 'Erro no pedido'],
+  pinGerente: '',
+  pinCancelar: true,       // pede o PIN para cancelar pedido ou desfazer finalização
+  pinDesconto: true,       // pede o PIN para desconto acima do limite livre
+  descontoLivre: 0         // % de desconto permitido sem PIN
 };
 
 /* ---------- 4. Banco de dados no navegador ---------- */
@@ -1549,6 +1563,13 @@ const PAGINAS = {
           <label class="check-linha"><input type="checkbox" data-config-check="fechamentoCego" ${c.fechamentoCego ? 'checked' : ''}> Fechamento às cegas (quem fecha não vê o valor esperado)</label>
           ${campo('trocoInicial', 'Troco inicial sugerido (R$)', c.trocoInicial)}
         </div>
+        <div class="caixa"><h3>Cancelamento e senha do gerente</h3>
+          <div class="campo"><label for="cfg-pin">Senha do gerente (PIN de 4 a 8 números)</label><input id="cfg-pin" type="password" inputmode="numeric" maxlength="8" autocomplete="new-password" data-config-texto="pinGerente" value="${esc(c.pinGerente || '')}" placeholder="Sem senha"></div>
+          <label class="check-linha"><input type="checkbox" data-config-check="pinCancelar" ${c.pinCancelar ? 'checked' : ''}> Pedir a senha para cancelar pedido ou desfazer finalização</label>
+          <label class="check-linha"><input type="checkbox" data-config-check="pinDesconto" ${c.pinDesconto ? 'checked' : ''}> Pedir a senha para desconto acima de</label>
+          ${campo('descontoLivre', 'Desconto livre, sem senha (%)', c.descontoLivre)}
+          <div class="campo" style="margin-top:10px"><label for="cfg-motivos">Motivos de cancelamento (um por linha)</label><textarea id="cfg-motivos" rows="5" data-config-lista="motivosCancelamento">${esc((c.motivosCancelamento || []).join('\n'))}</textarea><span class="ajuda">"Outro motivo" sempre aparece, com texto livre.</span></div>
+        </div>
         <div class="caixa"><h3>Impressão</h3>
           <label class="check-linha" style="margin-top:0"><input type="checkbox" data-config-check="imprimirPorSetor" ${c.imprimirPorSetor ? 'checked' : ''}> Uma comanda de preparo por setor (ex.: Cozinha e Bar em papéis separados)</label>
           <label class="check-linha"><input type="checkbox" data-config-check="imprimirAoConfirmar" ${c.imprimirAoConfirmar ? 'checked' : ''}> Imprimir a comanda de preparo ao confirmar o pedido</label>
@@ -2555,14 +2576,25 @@ const ACOES = {
     const ant = etapaAnterior(p); if (!ant) return;
     if (p.status === 'Finalizado' && pedidoEmCaixaFechado(p)) return avisar(`O caixa em que o pedido nº ${p.numero} foi finalizado já foi fechado. Reabra esse caixa para desfazer.`, true);
     const fazer = () => { mudarEtapa(p, ant); salvar(); renderizar(); avisar(`Pedido nº ${p.numero} voltou para "${ant}".`); };
-    if (p.status === 'Finalizado') confirmar('Desfazer finalização?', `O pedido nº ${p.numero} volta para o quadro e o lançamento dele sai do Faturamento.`, 'Sim, desfazer', fazer);
+    if (p.status === 'Finalizado' && pedePin('cancelar')) janelaPersonalizada('Desfazer finalização?', `<p class="largo" style="margin:0">O pedido nº ${p.numero} volta para o quadro e o lançamento dele sai do Faturamento.</p>${campoPinHTML()}`, 'Sim, desfazer', () => { if (!pinConfere()) return 'Senha do gerente incorreta.'; fazer(); return null; });
+    else if (p.status === 'Finalizado') confirmar('Desfazer finalização?', `O pedido nº ${p.numero} volta para o quadro e o lançamento dele sai do Faturamento.`, 'Sim, desfazer', fazer);
     else fazer();
   },
   cancelarPedido: el => {
     const p = buscarPor('pedidos', el.dataset.id); if (!p || !podeCancelar(p)) return;
-    pedirTexto(`Cancelar pedido nº ${p.numero}?`, 'Motivo do cancelamento', 'Cancelar pedido', motivo => {
-      mudarEtapa(p, 'Cancelado'); p.motivoCancelamento = motivo; salvar(); renderizar(); avisar(`Pedido nº ${p.numero} cancelado.`);
-    });
+    const motivos = db.config.motivosCancelamento || [];
+    janelaPersonalizada(`Cancelar pedido nº ${p.numero}?`,
+      `<div class="campo largo"><label for="motivoCanc">Motivo <span class="obrig">*</span></label><select id="motivoCanc"><option value="">Escolha o motivo...</option>${motivos.map(m => `<option>${esc(m)}</option>`).join('')}<option value="__outro">Outro motivo</option></select></div>
+      <div class="campo largo"><label for="detalheCanc">Detalhe <small>(obrigatório em "Outro motivo")</small></label><textarea id="detalheCanc" rows="2"></textarea></div>
+      ${pedePin('cancelar') ? campoPinHTML() : ''}`,
+      'Cancelar pedido', () => {
+        const m = document.getElementById('motivoCanc').value, det = document.getElementById('detalheCanc').value.trim();
+        if (!m) return 'Escolha o motivo do cancelamento.';
+        if (m === '__outro' && !det) return 'Escreva o motivo do cancelamento.';
+        if (!pinConfere()) return 'Senha do gerente incorreta.';
+        mudarEtapa(p, 'Cancelado'); p.motivoCancelamento = m === '__outro' ? det : m + (det ? ' – ' + det : '');
+        salvar(); renderizar(); avisar(`Pedido nº ${p.numero} cancelado.`);
+      });
   },
   editarPedido: el => {
     const p = buscarPor('pedidos', el.dataset.id); if (!p || !pedidoAberto(p)) return;
@@ -2590,7 +2622,19 @@ const ACOES = {
       estado.rascunho = novoRascunho(r.editandoId ? 'Balcão' : r.tipo); renderizar();
     });
   },
-  confirmarPedido: () => { const erro = confirmarRascunho(); if (erro) avisar(erro, true); },
+  confirmarPedido: () => {
+    const r = rasc(); calcularTotais(r);
+    // Desconto acima do limite: o gerente digita a senha antes de confirmar (vale para esse valor de desconto).
+    if (descontoPedePin(r) && r.descontoAutorizado !== Number(r.desconto)) {
+      return janelaPersonalizada('Autorizar desconto', `<p class="largo" style="margin:0">Desconto de <b>${brl(r.desconto)}</b> precisa da autorização do gerente.</p>${campoPinHTML()}`, 'Autorizar', () => {
+        if (!pinConfere()) return 'Senha do gerente incorreta.';
+        r.descontoAutorizado = Number(r.desconto);
+        setTimeout(() => { const erro = confirmarRascunho(); if (erro) avisar(erro, true); }, 0);
+        return null;
+      });
+    }
+    const erro = confirmarRascunho(); if (erro) avisar(erro, true);
+  },
   periodoAcerto: el => { estado.filtros.acDe = el.dataset.de; estado.filtros.acAte = el.dataset.ate; renderizar(); },
   registrarAcerto: el => {
     const a = calcularAcertos(f('acDe', hoje()), f('acAte', hoje())).find(x => x.pessoa.id === el.dataset.id);
@@ -2749,6 +2793,15 @@ document.addEventListener('change', e => {
   if (aoMudarMontador(el)) return;
   if (el.closest && el.closest('#formJanela') && el.tagName === 'SELECT') aplicarMostrarSe();
   if (el.dataset.configCheck) { db.config[el.dataset.configCheck] = el.checked; salvar(); desenharMenu(); return; }
+  if (el.dataset.configTexto === 'pinGerente') {
+    const v = el.value.trim();
+    if (v && !/^\d{4,8}$/.test(v)) { el.value = db.config.pinGerente || ''; return avisar('A senha deve ter de 4 a 8 números.', true); }
+    db.config.pinGerente = v; salvar(); return avisar(v ? 'Senha do gerente salva.' : 'Senha do gerente removida: nada mais pede senha.');
+  }
+  if (el.dataset.configLista) {
+    const l = [...new Set(el.value.split('\n').map(x => x.trim().replace(/\s+/g, ' ')).filter(Boolean))].slice(0, 30);
+    db.config[el.dataset.configLista] = l; el.value = l.join('\n'); salvar(); return avisar('Lista salva.');
+  }
   if (el.dataset.rascEnd === 'bairroId') {
     const r = rasc(); r.endereco.bairroId = el.value; aplicarBairro(r); renderizar(); return;
   }
@@ -2779,6 +2832,7 @@ document.addEventListener('change', e => {
     else if (g === 'taxas' && v > 100) erro = 'A taxa deve ficar entre 0 e 100%.';
     else if (g === 'prazos' && (!Number.isInteger(v) || v > 365)) erro = 'O prazo deve ser um número inteiro de dias (0 a 365).';
     else if (g.startsWith('tempo') && (!Number.isInteger(v) || v > 600)) erro = 'Use um número inteiro de minutos (0 a 600).';
+    else if (g === 'descontoLivre' && v > 100) erro = 'O desconto livre deve ficar entre 0 e 100%.';
     if (erro) { avisar(erro, true); renderizar(); return; }
     if (k) db.config[g][k] = v; else db.config[g] = v;
     salvar(); avisar('Configuração salva.');
