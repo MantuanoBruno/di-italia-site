@@ -607,3 +607,12 @@ fieldset.campo.lista legend { font-size: 12.5px; font-weight: 600; padding: 0 4p
 .ajuste-seg { font-size: 13px; color: var(--tinta-2); }
 .ajuste-seg summary { cursor: pointer; }
 .ajuste-seg[open] { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+/* Resultado do mês (DRE) */
+.resumo-linhas.dre { font-size: 13.5px; }
+.resumo-linhas.dre .sub { font-size: 12.5px; color: var(--tinta-3); padding: 1px 0; }
+.resumo-linhas.dre .total { border-top: 1px solid var(--linha); margin-top: 4px; }
+.resumo-linhas.dre .positivo { color: var(--verde); }
+.resumo-linhas.dre .negativo { color: var(--vermelho); }
+.resumo-linhas.dre small { margin-left: 6px; font-weight: 400; color: var(--tinta-3); }
+.barra-meta { height: 10px; background: #eee9e2; border-radius: 99px; overflow: hidden; }
+.barra-meta span { display: block; height: 100%; background: var(--verde); border-radius: 99px; }

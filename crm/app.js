@@ -341,6 +341,8 @@ const CONFIG_PADRAO = {
   cashbackPct: 5,        // % dos itens (sem a taxa de entrega) que volta para o cliente
   cashbackValidade: 30,  // dias para usar (0 = não vence)
   cashbackMinimo: 0,     // valor mínimo em itens para ganhar (0 = qualquer pedido)
+  // Contas a pagar: categorias de gasto (cada restaurante edita a lista).
+  categoriasConta: ['Insumos e mercadorias', 'Bebidas', 'Embalagens', 'Gás', 'Aluguel', 'Salários e encargos', 'Água e luz', 'Internet e telefone', 'Sistemas e assinaturas', 'Contador', 'Impostos', 'Marketing', 'Manutenção', 'Outros'],
   // Segmentos de clientes (cada restaurante ajusta os números).
   pedidosFiel: 4,      // a partir de quantos pedidos o cliente é "Fiel"
   diasEmRisco: 45,     // sem comprar há mais que isso = "Em risco"
@@ -385,7 +387,7 @@ function atualizarMarca() {
 /* ---------- 4. Banco de dados no navegador ---------- */
 let db;
 function bancoVazio() {
-  return { versao: 3, clientes: [], reservas: [], cardapio: [], estoque: [], equipe: [], faltas: [], vendas: [], recebiveis: [], bairros: [], faixas: [], pedidos: [], acertos: [], formas: [], caixas: [], categorias: [], grupos: [], canais: [], cupons: [], turnos: [], config: structuredClone(CONFIG_PADRAO) };
+  return { versao: 3, clientes: [], reservas: [], cardapio: [], estoque: [], equipe: [], faltas: [], vendas: [], recebiveis: [], bairros: [], faixas: [], pedidos: [], acertos: [], formas: [], caixas: [], categorias: [], grupos: [], canais: [], cupons: [], turnos: [], contas: [], fornecedores: [], custosFixos: [], config: structuredClone(CONFIG_PADRAO) };
 }
 function carregar() {
   try {
@@ -450,6 +452,30 @@ function sincronizarRecebivel(venda) {
   else db.recebiveis.push({ id: novoId(), recebido: false, dataRecebido: '', ...dados });
 }
 const pendentes = () => db.recebiveis.filter(r => !r.recebido);
+// Resultado do mês (DRE simples): vendas − taxas − comissões − variáveis = margem − fixos = resultado.
+function resultadoDoMes(mes) {
+  const receita = soma(db.vendas.filter(v => mesDe(v.data) === mes), v => v.valor);
+  const taxas = soma(db.recebiveis.filter(x => x.dataVenda && mesDe(x.dataVenda) === mes), x => Number(x.valorBruto || 0) - Number(x.valor || 0));
+  const fin = db.pedidos.filter(p => p.status === 'Finalizado' && mesDe(p.data) === mes);
+  const comissoes = soma(fin, p => { const c = db.canais.find(x => x.nome === p.canal && !ehApp(p.tipo)); return p.total * (Number(c && c.comissao) || 0) / 100; });
+  const entregadores = soma(fin.filter(p => p.tipo === 'Delivery' || p.entregadorId), p => p.valorEntregador) + soma(db.acertos.filter(a => mesDe(a.criadoEm || '') === mes), a => a.diarias);
+  const contas = db.contas.filter(c => mesDe(c.vencimento) === mes);
+  const porCatVar = {}, porCatFixo = {};
+  contas.forEach(c => { const o = tipoCusto(c) === 'Variável' ? porCatVar : porCatFixo; o[c.categoria] = (o[c.categoria] || 0) + Number(c.valor); });
+  const variaveis = entregadores + soma(Object.values(porCatVar), v => v), fixos = soma(Object.values(porCatFixo), v => v);
+  const liquida = receita - taxas - comissoes, margem = liquida - variaveis;
+  const pctMargem = receita ? margem / receita : 0;
+  return { mes, receita, taxas, comissoes, liquida, entregadores, porCatVar, porCatFixo, variaveis, margem, fixos, resultado: margem - fixos,
+    pontoEquilibrio: fixos && pctMargem > 0 ? arred(fixos / pctMargem) : 0, abertas: soma(contas.filter(c => !c.pago), c => c.valor) };
+}
+// Contas a pagar. Custo VARIÁVEL acompanha as vendas (insumos, embalagens, impostos sobre venda);
+// custo FIXO é o mesmo todo mês (aluguel, salários). A conta pode escolher, senão vem pela categoria.
+const CATS_VARIAVEIS = ['insumos e mercadorias', 'bebidas', 'embalagens', 'gas', 'impostos'];
+const tipoCusto = c => c.tipoCusto || (CATS_VARIAVEIS.includes(semAcento(c.categoria || '')) ? 'Variável' : 'Fixo');
+const contaVencida = c => !c.pago && c.vencimento < hoje();
+const nomeFornecedor = id => (buscarPor('fornecedores', id) || {}).nome || '';
+const opcoesCategoriaConta = () => [...new Set([...(db.config.categoriasConta || []), 'Outros'])].map(x => [x, x]);
+const opcoesFornecedor = () => [['', '(nenhum)'], ...[...db.fornecedores].sort((a, b) => a.nome.localeCompare(b.nome)).map(x => [x.id, x.nome])];
 function statusRecebivel(r) {
   if (r.recebido) return { txt: 'Recebido', cls: 'ok' };
   const d = diasEntre(hoje(), r.dataPrevista);
@@ -991,6 +1017,52 @@ const ENT = {
     },
     texto: t => t.nome
   },
+  contas: {
+    nome: 'conta a pagar', artigo: 'Nova',
+    campos: [
+      { k: 'nome', label: 'Descrição', tipo: 'text', obrig: true, largo: true, ajuda: 'Ex.: Compra de farinha, Conta de luz de dezembro.' },
+      { k: 'valor', label: 'Valor (R$)', tipo: 'number', obrig: true, min: 0.01, step: 0.01 },
+      { k: 'vencimento', label: 'Vencimento', tipo: 'date', obrig: true, padrao: () => hoje() },
+      { k: 'categoria', label: 'Categoria', tipo: 'select', opcoes: opcoesCategoriaConta, obrig: true },
+      { k: 'tipoCusto', label: 'Tipo de custo', tipo: 'select', opcoes: [['', 'Automático (pela categoria)'], ['Variável', 'Variável (acompanha as vendas)'], ['Fixo', 'Fixo (igual todo mês)']], ajuda: 'Usado no Resultado do mês (DRE).' },
+      { k: 'fornecedorId', label: 'Fornecedor', tipo: 'select', opcoes: opcoesFornecedor },
+      { k: 'pago', label: 'Já está paga', tipo: 'checkbox' },
+      { k: 'dataPagamento', label: 'Paga em', tipo: 'date', ajuda: 'Em branco = hoje, se marcar "Já está paga".' },
+      { k: 'forma', label: 'Pago com', tipo: 'text', ajuda: 'Ex.: Pix, boleto, dinheiro do caixa.' },
+      { k: 'obs', label: 'Observação', tipo: 'text', largo: true }
+    ],
+    validar(d) {
+      if (d.pago && !d.dataPagamento) d.dataPagamento = hoje();
+      if (!d.pago) d.dataPagamento = '';
+      if (d.dataPagamento && d.dataPagamento > hoje()) return 'A data de pagamento não pode ser no futuro.';
+    },
+    texto: c => [c.nome, c.categoria, nomeFornecedor(c.fornecedorId), c.obs].join(' ')
+  },
+  fornecedores: {
+    nome: 'fornecedor', artigo: 'Novo',
+    campos: [
+      { k: 'nome', label: 'Nome', tipo: 'text', obrig: true, largo: true },
+      { k: 'telefone', label: 'Telefone / WhatsApp', tipo: 'tel' },
+      { k: 'categoria', label: 'O que fornece', tipo: 'select', opcoes: opcoesCategoriaConta },
+      { k: 'obs', label: 'Observação', tipo: 'text', largo: true, ajuda: 'Ex.: entrega às terças, pedido mínimo, chave Pix.' }
+    ],
+    validar(d, item) { if (db.fornecedores.some(x => x.id !== item?.id && semAcento(x.nome) === semAcento(d.nome))) return 'Já existe um fornecedor com esse nome.'; },
+    aoExcluir(f) { [...db.contas, ...db.custosFixos].forEach(c => { if (c.fornecedorId === f.id) c.fornecedorId = ''; }); },
+    texto: f => [f.nome, f.telefone, f.categoria, f.obs].join(' ')
+  },
+  custosFixos: {
+    nome: 'custo fixo', artigo: 'Novo',
+    campos: [
+      { k: 'nome', label: 'Descrição', tipo: 'text', obrig: true, largo: true, ajuda: 'Ex.: Aluguel, Contador, Internet.' },
+      { k: 'valor', label: 'Valor por mês (R$)', tipo: 'number', obrig: true, min: 0.01, step: 0.01 },
+      { k: 'dia', label: 'Dia do vencimento', tipo: 'number', obrig: true, min: 1, step: 1, padrao: () => 10, ajuda: 'De 1 a 31 (em meses mais curtos, vence no último dia).' },
+      { k: 'categoria', label: 'Categoria', tipo: 'select', opcoes: opcoesCategoriaConta, obrig: true },
+      { k: 'fornecedorId', label: 'Fornecedor', tipo: 'select', opcoes: opcoesFornecedor },
+      { k: 'ativo', label: 'Ativo', tipo: 'checkbox', padrao: () => true }
+    ],
+    validar(d) { if (!Number.isInteger(d.dia) || d.dia > 31) return 'O dia do vencimento deve ser de 1 a 31.'; },
+    texto: c => [c.nome, c.categoria].join(' ')
+  },
   cupons: {
     nome: 'cupom', artigo: 'Novo',
     campos: [
@@ -1118,7 +1190,9 @@ const MENU = [
   ['caixa', 'Caixa do dia', 'caixa', () => (caixaAberto() ? '' : db.config.caixaObrigatorio ? 'fechado' : '')],
   ['faturamento', 'Faturamento', 'faturamento'],
   ['recebiveis', 'A receber', 'recebiveis', () => pendentes().filter(r => r.dataPrevista < hoje()).length || ''],
-  ['formas', 'Formas de pagamento', 'cartao']
+  ['formas', 'Formas de pagamento', 'cartao'],
+  ['contas', 'Contas a pagar', 'relatorio', () => db.contas.filter(contaVencida).length || ''],
+  ['dre', 'Resultado do mês (DRE)', 'faturamento']
 ];
 function desenharMenu() {
   document.getElementById('menu').innerHTML = MENU.map(m => {
@@ -1422,6 +1496,88 @@ const PAGINAS = {
             </div>
           </div>
         </article>`).join('')}</div>` : tabela([], [], 'Nenhum prato nesse filtro.'));
+  },
+
+  contas() {
+    const aba = f('contasAba', 'contas');
+    const abas = `<div class="abas abas-cardapio">${[['contas', '🧾 Contas'], ['custosFixos', '📌 Custos fixos'], ['fornecedores', '🚚 Fornecedores']].map(([k, t]) => `<button class="${aba === k ? 'ativo' : ''}" data-acao="filtro" data-chave="contasAba" data-valor="${k}">${t}</button>`).join('')}</div>`;
+    const h = hoje(), mes = f('contasMes', '') || mesDe(h);
+    if (aba === 'fornecedores') {
+      const lista = filtrarBusca('fornecedores', [...db.fornecedores]).sort((a, b) => a.nome.localeCompare(b.nome));
+      return tituloPagina('Fornecedores', 'De quem o restaurante compra.', botaoNovo('fornecedores', 'Novo fornecedor')) + abas +
+        tabela(['Fornecedor', 'WhatsApp', 'Fornece', '#Gasto no ano', ''], lista.map(x => `<tr><td><b>${esc(x.nome)}</b>${x.obs ? `<small>${esc(x.obs)}</small>` : ''}</td><td>${linkWhats(x.telefone)}</td><td>${esc(x.categoria || '—')}</td>
+          <td class="num">${brl(soma(db.contas.filter(c => c.fornecedorId === x.id && c.vencimento.slice(0, 4) === h.slice(0, 4)), c => c.valor))}</td><td class="acoes">${botoesLinha('fornecedores', x.id)}</td></tr>`), 'Nenhum fornecedor cadastrado.');
+    }
+    if (aba === 'custosFixos') {
+      const lista = filtrarBusca('custosFixos', [...db.custosFixos]).sort((a, b) => a.dia - b.dia);
+      return tituloPagina('Custos fixos', 'Contas que se repetem todo mês. Um clique lança todas como contas a pagar do mês.', botaoNovo('custosFixos', 'Novo custo fixo')) + abas +
+        `<div class="filtros">${seletorMes('contasMes')}<button class="btn-sec" data-acao="lancarFixos">📌 Lançar os custos fixos de ${nomeMes(mes)}</button><span class="ajuda">Não lança de novo o que já foi lançado no mês.</span></div>` +
+        `<div class="kpis" style="margin-bottom:18px">${kpi('Total por mês', brl(soma(db.custosFixos.filter(c => c.ativo), c => c.valor)), `${db.custosFixos.filter(c => c.ativo).length} custo(s) ativo(s)`, 'destaque')}</div>` +
+        tabela(['Custo', 'Categoria', 'Dia', '#Valor', 'Situação', ''], lista.map(c => `<tr><td><b>${esc(c.nome)}</b>${c.fornecedorId ? `<small>${esc(nomeFornecedor(c.fornecedorId))}</small>` : ''}</td><td>${esc(c.categoria)}</td><td>dia ${c.dia}</td><td class="num">${brl(c.valor)}</td>
+          <td>${c.ativo ? (db.contas.some(x => x.custoFixoId === c.id && mesDe(x.vencimento) === mes) ? '<span class="tag ok">Lançado</span>' : '<span class="tag atencao">Falta lançar</span>') : '<span class="tag neutro">Desativado</span>'}</td><td class="acoes">${botoesLinha('custosFixos', c.id)}</td></tr>`), 'Cadastre aluguel, salários, internet...');
+    }
+    const sit = f('contasSit', '');
+    const doMes = db.contas.filter(c => mesDe(c.vencimento) === mes);
+    const vencidas = db.contas.filter(contaVencida);
+    let lista = sit === 'vencidas' ? vencidas : doMes.filter(c => !sit || (sit === 'pagas' ? c.pago : !c.pago));
+    lista = filtrarBusca('contas', lista).sort((a, b) => a.vencimento.localeCompare(b.vencimento));
+    const semana = somaDias(h, 7);
+    const linhas = lista.map(c => `<tr>
+      <td><b>${esc(c.nome)}</b><small>${esc([nomeFornecedor(c.fornecedorId), c.obs].filter(Boolean).join(' · '))}</small></td>
+      <td>${esc(c.categoria)}<small>${tipoCusto(c)}</small></td>
+      <td>${dataBR(c.vencimento)}</td>
+      <td class="num">${brl(c.valor)}</td>
+      <td>${c.pago ? `<span class="tag ok">Paga</span><small>${dataBR(c.dataPagamento)}${c.forma ? ' · ' + esc(c.forma) : ''}</small>` : contaVencida(c) ? '<span class="tag ruim">Vencida</span>' : c.vencimento <= semana ? '<span class="tag atencao">Vence logo</span>' : '<span class="tag neutro">A pagar</span>'}</td>
+      <td class="acoes"><button class="btn-ver" data-acao="pagarConta" data-id="${c.id}">${c.pago ? 'Desfazer' : '✓ Pagar'}</button>${botoesLinha('contas', c.id)}</td></tr>`);
+    return tituloPagina('Contas a pagar', 'Fornecedores, aluguel, salários, impostos... Tudo o que sai, para fechar o resultado do mês.', botaoNovo('contas', 'Nova conta')) + abas +
+      (vencidas.length ? `<p class="nota alerta">⚠ ${vencidas.length} conta(s) vencida(s), somando ${brl(soma(vencidas, c => c.valor))}. <button class="link" data-acao="filtro" data-chave="contasSit" data-valor="vencidas">ver</button></p>` : '') +
+      `<div class="kpis" style="margin-bottom:18px">
+        ${kpi('Total do mês', brl(soma(doMes, c => c.valor)), `${doMes.length} conta(s) em ${nomeMes(mes)}`, 'destaque')}
+        ${kpi('Já pago', brl(soma(doMes.filter(c => c.pago), c => c.valor)))}
+        ${kpi('Falta pagar', brl(soma(doMes.filter(c => !c.pago), c => c.valor)), `${brl(soma(db.contas.filter(c => !c.pago && c.vencimento >= h && c.vencimento <= semana), c => c.valor))} nos próximos 7 dias`)}
+      </div>
+      <div class="filtros">${seletorMes('contasMes')}
+        <div class="abas">${[['', 'Todas do mês'], ['abertas', 'A pagar'], ['pagas', 'Pagas'], ['vencidas', 'Vencidas (todas)']].map(([k, t]) => `<button class="${sit === k ? 'ativo' : ''}" data-acao="filtro" data-chave="contasSit" data-valor="${k}">${t}</button>`).join('')}</div>
+        <details class="ajuste-seg"><summary>Categorias</summary><textarea rows="6" data-config-lista="categoriasConta" style="width:260px">${esc((db.config.categoriasConta || []).join('\n'))}</textarea><span class="ajuda">Uma por linha.</span></details>
+      </div>` +
+      tabela(['Conta', 'Categoria', 'Vencimento', '#Valor', 'Situação', ''], linhas, 'Nenhuma conta nesse mês. Lance as compras e os custos fixos (aba "Custos fixos").');
+  },
+
+  dre() {
+    const mes = f('dreMes', '') || mesDe(hoje());
+    const r = resultadoDoMes(mes), ant = resultadoDoMes(mesDe(somaDias(mes + '-01', -1)));
+    const pct = v => r.receita ? ` <small>${(v / r.receita * 100).toFixed(1).replace('.', ',')}%</small>` : '';
+    const L = (rot, v, cls = '', sinal = '−') => `<div class="${cls}"><span>${rot}</span><span>${v ? (sinal ? sinal + ' ' : '') + brl(v) : '—'}${pct(v)}</span></div>`;
+    const cats = lista => Object.entries(lista).sort((a, b) => b[1] - a[1]).map(([k, v]) => L('&nbsp;&nbsp;' + esc(k), v, 'sub')).join('');
+    const falta = r.pontoEquilibrio ? Math.max(0, r.pontoEquilibrio - r.receita) : 0;
+    return tituloPagina('Resultado do mês (DRE)', 'Quanto entrou, quanto saiu e quanto sobrou. As contas entram pelo mês do vencimento.') +
+      `<div class="filtros">${seletorMes('dreMes')}<button class="link" data-acao="ir" data-pagina="contas">lançar contas →</button></div>
+      <div class="kpis" style="margin-bottom:18px">
+        ${kpi('Vendas', brl(r.receita), comparar(r.receita, ant.receita, nomeMes(ant.mes)), 'destaque')}
+        ${kpi('Margem de contribuição', brl(r.margem), r.receita ? `${(r.margem / r.receita * 100).toFixed(1).replace('.', ',')}% das vendas` : '')}
+        ${kpi(r.resultado >= 0 ? 'Lucro' : 'Prejuízo', brl(Math.abs(r.resultado)), ant.receita || ant.fixos ? `no mês anterior: ${brl(ant.resultado)}` : '', r.resultado >= 0 ? '' : 'alerta')}
+        ${kpi('Ponto de equilíbrio', r.pontoEquilibrio ? brl(r.pontoEquilibrio) : '—', r.pontoEquilibrio ? (falta ? `faltam ${brl(falta)} em vendas para empatar` : 'já passou: o mês está pagando as contas ✔') : r.fixos ? 'a margem está negativa' : 'cadastre os custos fixos')}
+      </div>
+      <div class="duas-colunas">
+        <div class="caixa"><h3>Demonstrativo de ${nomeMes(mes)}</h3><div class="resumo-linhas dre">
+          ${L('Vendas (faturamento)', r.receita, '', '')}
+          ${L('Taxas de cartão e aplicativos', r.taxas)}
+          ${L('Comissões dos canais', r.comissoes)}
+          ${L('= Receita líquida', r.liquida, 'total', '')}
+          ${L('Custos variáveis', r.variaveis)}
+          ${L('&nbsp;&nbsp;Entregadores (entregas e diárias)', r.entregadores, 'sub')}${cats(r.porCatVar)}
+          ${L('= Margem de contribuição', r.margem, 'total', '')}
+          ${L('Custos fixos', r.fixos)}${cats(r.porCatFixo)}
+          ${L(r.resultado >= 0 ? '= Lucro do mês' : '= Prejuízo do mês', Math.abs(r.resultado), 'total ' + (r.resultado >= 0 ? 'positivo' : 'negativo'), '')}
+        </div>
+        ${r.abertas ? `<p class="ajuda">Inclui ${brl(r.abertas)} em contas ainda não pagas.</p>` : ''}</div>
+        <div class="caixa"><h3>Como ler</h3>
+          <p style="margin-top:0;font-size:13.5px;color:var(--tinta-2)"><b>Margem de contribuição</b> é o que sobra de cada venda depois dos custos que crescem junto com ela (ingredientes, embalagens, taxas, entregadores). É com ela que se pagam os custos fixos.</p>
+          <p style="font-size:13.5px;color:var(--tinta-2)"><b>Ponto de equilíbrio</b> = custos fixos ÷ margem (%). É quanto o restaurante precisa vender no mês para não ter prejuízo.</p>
+          ${r.pontoEquilibrio ? `<div class="barra-meta"><span style="width:${Math.min(100, r.receita / r.pontoEquilibrio * 100).toFixed(0)}%"></span></div><p class="ajuda">${(r.receita / r.pontoEquilibrio * 100).toFixed(0)}% do ponto de equilíbrio.</p>` : ''}
+          <p style="font-size:13px;color:var(--tinta-3)">Os entregadores vêm dos pedidos entregues e dos acertos: não lance de novo como conta.</p>
+        </div>
+      </div>`;
   },
 
   cupons() {
@@ -2777,7 +2933,7 @@ function renderizar() {
   desenharDetalhes();
   document.getElementById('btnNovoTopo').hidden = !TIPO_DA_PAGINA[estado.pagina] && estado.pagina !== 'pedidos';
 }
-const TIPO_DA_PAGINA = { cupons: 'cupons', canais: 'canais', complementos: 'grupos', categorias: 'categorias', formas: 'formas', bairros: 'bairros', clientes: 'clientes', reservas: 'reservas', cardapio: 'cardapio', estoque: 'estoque', equipe: 'equipe', faltas: 'faltas', faturamento: 'vendas', recebiveis: 'recebiveis', painel: 'vendas' };
+const TIPO_DA_PAGINA = { contas: 'contas', cupons: 'cupons', canais: 'canais', complementos: 'grupos', categorias: 'categorias', formas: 'formas', bairros: 'bairros', clientes: 'clientes', reservas: 'reservas', cardapio: 'cardapio', estoque: 'estoque', equipe: 'equipe', faltas: 'faltas', faturamento: 'vendas', recebiveis: 'recebiveis', painel: 'vendas' };
 
 /* ---------- 13. Formulário genérico (janela) ---------- */
 const janela = document.getElementById('janela');
@@ -3321,8 +3477,23 @@ const ACOES = {
     avisar(`Pronto! Comece cadastrando as categorias e o cardápio do ${nome}.`);
     return null;
   }),
-  apagarTudo: () => confirmar('Apagar tudo?', 'Todos os clientes, reservas, pedidos, caixas, estoque, equipe e lançamentos serão apagados <b>deste navegador</b>. As configurações, os bairros, as formas de pagamento, as categorias, os complementos, os canais, os cupons e os turnos são mantidos.', 'Apagar tudo', () => {
-    const cfg = db.config, bairros = db.bairros, formas = db.formas, categorias = db.categorias, grupos = db.grupos, canais = db.canais, cupons = db.cupons, turnos = db.turnos, faixas = db.faixas; db = bancoVazio(); db.faixas = faixas; db.canais = canais; db.cupons = cupons; db.turnos = turnos; db.config = cfg; db.bairros = bairros; db.formas = formas; db.categorias = categorias; db.grupos = grupos;
+  pagarConta: el => {
+    const c = buscarPor('contas', el.dataset.id); if (!c) return;
+    c.pago = !c.pago; c.dataPagamento = c.pago ? hoje() : '';
+    salvar(); renderizar(); avisar(c.pago ? `"${c.nome}" marcada como paga.` : 'Pagamento desfeito.');
+  },
+  lancarFixos: () => {
+    const mes = f('contasMes', '') || mesDe(hoje());
+    const [a, m] = mes.split('-').map(Number), ultimo = new Date(a, m, 0).getDate();
+    const novos = db.custosFixos.filter(c => c.ativo && !db.contas.some(x => x.custoFixoId === c.id && mesDe(x.vencimento) === mes));
+    if (!novos.length) return avisar(db.custosFixos.some(c => c.ativo) ? `Os custos fixos de ${nomeMes(mes)} já foram lançados.` : 'Cadastre os custos fixos primeiro.', true);
+    novos.forEach(c => db.contas.push({ id: novoId(), criadoEm: new Date().toISOString(), nome: c.nome, valor: c.valor, vencimento: `${mes}-${String(Math.min(Number(c.dia) || 1, ultimo)).padStart(2, '0')}`,
+      categoria: c.categoria, tipoCusto: 'Fixo', fornecedorId: c.fornecedorId || '', pago: false, dataPagamento: '', forma: '', obs: '', custoFixoId: c.id }));
+    salvar(); estado.filtros.contasAba = 'contas'; renderizar();
+    avisar(`${novos.length} conta(s) de ${nomeMes(mes)} lançada(s): ${brl(soma(novos, c => c.valor))}.`);
+  },
+  apagarTudo: () => confirmar('Apagar tudo?', 'Todos os clientes, reservas, pedidos, caixas, estoque, equipe e lançamentos serão apagados <b>deste navegador</b>. As configurações, os bairros, as formas de pagamento, as categorias, os complementos, os canais, os cupons, os turnos, os fornecedores e os custos fixos são mantidos.', 'Apagar tudo', () => {
+    const cfg = db.config, bairros = db.bairros, formas = db.formas, categorias = db.categorias, grupos = db.grupos, canais = db.canais, cupons = db.cupons, turnos = db.turnos, faixas = db.faixas, fornecedores = db.fornecedores, custosFixos = db.custosFixos; db = bancoVazio(); db.faixas = faixas; db.fornecedores = fornecedores; db.custosFixos = custosFixos; db.canais = canais; db.cupons = cupons; db.turnos = turnos; db.config = cfg; db.bairros = bairros; db.formas = formas; db.categorias = categorias; db.grupos = grupos;
     db.config.proximoNumero = 1; db.config.dataNumero = ''; estado.rascunho = null; estado.selecionado = null; salvar(); irPara('painel'); avisar('Dados apagados.');
   })
 };
@@ -3483,10 +3654,13 @@ function validarCopia(d) {
     turnos: x => typeof x.nome === 'string' && /^\d{2}:\d{2}$/.test(x.inicio) && /^\d{2}:\d{2}$/.test(x.fim),
     cupons: x => typeof x.codigo === 'string' && x.codigo && ehNum(x.valor) && Array.isArray(x.usos || []),
     grupos: x => typeof x.nome === 'string' && x.nome && Array.isArray(x.opcoes) && x.opcoes.every(o => o && typeof o === 'object' && typeof o.nome === 'string'),
+    contas: x => typeof x.nome === 'string' && x.nome && ehData(x.vencimento) && ehNum(x.valor),
+    fornecedores: x => typeof x.nome === 'string' && x.nome,
+    custosFixos: x => typeof x.nome === 'string' && x.nome && ehNum(x.valor) && ehNum(x.dia),
     caixas: x => ehData(x.data) && typeof x.abertoEm === 'string' && ehNum(x.trocoInicial) && Array.isArray(x.movimentos || []) && (x.movimentos || []).every(m => m && typeof m === 'object' && ehNum(m.valor))
   };
   for (const [lista, ok] of Object.entries(regras)) {
-    if (d[lista] === undefined && ['bairros', 'faixas', 'pedidos', 'acertos', 'formas', 'caixas', 'categorias', 'grupos', 'canais', 'cupons', 'turnos'].includes(lista)) continue; // cópias antigas não têm
+    if (d[lista] === undefined && ['bairros', 'faixas', 'pedidos', 'acertos', 'formas', 'caixas', 'categorias', 'grupos', 'canais', 'cupons', 'turnos', 'contas', 'fornecedores', 'custosFixos'].includes(lista)) continue; // cópias antigas não têm
     if (!Array.isArray(d[lista])) throw new Error(`a lista "${lista}" está com formato inválido`);
     const i = d[lista].findIndex(x => !x || typeof x !== 'object' || !x.id || !ok(x));
     if (i >= 0) throw new Error(`registro ${i + 1} de "${lista}" está incompleto ou com data/valor inválido`);
@@ -3697,6 +3871,25 @@ function dadosDeExemplo() {
   });
   // Mantém só os últimos 120 dias de recebidos para o arquivo não ficar enorme.
   d.recebiveis = d.recebiveis.filter(r => !r.recebido || r.dataPrevista >= somaDias(h, -120));
+  // Contas a pagar de exemplo: fornecedores, custos fixos lançados e compras (~30% das vendas).
+  d.fornecedores = [['Distribuidora Bella Massa', 'Insumos e mercadorias', 'Entrega às terças e sextas'], ['Laticínios Serra Verde', 'Insumos e mercadorias', ''],
+    ['Adega Mar & Vinho', 'Bebidas', ''], ['Embalagens Maricá', 'Embalagens', 'Pedido mínimo R$ 300'], ['Gás Itaipuaçu', 'Gás', '']]
+    .map(([nome, categoria, obs], i) => ({ id: id(), nome, telefone: `(21) 9${8800 + i}-${1000 + i * 37}`, categoria, obs }));
+  const forn = nome => d.fornecedores.find(x => x.nome.startsWith(nome)).id;
+  d.custosFixos = [['Aluguel', 'Aluguel', 8500, 5], ['Salários e encargos', 'Salários e encargos', 14200, 5], ['Água e luz', 'Água e luz', 2300, 12],
+    ['Internet e telefone', 'Internet e telefone', 220, 15], ['Sistemas e assinaturas', 'Sistemas e assinaturas', 540, 10], ['Contador', 'Contador', 900, 10]]
+    .map(([nome, categoria, valor, dia]) => ({ id: id(), nome, categoria, valor, dia, fornecedorId: '', ativo: true }));
+  d.contas = [];
+  [mesDe(somaDias(h.slice(0, 8) + '01', -1)), mesDe(h)].forEach(mes => {
+    const [a, m] = mes.split('-').map(Number), ultimo = new Date(a, m, 0).getDate();
+    d.custosFixos.forEach(c => { const venc = `${mes}-${String(Math.min(c.dia, ultimo)).padStart(2, '0')}`; d.contas.push({ id: id(), nome: c.nome, valor: c.valor, vencimento: venc, categoria: c.categoria, tipoCusto: 'Fixo', fornecedorId: '', pago: venc < h, dataPagamento: venc < h ? venc : '', forma: 'Pix', obs: '', custoFixoId: c.id }); });
+    const vendasMes = soma(d.vendas.filter(v => mesDe(v.data) === mes), v => v.valor);
+    [['Compra de massas e farinha', 'Distribuidora', 'Insumos e mercadorias', 0.12], ['Queijos e laticínios', 'Laticínios', 'Insumos e mercadorias', 0.1], ['Vinhos e refrigerantes', 'Adega', 'Bebidas', 0.06],
+      ['Caixas de pizza e embalagens', 'Embalagens', 'Embalagens', 0.02], ['Botijões de gás', 'Gás', 'Gás', 0.015]].forEach(([nome, f0, categoria, pct], i) => {
+      const dia = Math.min(ultimo, 3 + i * 5), venc = `${mes}-${String(dia).padStart(2, '0')}`;
+      d.contas.push({ id: id(), nome, valor: arred(Math.max(150, vendasMes * pct)), vencimento: venc, categoria, tipoCusto: '', fornecedorId: forn(f0), pago: venc < somaDias(h, -1), dataPagamento: venc < somaDias(h, -1) ? venc : '', forma: 'Boleto', obs: '' });
+    });
+  });
   void prazos; void taxas;
   return d;
 }
