@@ -123,8 +123,7 @@ const CONFIG_PADRAO = {
   tempoRetirada: 15,  // minutos para o pedido de balcão ficar pronto
   proximoNumero: 1,   // número do próximo pedido (volta a 1 todo dia)
   dataNumero: '',
-  imprimirAoConfirmar: false, // imprime a comanda da cozinha assim que o pedido é confirmado
-  whatsAutomatico: true // abre o WhatsApp do cliente com a mensagem pronta (pedido confirmado e saiu para entrega)
+  imprimirAoConfirmar: false // imprime a comanda da cozinha assim que o pedido é confirmado
 };
 
 /* ---------- 4. Banco de dados no navegador ---------- */
@@ -1299,27 +1298,7 @@ function mensagemCliente(p) {
   if (p.status === 'Saiu para entrega') return `Olá, ${nome}! Seu pedido nº ${p.numero} do Di Itália saiu para entrega${p.entregadorId ? ' com ' + nomePessoa(p.entregadorId).split(' ')[0] : ''}. Total: ${brl(p.total)}. Buon appetito! 🇮🇹`;
   if (p.status === 'Pronto' && !vaiComEntregador(p)) return `Olá, ${nome}! Seu pedido nº ${p.numero} do Di Itália está pronto para retirada. 🍝`;
   if (p.status === 'Entregue' || p.status === 'Finalizado') return `Olá, ${nome}! Obrigado pelo pedido nº ${p.numero} no Di Itália. Esperamos que tenha gostado! 🇮🇹`;
-  const c = p.clienteId && buscarPor('clientes', p.clienteId), e = p.endereco || (c && c.rua ? c : {});
-  return [`Olá, ${nome}! Recebemos seu pedido nº ${p.numero} no Di Itália. 🇮🇹`, '',
-    ...(p.itens || []).map(i => `${num(i.qtd)}x ${i.nome}${i.obs ? ' (' + i.obs + ')' : ''}`),
-    Number(p.taxaEntrega) ? `Taxa de entrega: ${brl(p.taxaEntrega)}` : null,
-    `*Total: ${brl(p.total)}* · ${formasDoPedido(p)}`,
-    p.tipo === 'Delivery' && e.rua ? `Entrega em: ${enderecoTexto(e)}` : null,
-    `${p.tipo === 'Delivery' ? 'Previsão de entrega' : 'Pronto para retirar'}: ${horaDe(p.prometidoPara)}`, '', 'Grazie!'
-  ].filter(x => x !== null).join('\n'); // null = linha que não se aplica; '' = linha em branco
-}
-// WhatsApp automático: abre a conversa do cliente com a mensagem já escrita.
-// Sem servidor, o navegador não pode enviar sozinho: o atendente só aperta Enter.
-// Usa sempre a mesma aba ("whatsapp-diitalia") para não encher o navegador de abas.
-const MOMENTOS_WHATS = { 'Em preparo': ['Delivery', 'Retirada'], 'Saiu para entrega': ['Delivery'], Pronto: ['Retirada'] };
-function abrirWhatsCliente(p) {
-  if (!db.config.whatsAutomatico || !(MOMENTOS_WHATS[p.status] || []).includes(p.tipo)) return;
-  const c = p.clienteId && buscarPor('clientes', p.clienteId);
-  let n = String((c && c.telefone) || p.telefoneAvulso || '').replace(/\D/g, '');
-  if (n.length < 10) return avisar(`Pedido nº ${p.numero}: o cliente não tem telefone, então o WhatsApp não foi aberto.`, true);
-  if (!n.startsWith('55')) n = '55' + n;
-  const w = window.open(`https://web.whatsapp.com/send?phone=${n}&text=${encodeURIComponent(mensagemCliente(p))}`, 'whatsapp-diitalia');
-  if (!w) avisar('O navegador bloqueou a janela do WhatsApp. Permita pop-ups para este site (ícone na barra de endereço).', true);
+  return `Olá, ${nome}! Recebemos seu pedido nº ${p.numero} no Di Itália (${brl(p.total)}). Previsão: ${horaDe(p.prometidoPara)}. Grazie!`;
 }
 function entregaPedidoHTML(p) {
   if (p.tipo === 'Balcão') return '';
@@ -1460,8 +1439,7 @@ function carrinhoHTML(r) {
         ${campo('Observação do pedido', `<textarea data-rasc="obs" rows="2" placeholder="Ex.: entregar no portão de trás">${esc(r.obs)}</textarea>`, 'largo')}
       </div>
       <div class="resumo-linhas" id="carrinhoTotais">${totaisCarrinhoHTML(r)}</div>
-      ${r.editandoId ? '' : `<label class="check-linha"><input type="checkbox" data-config-check="imprimirAoConfirmar" ${db.config.imprimirAoConfirmar ? 'checked' : ''}> Imprimir a comanda da cozinha ao confirmar</label>
-        <label class="check-linha"><input type="checkbox" data-config-check="whatsAutomatico" ${db.config.whatsAutomatico ? 'checked' : ''}> Abrir o WhatsApp do cliente com a mensagem pronta (ao confirmar e quando sair para entrega)</label>`}
+      ${r.editandoId ? '' : `<label class="check-linha"><input type="checkbox" data-config-check="imprimirAoConfirmar" ${db.config.imprimirAoConfirmar ? 'checked' : ''}> Imprimir a comanda da cozinha ao confirmar</label>`}
       <button class="btn-pri" data-acao="confirmarPedido">${r.editandoId ? 'Salvar alterações' : 'Confirmar pedido'}</button>
     </div>`;
 }
@@ -1578,7 +1556,6 @@ function confirmarRascunho() {
   aposConfirmarRascunho(r, p);
   salvar();
   const editou = !!r.editandoId;
-  if (!editou) abrirWhatsCliente(p);
   if (!editou && db.config.imprimirAoConfirmar) setTimeout(() => imprimir(comandaHTML(p, 'cozinha')), 50);
   estado.rascunho = novoRascunho(r.tipo);
   estado.selecionado = { tipo: 'pedidos', id: p.id };
@@ -1917,7 +1894,6 @@ const ACOES = {
     if (erro) { estado.selecionado = { tipo: 'pedidos', id: p.id }; renderizar(); return avisar(erro, true); }
     mudarEtapa(p, prox); salvar(); renderizar();
     avisar(`Pedido nº ${p.numero}: ${prox.toLowerCase()}.`);
-    abrirWhatsCliente(p);
   },
   voltarPedido: el => {
     const p = buscarPor('pedidos', el.dataset.id); if (!p) return;
