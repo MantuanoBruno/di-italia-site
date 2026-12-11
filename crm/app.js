@@ -370,6 +370,20 @@ const nomeBairro = id => (id && (buscarPor('bairros', id) || {}).nome) || '';
 // Opções do campo "Bairro": os atendidos, mais o que já estava escolhido (mesmo se pausado).
 const opcoesBairro = item => [['', 'Escolha o bairro...'], ...db.bairros.filter(b => b.ativo || b.id === item?.bairroId)
   .sort((a, b) => a.nome.localeCompare(b.nome)).map(b => [b.id, `${b.nome} · taxa ${brl(b.taxa)}`])];
+// Endereços do cliente: o principal (campos do cadastro) + os outros salvos (casa, trabalho...).
+const CAMPOS_END = ['rua', 'numeroCasa', 'complemento', 'bairroId', 'referencia'];
+const chaveEnd = e => semAcento([e.rua, e.numeroCasa, e.complemento, e.bairroId].join('|')).replace(/\s+/g, ' ').trim();
+function enderecosDoCliente(c) {
+  if (!c) return [];
+  const principal = c.rua ? [{ apelido: 'Principal', ...Object.fromEntries(CAMPOS_END.map(k => [k, c[k] || ''])) }] : [];
+  return [...principal, ...(c.outrosEnderecos || []).filter(e => e && e.rua)];
+}
+// Resumo de compras do cliente (pedidos que não foram cancelados).
+function resumoCliente(c) {
+  const ps = db.pedidos.filter(p => p.clienteId === c.id && p.status !== 'Cancelado');
+  const total = soma(ps, p => p.total);
+  return { n: ps.length, total, ticket: ps.length ? total / ps.length : 0, ultima: ps.map(p => p.data).sort().pop() || '' };
+}
 // "Rua das Flores, 12 - casa 2 - Itaocaia"
 function enderecoTexto(e) {
   if (!e || !e.rua) return '';
@@ -444,6 +458,10 @@ const ENT = {
       { k: 'complemento', label: 'Complemento', tipo: 'text', ajuda: 'Ex.: casa 2, lote 5, quadra 10' },
       { k: 'bairroId', label: 'Bairro', tipo: 'select', opcoes: opcoesBairro },
       { k: 'referencia', label: 'Ponto de referência', tipo: 'text', ajuda: 'Ex.: em frente à padaria' },
+      { k: 'outrosEnderecos', label: 'Outros endereços de entrega', tipo: 'lista', textoAdd: 'Adicionar endereço',
+        colunas: [{ k: 'apelido', label: 'Nome', ph: 'Ex.: Trabalho' }, { k: 'rua', label: 'Rua' }, { k: 'numeroCasa', label: 'Nº' }, { k: 'complemento', label: 'Compl.' },
+          { k: 'bairroId', label: 'Bairro', tipo: 'select', opcoes: () => db.bairros.filter(b => b.ativo).map(b => [b.id, b.nome]) }, { k: 'referencia', label: 'Referência' }],
+        ajuda: 'Endereços novos usados num delivery são salvos aqui sozinhos.' },
       { k: 'aniversario', label: 'Aniversário', tipo: 'date' },
       { k: 'origem', label: 'Como conheceu', tipo: 'select', opcoes: ['', 'Instagram', 'Indicação', 'Google', 'iFood', 'Passou na frente', 'Outro'] },
       { k: 'preferencias', label: 'Preferências e observações', tipo: 'textarea', largo: true, ajuda: 'Ex.: alergia a camarão, gosta da mesa perto da fonte.' }
@@ -453,13 +471,14 @@ const ENT = {
       const tel = String(d.telefone || '').replace(/\D/g, '');
       if (d.telefone && (tel.length < 10 || tel.length > 13)) return 'Telefone inválido: use DDD + número.';
       if (tel && db.clientes.some(c => c.id !== item?.id && String(c.telefone || '').replace(/\D/g, '') === tel)) return 'Já existe um cliente com esse telefone.';
+      if ((d.outrosEnderecos || []).some(e => !e.rua)) return 'Todo endereço extra precisa da rua.';
     },
     aoExcluir(item) { db.reservas = db.reservas.filter(r => r.clienteId !== item.id); },
     avisoExcluir(item) {
       const n = db.reservas.filter(r => r.clienteId === item.id).length, p = db.pedidos.filter(x => x.clienteId === item.id).length;
       return [n ? `As ${n} reserva(s) desse cliente também serão apagadas.` : '', p ? `Os ${p} pedido(s) dele continuam no histórico como "(cliente removido)".` : ''].filter(Boolean).join(' ');
     },
-    texto: c => [c.nome, c.telefone, c.email, c.preferencias, c.origem, c.rua, nomeBairro(c.bairroId)].join(' ')
+    texto: c => [c.nome, c.telefone, c.email, c.preferencias, c.origem, ...enderecosDoCliente(c).map(e => e.rua + ' ' + nomeBairro(e.bairroId))].join(' ')
   },
   reservas: {
     nome: 'reserva', artigo: 'Nova',
@@ -1077,13 +1096,15 @@ const PAGINAS = {
     const linhas = lista.map(c => {
       const res = db.reservas.filter(r => r.clienteId === c.id && r.status !== 'Cancelada');
       const ultima = res.filter(r => r.data <= h).map(r => r.data).sort().pop();
+      const rc = resumoCliente(c);
       return `<tr class="clicavel" data-acao="detalhe" data-tipo="clientes" data-id="${c.id}">
         <td><b>${esc(c.nome)}</b><small>${esc(c.email || '')}</small></td>
         <td>${linkWhats(c.telefone)}</td>
         <td>${c.aniversario ? dataCurta(c.aniversario) : '—'}</td>
         <td class="num">${res.length}</td>
-        <td class="num">${db.pedidos.filter(p => p.clienteId === c.id && p.status !== 'Cancelado').length}</td>
-        <td>${ultima ? dataBR(ultima) : '—'}</td>
+        <td class="num">${rc.n}</td>
+        <td class="num">${rc.n ? brl(rc.ticket) : '—'}</td>
+        <td>${rc.ultima ? dataBR(rc.ultima) : '—'}${ultima ? `<small>visita ${dataBR(ultima)}</small>` : ''}</td>
         <td class="acoes">${botoesLinha('clientes', c.id)}</td></tr>`;
     });
     return tituloPagina('Clientes', 'Quem frequenta o Di Itália. Clique numa linha para ver o histórico.', botaoNovo('clientes', 'Novo cliente')) +
@@ -1092,7 +1113,8 @@ const PAGINAS = {
         ${kpi('Aniversariantes do mês', aniversariantes.length, aniversariantes.slice(0, 3).map(c => esc(c.nome.split(' ')[0])).join(', '))}
         ${kpi('Com reserva futura', new Set(db.reservas.filter(r => r.data >= h && r.status !== 'Cancelada').map(r => r.clienteId)).size)}
       </div>` +
-      tabela(['Cliente', 'WhatsApp', 'Aniversário', '#Reservas', '#Pedidos', 'Última visita', ''], linhas, 'Cadastre o primeiro cliente no botão acima.');
+      `<div class="filtros"><button class="btn-sec" data-acao="exportarClientes">⬇ Baixar planilha (CSV)</button><span class="ajuda">Abre no Excel ou no Google Planilhas.</span></div>` +
+      tabela(['Cliente', 'WhatsApp', 'Aniversário', '#Reservas', '#Pedidos', '#Ticket médio', 'Última compra', ''], linhas, 'Cadastre o primeiro cliente no botão acima.');
   },
 
   reservas() {
@@ -1765,7 +1787,7 @@ function detalheCliente(c) {
       <dl>
         <dt>WhatsApp</dt><dd>${linkWhats(c.telefone)}</dd>
         <dt>E-mail</dt><dd>${esc(c.email || '—')}</dd>
-        <dt>Endereço</dt><dd>${esc(enderecoTexto(c) || '—')}${c.referencia ? `<br><small>Ref.: ${esc(c.referencia)}</small>` : ''}</dd>
+        <dt>Endereço</dt><dd>${esc(enderecoTexto(c) || '—')}${c.referencia ? `<br><small>Ref.: ${esc(c.referencia)}</small>` : ''}${(c.outrosEnderecos || []).map(e => `<br><small>${e.apelido ? '<b>' + esc(e.apelido) + ':</b> ' : ''}${esc(enderecoTexto(e))}</small>`).join('')}</dd>
         <dt>Aniversário</dt><dd>${c.aniversario ? dataBR(c.aniversario) : '—'}</dd>
         <dt>Conheceu por</dt><dd>${esc(c.origem || '—')}</dd>
         <dt>Preferências</dt><dd>${esc(c.preferencias || '—')}</dd>
@@ -2167,7 +2189,10 @@ function clienteDoCarrinhoHTML(r, campo, inp) {
   if (r.tipo === 'Delivery') {
     const e = r.endereco, b = e.bairroId && buscarPor('bairros', e.bairroId);
     const ie = (k, rot, cls = '', extra = '') => campo(rot, `<input type="text" data-rasc-end="${k}" value="${esc(e[k] || '')}" ${extra}>`, cls);
+    const salvos = enderecosDoCliente(c);
+    const atual = salvos.findIndex(x => chaveEnd(x) === chaveEnd(e));
     html += `<h3>Entrega</h3><div class="grade-2">
+      ${salvos.length > 1 ? campo('Endereço salvo', `<select id="endSalvo">${salvos.map((x, i) => `<option value="${i}" ${i === atual ? 'selected' : ''}>${esc((x.apelido ? x.apelido + ': ' : '') + enderecoTexto(x))}</option>`).join('')}${atual < 0 ? '<option value="" selected>Outro (digitado abaixo)</option>' : ''}</select>`, 'largo') : ''}
       ${ie('rua', 'Rua', 'largo')}
       ${ie('numeroCasa', 'Número')}${ie('complemento', 'Complemento')}
       ${campo('Bairro', `<select data-rasc-end="bairroId">${opcoesBairro(e).map(([v, t]) => `<option value="${esc(v)}" ${v === e.bairroId ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`, 'largo')}
@@ -2295,6 +2320,10 @@ function aposConfirmarRascunho(r, p) {
   // Primeiro delivery de um cliente sem endereço: guarda o endereço no cadastro dele.
   const c = p.clienteId && buscarPor('clientes', p.clienteId);
   if (c && p.tipo === 'Delivery' && !c.rua) Object.assign(c, p.endereco);
+  // Endereço novo para esse cliente: guarda em "Outros endereços" para a próxima vez.
+  else if (c && p.tipo === 'Delivery' && p.endereco && p.endereco.rua && !enderecosDoCliente(c).some(x => chaveEnd(x) === chaveEnd(p.endereco))) {
+    c.outrosEnderecos = [...(c.outrosEnderecos || []), { apelido: '', ...Object.fromEntries(CAMPOS_END.map(k => [k, p.endereco[k] || ''])) }];
+  }
 }
 
 // Link do Google Maps para o endereço do pedido (abre no celular do entregador também).
@@ -2304,7 +2333,7 @@ function linkMapa(e) {
 function pedidosDoClienteHTML(c) {
   const ps = db.pedidos.filter(p => p.clienteId === c.id && p.status !== 'Cancelado').sort((a, b) => b.criadoEm.localeCompare(a.criadoEm));
   if (!ps.length) return '';
-  return `<h3>Pedidos (${ps.length})</h3><div class="resumo-linhas" style="border:0;margin:0 0 4px;padding:0"><div><span>Total gasto</span><span>${brl(soma(ps, p => p.total))}</span></div><div><span>Ticket médio</span><span>${brl(soma(ps, p => p.total) / ps.length)}</span></div></div>
+  return `<h3>Pedidos (${ps.length})</h3><div class="resumo-linhas" style="border:0;margin:0 0 4px;padding:0"><div><span>Total gasto</span><span>${brl(soma(ps, p => p.total))}</span></div><div><span>Ticket médio</span><span>${brl(soma(ps, p => p.total) / ps.length)}</span></div><div><span>Última compra</span><span>${dataBR(ps[0].data)}</span></div></div>
     <div class="lista-mini">${ps.slice(0, 5).map(p => `<div class="item-mini"><span class="icone-orig orig-reserva">${dataCurta(p.data)}</span><div class="info"><b>nº ${p.numero} · ${esc(p.tipo)}</b><small>${esc((p.itens || []).map(i => num(i.qtd) + '× ' + i.nome).join(', '))}</small></div><span class="val">${brl(p.total)}</span></div>`).join('')}</div>`;
 }
 function detalhePessoa(p) {
@@ -2370,7 +2399,7 @@ function campoHTML(c, valor, item) {
     // Tabela editável: uma linha por tamanho, opção ou etapa. "+ Adicionar" copia o modelo (template).
     const celula = (col, l) => {
       const v = l[col.k] ?? '';
-      if (col.tipo === 'select') return `<select data-col="${col.k}" aria-label="${esc(col.label)}"><option value="">Escolha...</option>${col.opcoes().map(o => `<option ${String(o) === String(v) ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+      if (col.tipo === 'select') return `<select data-col="${col.k}" aria-label="${esc(col.label)}"><option value="">Escolha...</option>${col.opcoes().map(o => (Array.isArray(o) ? o : [o, o])).map(([ov, ot]) => `<option value="${esc(ov)}" ${String(ov) === String(v) ? 'selected' : ''}>${esc(ot)}</option>`).join('')}</select>`;
       const extra = col.tipo === 'number' ? `min="${col.min ?? 0}" step="${col.step ?? 'any'}" inputmode="decimal"` : '';
       return `<input data-col="${col.k}" type="${col.tipo || 'text'}" value="${esc(v)}" placeholder="${esc(col.ph || '')}" aria-label="${esc(col.label)}" ${extra}>`;
     };
@@ -2827,6 +2856,21 @@ const ACOES = {
   },
   verCarrinho: () => document.getElementById('detalhes').scrollIntoView({ behavior: 'smooth' }),
   fecharJanela: () => { aoConfirmarJanela = null; montador = null; janela.close(); },
+  exportarClientes: () => {
+    // Planilha com ";" e acentos (BOM) para abrir certo no Excel em português.
+    const cel = v => { const t = String(v ?? ''); return /[";\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+    const num2 = v => String(arred(v)).replace('.', ',');
+    const cab = ['Nome', 'Telefone', 'E-mail', 'Endereço', 'Bairro', 'Outros endereços', 'Aniversário', 'Como conheceu', 'Pedidos', 'Total gasto', 'Ticket médio', 'Última compra', 'Reservas', 'Preferências'];
+    const linhas = [...db.clientes].sort((a, b) => a.nome.localeCompare(b.nome)).map(c => {
+      const rc = resumoCliente(c);
+      return [c.nome, c.telefone, c.email, enderecoTexto({ ...c, bairroId: '' }), nomeBairro(c.bairroId), (c.outrosEnderecos || []).map(enderecoTexto).join(' / '), c.aniversario ? dataBR(c.aniversario) : '', c.origem,
+        rc.n, num2(rc.total), num2(rc.ticket), rc.ultima ? dataBR(rc.ultima) : '', db.reservas.filter(r => r.clienteId === c.id && r.status !== 'Cancelada').length, c.preferencias].map(cel).join(';');
+    });
+    const blob = new Blob(['\ufeff' + [cab.join(';'), ...linhas].join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `clientes-${hoje()}.csv`;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    avisar(`Planilha com ${db.clientes.length} cliente(s) baixada.`);
+  },
   exportar: () => { baixarJSON(db, `crm-di-italia-${hoje()}.json`); avisar('Cópia baixada.'); },
   arquivarPedidos: () => {
     const antigos = pedidosParaArquivar(); if (!antigos.length) return;
@@ -2904,6 +2948,11 @@ document.addEventListener('change', e => {
       aoMudarCampoRascunho(el.dataset.rasc);
       renderizar();
     }
+    return;
+  }
+  if (el.id === 'endSalvo' && el.value !== '') {
+    const r = rasc(), x = enderecosDoCliente(buscarPor('clientes', r.clienteId))[Number(el.value)];
+    if (x) { r.endereco = Object.fromEntries(CAMPOS_END.map(k => [k, x[k] || ''])); aplicarBairro(r); renderizar(); }
     return;
   }
   if (el.id === 'campo-clienteId') {
