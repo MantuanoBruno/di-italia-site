@@ -75,6 +75,7 @@ const ICONES = {
   mapa: '<path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/>',
   moto: '<circle cx="6" cy="17" r="3"/><circle cx="18" cy="17" r="3"/><path d="M9 17h6l-2-6h-3M13 11l2-4h3M15 7h-2"/>',
   relatorio: '<rect x="4" y="3" width="16" height="18" rx="2.5"/><path d="M8 8h8M8 12h8M8 16h5"/>',
+  camadas: '<path d="M12 3 3 8l9 5 9-5-9-5zM3 12.5l9 5 9-5M3 16.5l9 5 9-5"/>',
   caixa: '<rect x="3" y="10" width="18" height="10" rx="2"/><path d="M7 10V5h10v5M3 15h18M10 7.5h4"/>',
   cartao: '<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 9.5h19M6 15h3M12 15h2"/>'
 };
@@ -87,7 +88,7 @@ const CARGOS = ['Garçom', 'Gerente', 'Maître', 'Cozinheiro(a)', 'Pizzaiolo', '
 const VINCULOS = ['Funcionário fixo', 'Prestador de serviço'];
 // Categorias do cardápio: cada restaurante monta as suas (menu Cozinha > Categorias).
 // setor = onde o pedido é preparado (Cozinha, Bar, Pizzaria...): a comanda sai separada por setor.
-const CATEGORIAS_INICIAIS = [['Entradas', '🥗', 'Cozinha'], ['Massas', '🍝', 'Cozinha'], ['Pizzas', '🍕', 'Cozinha'], ['Risotos', '🍚', 'Cozinha'], ['Carnes', '🥩', 'Cozinha'], ['Sobremesas', '🍰', 'Cozinha'], ['Bebidas', '🥤', 'Bar'], ['Vinhos', '🍷', 'Bar']];
+const CATEGORIAS_INICIAIS = [['Entradas', '🥗', 'Cozinha'], ['Massas', '🍝', 'Cozinha'], ['Pizzas', '🍕', 'Cozinha'], ['Risotos', '🍚', 'Cozinha'], ['Carnes', '🥩', 'Cozinha'], ['Sobremesas', '🍰', 'Cozinha'], ['Bebidas', '🥤', 'Bar'], ['Vinhos', '🍷', 'Bar'], ['Combos', '🎁', 'Cozinha']];
 const categoriasIniciais = (extras = []) => [...CATEGORIAS_INICIAIS, ...extras.filter(n => n && !CATEGORIAS_INICIAIS.some(c => c[0] === n)).map(n => [n, '🍽️', 'Cozinha'])]
   .map(([nome, emoji, setor], i) => ({ id: novoId(), nome, emoji, setor, ordem: i + 1 }));
 const categoriasOrdenadas = () => [...db.categorias].sort((a, b) => (Number(a.ordem) || 0) - (Number(b.ordem) || 0) || a.nome.localeCompare(b.nome));
@@ -96,6 +97,34 @@ const categoriaPorNome = nome => db.categorias.find(c => c.nome === nome);
 const emojiCat = nome => (categoriaPorNome(nome) || {}).emoji || '🍽️';
 const setorCat = nome => (categoriaPorNome(nome) || {}).setor || 'Cozinha';
 const ordemCat = nome => { const i = nomesCategorias().indexOf(nome); return i < 0 ? 999 : i; };
+
+/* Produtos configuráveis (cada restaurante monta do seu jeito):
+   - tamanhos: [{ nome, preco, sabores }]: "sabores" = quantos sabores cabem nesse tamanho (pizza meio a meio = 2);
+   - regraSabores: com mais de 1 sabor, o preço é a 'media' dos sabores ou o do 'maior' (mais caro);
+   - grupoIds: grupos de complementos (borda, ponto da carne, adicionais...) com mínimo e máximo;
+   - tipoProduto 'Combo': preço fechado e etapas [{ nome, categoria, min, max }] (ex.: 1 pizza + 1 bebida). */
+const REGRAS_SABOR = [['media', 'Média dos sabores'], ['maior', 'Sabor mais caro']];
+const ehCombo = p => p && p.tipoProduto === 'Combo';
+const tamanhosDe = p => (p && !ehCombo(p) && Array.isArray(p.tamanhos) ? p.tamanhos : []);
+const gruposDe = p => ((p && p.grupoIds) || []).map(id => buscarPor('grupos', id)).filter(g => g && g.ativo !== false);
+const precisaMontar = p => !!(tamanhosDe(p).length || gruposDe(p).length || ehCombo(p));
+const tamanhoDe = (p, nome) => tamanhosDe(p).find(t => semAcento(t.nome).trim() === semAcento(nome).trim());
+// Sabores que podem dividir a pizza: pratos disponíveis da mesma categoria que têm o mesmo tamanho.
+const saboresPossiveis = (p, tam) => db.cardapio.filter(x => x.disponivel && !ehCombo(x) && x.categoria === p.categoria && tamanhoDe(x, tam))
+  .sort((a, b) => (a.id === p.id ? -1 : b.id === p.id ? 1 : a.nome.localeCompare(b.nome)));
+const opcoesDaEtapa = e => db.cardapio.filter(x => x.disponivel && !ehCombo(x) && x.categoria === e.categoria).sort((a, b) => a.nome.localeCompare(b.nome));
+const regraTexto = g => (Number(g.min) > 0 ? (Number(g.min) === Number(g.max) ? `escolha ${g.max}` : `escolha de ${g.min} a ${g.max}`) : `até ${g.max}`) + (Number(g.min) > 0 ? ' · obrigatório' : ' · opcional');
+const fracao = n => (n === 2 ? '1/2' : n === 3 ? '1/3' : n === 4 ? '1/4' : '1/' + n);
+// Linhas que explicam o item (sabores, complementos, combo): aparecem no carrinho, no pedido e na comanda.
+function detalheItemLinhas(i) {
+  const l = [];
+  if ((i.sabores || []).length > 1) i.sabores.forEach(sb => l.push(`${fracao(i.sabores.length)} ${sb}`));
+  (i.combo || []).forEach(c => l.push(`${c.etapa}: ${c.nome}`));
+  (i.opcoes || []).forEach(o => l.push(`+ ${o.nome}${Number(o.preco) ? ' (' + brl(o.preco) + ')' : ''}`));
+  return l;
+}
+const detalheItemHTML = i => { const l = detalheItemLinhas(i); return l.length ? `<span class="detalhe-item">${l.map(esc).join('<br>')}</span>` : ''; };
+const precoAPartir = p => (tamanhosDe(p).length ? Math.min(...tamanhosDe(p).map(t => Number(t.preco) || 0)) : Number(p.preco) || 0);
 const CATS_ESTOQUE = ['Massas e farinhas', 'Laticínios', 'Carnes', 'Hortifrúti', 'Molhos e conservas', 'Bebidas', 'Vinhos', 'Descartáveis', 'Limpeza', 'Outros'];
 const UNIDADES = ['kg', 'g', 'L', 'ml', 'un', 'cx', 'pct', 'garrafa'];
 const STATUS_RESERVA = ['Pendente', 'Confirmada', 'Concluída', 'Cancelada'];
@@ -204,7 +233,7 @@ const CONFIG_PADRAO = {
 /* ---------- 4. Banco de dados no navegador ---------- */
 let db;
 function bancoVazio() {
-  return { versao: 3, clientes: [], reservas: [], cardapio: [], estoque: [], equipe: [], faltas: [], vendas: [], recebiveis: [], bairros: [], pedidos: [], acertos: [], formas: [], caixas: [], categorias: [], config: structuredClone(CONFIG_PADRAO) };
+  return { versao: 3, clientes: [], reservas: [], cardapio: [], estoque: [], equipe: [], faltas: [], vendas: [], recebiveis: [], bairros: [], pedidos: [], acertos: [], formas: [], caixas: [], categorias: [], grupos: [], config: structuredClone(CONFIG_PADRAO) };
 }
 function carregar() {
   try {
@@ -220,6 +249,7 @@ function carregar() {
       // Dados de antes das formas configuráveis (versão 2): os prazos e taxas das Configurações viram as formas iniciais.
       if (!Array.isArray(salvo.formas) || !salvo.formas.length) db.formas = formasIniciais(db.config);
       if (!Array.isArray(db.caixas)) db.caixas = [];
+      if (!Array.isArray(db.grupos)) db.grupos = [];
       // Antes das categorias configuráveis: cria as iniciais (mais as que já estavam nos pratos).
       if (!Array.isArray(salvo.categorias) || !salvo.categorias.length) db.categorias = categoriasIniciais([...new Set(db.cardapio.map(p => p.categoria))]);
       db.versao = 3;
@@ -430,12 +460,46 @@ const ENT = {
     campos: [
       { k: 'nome', label: 'Nome do prato', tipo: 'text', obrig: true, largo: true },
       { k: 'categoria', label: 'Categoria', tipo: 'select', opcoes: item => [...new Set([...nomesCategorias(), ...(item && item.categoria ? [item.categoria] : [])])], obrig: true, ajuda: 'Crie e organize as categorias em Cozinha > Categorias.' },
-      { k: 'preco', label: 'Preço (R$)', tipo: 'number', obrig: true, min: 0.01, step: 0.01 },
+      { k: 'tipoProduto', label: 'Tipo', tipo: 'select', opcoes: [['Simples', 'Produto (com ou sem tamanhos)'], ['Combo', 'Combo (preço fechado, cliente escolhe os itens)']], padrao: () => 'Simples' },
+      { k: 'preco', label: 'Preço (R$)', tipo: 'number', min: 0, step: 0.01, ajuda: 'Se cadastrar tamanhos, vale o preço de cada tamanho.' },
+      { k: 'tamanhos', label: 'Tamanhos (opcional)', tipo: 'lista', mostrarSe: 'tipoProduto=Simples', textoAdd: 'Adicionar tamanho',
+        colunas: [{ k: 'nome', label: 'Tamanho', ph: 'Ex.: Grande' }, { k: 'preco', label: 'Preço (R$)', tipo: 'number', step: 0.01 }, { k: 'sabores', label: 'Até quantos sabores', tipo: 'number', step: 1, min: 1, ph: '1' }],
+        ajuda: 'Ex.: Média (1 sabor), Grande (2 sabores = meio a meio). Os outros sabores são os pratos da mesma categoria com o mesmo tamanho.' },
+      { k: 'regraSabores', label: 'Preço com mais de um sabor', tipo: 'select', opcoes: REGRAS_SABOR, padrao: () => 'media', mostrarSe: 'tipoProduto=Simples' },
+      { k: 'etapas', label: 'Etapas do combo', tipo: 'lista', mostrarSe: 'tipoProduto=Combo', textoAdd: 'Adicionar etapa',
+        colunas: [{ k: 'nome', label: 'Etapa', ph: 'Ex.: Escolha a pizza' }, { k: 'categoria', label: 'Itens da categoria', tipo: 'select', opcoes: () => nomesCategorias() }, { k: 'min', label: 'Mínimo', tipo: 'number', step: 1, ph: '1' }, { k: 'max', label: 'Máximo', tipo: 'number', step: 1, ph: '1' }] },
+      { k: 'grupoIds', label: 'Complementos que o cliente pode escolher', tipo: 'multi', opcoes: () => db.grupos.map(g => [g.id, `${g.nome} (${regraTexto(g)})`]), ajuda: 'Crie os grupos em Cozinha > Complementos (borda, ponto da carne, adicionais...).' },
       { k: 'descricao', label: 'Descrição', tipo: 'textarea', largo: true },
       { k: 'disponivel', label: 'Disponível hoje', tipo: 'checkbox', padrao: () => true }
     ],
-    validar(d) { if (!(Number(d.preco) > 0)) return 'O preço precisa ser maior que zero.'; },
-    texto: p => [p.nome, p.categoria, p.descricao].join(' ')
+    validar(d) {
+      const n = v => (v === '' || v === undefined ? NaN : Number(v));
+      d.grupoIds = (d.grupoIds || []).filter(id => buscarPor('grupos', id));
+      if (d.tipoProduto === 'Combo') {
+        d.tamanhos = [];
+        if (!(n(d.preco) > 0)) return 'Coloque o preço do combo.';
+        if (!d.etapas.length) return 'Adicione pelo menos uma etapa ao combo (ex.: Escolha a pizza).';
+        for (const e of d.etapas) {
+          e.min = Number.isNaN(n(e.min)) ? 1 : n(e.min); e.max = Number.isNaN(n(e.max)) ? Math.max(1, e.min) : n(e.max);
+          if (!e.nome) return 'Toda etapa do combo precisa de um nome.';
+          if (!categoriaPorNome(e.categoria)) return `Escolha a categoria da etapa "${e.nome}".`;
+          if (![e.min, e.max].every(Number.isInteger) || e.min < 0 || e.max < 1 || e.min > e.max || e.max > 20) return `Na etapa "${e.nome}", mínimo e máximo devem ser inteiros (mínimo ≤ máximo, máximo de 1 a 20).`;
+        }
+        return;
+      }
+      d.tipoProduto = 'Simples'; d.etapas = [];
+      for (const t of d.tamanhos) {
+        t.sabores = Number.isNaN(n(t.sabores)) ? 1 : n(t.sabores); t.preco = n(t.preco);
+        if (!t.nome) return 'Todo tamanho precisa de um nome.';
+        if (!(t.preco > 0)) return `Coloque o preço do tamanho "${t.nome}".`;
+        if (!Number.isInteger(t.sabores) || t.sabores < 1 || t.sabores > 8) return `No tamanho "${t.nome}", a quantidade de sabores deve ser de 1 a 8.`;
+      }
+      if (new Set(d.tamanhos.map(t => semAcento(t.nome).trim())).size < d.tamanhos.length) return 'Há dois tamanhos com o mesmo nome.';
+      if (d.tamanhos.length) d.preco = Math.min(...d.tamanhos.map(t => t.preco));
+      else if (!(n(d.preco) > 0)) return 'O preço precisa ser maior que zero.';
+      if (!REGRAS_SABOR.some(r => r[0] === d.regraSabores)) d.regraSabores = 'media';
+    },
+    texto: p => [p.nome, p.categoria, p.descricao, ...tamanhosDe(p).map(t => t.nome)].join(' ')
   },
   categorias: {
     nome: 'categoria', artigo: 'Nova',
@@ -458,6 +522,34 @@ const ENT = {
     },
     podeExcluir: c => { const n = db.cardapio.filter(p => p.categoria === c.nome).length; return n ? `A categoria "${c.nome}" tem ${n} prato(s). Mude os pratos de categoria antes de excluir.` : ''; },
     texto: c => [c.nome, c.setor].join(' ')
+  },
+  grupos: {
+    nome: 'grupo de complementos', artigo: 'Novo',
+    campos: [
+      { k: 'nome', label: 'Nome do grupo', tipo: 'text', obrig: true, largo: true, ajuda: 'Como aparece para quem monta o pedido. Ex.: Borda recheada, Ponto da carne, Adicionais.' },
+      { k: 'min', label: 'Mínimo de escolhas', tipo: 'number', min: 0, step: 1, padrao: () => 0, ajuda: '0 = opcional; 1 ou mais = obrigatório.' },
+      { k: 'max', label: 'Máximo de escolhas', tipo: 'number', min: 1, step: 1, padrao: () => 1 },
+      { k: 'opcoes', label: 'Opções', tipo: 'lista', textoAdd: 'Adicionar opção', colunas: [{ k: 'nome', label: 'Opção', ph: 'Ex.: Catupiry' }, { k: 'preco', label: 'Preço extra (R$)', tipo: 'number', step: 0.01, ph: '0,00' }] },
+      { k: 'ativo', label: 'Ativo (aparece ao montar o pedido)', tipo: 'checkbox', padrao: () => true }
+    ],
+    validar(d, item) {
+      d.nome = d.nome.replace(/\s+/g, ' ');
+      d.min = Number(d.min) || 0; d.max = Number(d.max) || 1;
+      if (db.grupos.some(g => g.id !== item?.id && semAcento(g.nome) === semAcento(d.nome))) return 'Já existe um grupo com esse nome.';
+      if (!Number.isInteger(d.min) || !Number.isInteger(d.max) || d.min > d.max) return 'Mínimo e máximo devem ser números inteiros, com o mínimo menor ou igual ao máximo.';
+      if (!d.opcoes.length) return 'Adicione pelo menos uma opção.';
+      for (const o of d.opcoes) {
+        o.preco = o.preco === '' ? 0 : Number(o.preco);
+        if (!o.nome) return 'Toda opção precisa de um nome.';
+        if (!(o.preco >= 0)) return `O preço da opção "${o.nome}" não pode ser negativo.`;
+      }
+      if (new Set(d.opcoes.map(o => semAcento(o.nome).trim())).size < d.opcoes.length) return 'Há duas opções com o mesmo nome.';
+      if (d.min > d.opcoes.length) return `O mínimo (${d.min}) é maior que o número de opções (${d.opcoes.length}).`;
+      d.max = Math.min(d.max, d.opcoes.length);
+    },
+    aoExcluir(g) { db.cardapio.forEach(p => { if (p.grupoIds) p.grupoIds = p.grupoIds.filter(id => id !== g.id); }); },
+    avisoExcluir: g => { const n = db.cardapio.filter(p => (p.grupoIds || []).includes(g.id)).length; return n ? `Ele sai de ${n} prato(s). Dica: para só esconder, edite e desmarque "Ativo".` : ''; },
+    texto: g => [g.nome, ...(g.opcoes || []).map(o => o.nome)].join(' ')
   },
   estoque: {
     nome: 'item de estoque', artigo: 'Novo',
@@ -679,6 +771,7 @@ const MENU = [
   ['Cozinha'],
   ['cardapio', 'Cardápio', 'cardapio'],
   ['categorias', 'Categorias', 'relatorio'],
+  ['complementos', 'Complementos', 'camadas'],
   ['estoque', 'Estoque', 'estoque', () => db.estoque.filter(i => statusEstoque(i).cls !== 'ok').length || ''],
   ['Equipe'],
   ['equipe', 'Funcionários e prestadores', 'equipe'],
@@ -938,8 +1031,11 @@ const PAGINAS = {
           <div class="corpo">
             <h3>${esc(p.nome)}</h3>
             <p>${esc(p.descricao || p.categoria)}</p>
+            ${ehCombo(p) ? `<p class="config-prato"><span class="tag neutro">Combo</span> ${(p.etapas || []).map(e => esc(e.nome)).join(' + ')}</p>` : ''}
+            ${tamanhosDe(p).length ? `<p class="config-prato">${tamanhosDe(p).map(t => `${esc(t.nome)} ${brl(t.preco)}${t.sabores > 1 ? ` <small>(até ${t.sabores} sabores)</small>` : ''}`).join(' · ')}</p>` : ''}
+            ${gruposDe(p).length ? `<p class="config-prato">➕ ${gruposDe(p).map(g => esc(g.nome)).join(', ')}</p>` : ''}
             <div class="rodape">
-              <span class="preco">${brl(p.preco)}</span>
+              <span class="preco">${tamanhosDe(p).length ? '<small>a partir de</small> ' : ''}${brl(precoAPartir(p))}</span>
               <span>
                 <button class="btn-mini" data-acao="alternarPrato" data-id="${p.id}" title="Mudar disponibilidade"><span class="tag ${p.disponivel ? 'ok' : 'ruim'}">${p.disponivel ? 'Disponível' : 'Esgotado'}</span></button>
                 ${botoesLinha('cardapio', p.id)}
@@ -947,6 +1043,19 @@ const PAGINAS = {
             </div>
           </div>
         </article>`).join('')}</div>` : tabela([], [], 'Nenhum prato nesse filtro.'));
+  },
+
+  complementos() {
+    const lista = filtrarBusca('grupos', [...db.grupos]).sort((a, b) => a.nome.localeCompare(b.nome));
+    const linhas = lista.map(g => `<tr>
+      <td><b>${esc(g.nome)}</b><small>${regraTexto(g)}</small></td>
+      <td>${(g.opcoes || []).map(o => `${esc(o.nome)}${Number(o.preco) ? ' <small style="display:inline">+' + brl(o.preco) + '</small>' : ''}`).join(', ')}</td>
+      <td class="num">${db.cardapio.filter(p => (p.grupoIds || []).includes(g.id)).length}</td>
+      <td>${g.ativo !== false ? '<span class="tag ok">Ativo</span>' : '<span class="tag neutro">Desativado</span>'}</td>
+      <td class="acoes">${botoesLinha('grupos', g.id)}</td></tr>`);
+    return tituloPagina('Complementos', 'Grupos de escolhas que podem ser ligados a vários pratos: borda, ponto da carne, adicionais, molhos...', botaoNovo('grupos', 'Novo grupo')) +
+      `<p class="nota">💡 Depois de criar o grupo, abra o prato no Cardápio e marque o grupo em "Complementos". Mínimo 0 = opcional; mínimo 1 = o atendente é obrigado a escolher.</p>` +
+      tabela(['Grupo', 'Opções', '#Pratos', 'Situação', ''], linhas, 'Nenhum grupo de complementos ainda.');
   },
 
   categorias() {
@@ -1195,7 +1304,7 @@ const PAGINAS = {
         const noPedido = soma(r.itens.filter(i => i.pratoId === p.id), i => i.qtd);
         return `<button class="prato-add" data-acao="addItem" data-id="${p.id}" ${p.disponivel ? '' : 'disabled'}>
           <span class="selo-cat" aria-hidden="true">${emojiCat(p.categoria)}</span>
-          <span class="info"><b>${esc(p.nome)}</b><small>${p.disponivel ? brl(p.preco) : 'Esgotado'}</small></span>
+          <span class="info"><b>${esc(p.nome)}</b><small>${p.disponivel ? (tamanhosDe(p).length ? 'a partir de ' : '') + brl(precoAPartir(p)) + (ehCombo(p) ? ' · combo' : '') : 'Esgotado'}</small></span>
           ${noPedido ? `<span class="no-pedido">${num(noPedido)}</span>` : '<span class="mais">+</span>'}
         </button>`;
       }).join('')}</div>` : tabela([], [], 'Nenhum prato encontrado.')) +
@@ -1527,7 +1636,7 @@ function detalhePedido(p) {
     <h3>Itens (${qtdItens(p)})</h3>
     <div class="lista-mini">${(p.itens || []).map(i => `
       <div class="item-mini"><span class="icone-orig orig-reserva">${num(i.qtd)}×</span>
-      <div class="info"><b>${esc(i.nome)}</b><small>${brl(i.preco)} cada${i.obs ? ' · ' + esc(i.obs) : ''}</small></div>
+      <div class="info"><b>${esc(i.nome)}</b>${detalheItemHTML(i)}<small>${brl(i.preco)} cada${i.obs ? ' · ' + esc(i.obs) : ''}</small></div>
       <span class="val">${brl(i.preco * i.qtd)}</span></div>`).join('')}</div>
     <div class="resumo-linhas">
       ${linhaTotal('Itens', brl(p.subtotal))}
@@ -1556,7 +1665,7 @@ function mensagemEntregador(p) {
   const dinheiro = somaDinheiro(p.pagamentos);
   return [`*Pedido nº ${p.numero} · Di Itália*`, `Cliente: ${nomeDoPedido(p)}${c && c.telefone ? ' · ' + c.telefone : p.telefoneAvulso ? ' · ' + p.telefoneAvulso : ''}`,
     e.rua ? `Endereço: ${enderecoTexto(e)}` : '', e.referencia ? `Referência: ${e.referencia}` : '', e.rua ? `Mapa: ${linkMapa(e)}` : '',
-    `Itens: ${(p.itens || []).map(i => `${num(i.qtd)}x ${i.nome}${i.obs ? ' (' + i.obs + ')' : ''}`).join(', ')}`,
+    `Itens: ${(p.itens || []).map(i => `${num(i.qtd)}x ${i.nome}${detalheItemLinhas(i).length ? ' [' + detalheItemLinhas(i).join('; ') + ']' : ''}${i.obs ? ' (' + i.obs + ')' : ''}`).join(', ')}`,
     `*Total: ${brl(p.total)}* · ${formasDoPedido(p)}`,
     dinheiro ? `Receber em dinheiro: ${brl(dinheiro)}${Number(p.trocoPara) > dinheiro ? ` · troco para ${brl(p.trocoPara)} (levar ${brl(p.trocoPara - dinheiro)})` : ''}` : '',
     p.obs ? `Obs.: ${p.obs}` : ''].filter(Boolean).join('\n');
@@ -1598,13 +1707,13 @@ function comandaHTML(p, via) {
     <div class="grande">PEDIDO Nº ${p.numero}</div>
     ${L(esc(p.tipo.toUpperCase()), `${dataCurta(p.data)} ${horaDe(p.criadoEm)}`)}${pedidoAberto(p) ? L('Previsto', horaDe(p.prometidoPara)) : ''}<hr>`;
   if (via === 'cozinha') {
-    return cab + (p.itens || []).map(i => `<div class="item"><b>${num(i.qtd)}x ${esc(i.nome)}</b>${i.obs ? `<br>&nbsp;&nbsp;» ${esc(i.obs)}` : ''}</div>`).join('') +
+    return cab + (p.itens || []).map(i => `<div class="item"><b>${num(i.qtd)}x ${esc(i.nome)}</b>${detalheItemLinhas(i).map(l => `<br>&nbsp;&nbsp;${esc(l)}`).join('')}${i.obs ? `<br>&nbsp;&nbsp;» ${esc(i.obs)}` : ''}</div>`).join('') +
       (p.obs ? `<hr><b>OBS:</b> ${esc(p.obs)}` : '') + `<hr><div class="c">${esc(nomeDoPedido(p))}</div>`;
   }
   const dinheiro = somaDinheiro(p.pagamentos);
   return cab + `<b>${esc(nomeDoPedido(p))}</b><br>${esc((c && c.telefone) || p.telefoneAvulso || '')}` +
     (p.tipo === 'Delivery' ? `<br>${esc(enderecoTexto(e))}${e.referencia ? `<br>Ref.: ${esc(e.referencia)}` : ''}` : '') + '<hr>' +
-    (p.itens || []).map(i => L(`${num(i.qtd)}x ${esc(i.nome)}${i.obs ? ` (${esc(i.obs)})` : ''}`, brl(i.preco * i.qtd))).join('') + '<hr>' +
+    (p.itens || []).map(i => L(`${num(i.qtd)}x ${esc(i.nome)}${i.obs ? ` (${esc(i.obs)})` : ''}`, brl(i.preco * i.qtd)) + detalheItemLinhas(i).map(l => `<div>&nbsp;&nbsp;${esc(l)}</div>`).join('')).join('') + '<hr>' +
     L('Itens', brl(p.subtotal)) + (Number(p.taxaEntrega) ? L('Entrega', brl(p.taxaEntrega)) : '') +
     (Number(p.acrescimo) ? L('Acréscimo', brl(p.acrescimo)) : '') + (Number(p.desconto) ? L('Desconto', '- ' + brl(p.desconto)) : '') +
     `<div class="l grande"><span>TOTAL</span><span>${brl(p.total)}</span></div>` +
@@ -1704,6 +1813,108 @@ function pedirTexto(titulo, rotulo, textoOk, acao) {
   janela.showModal();
   document.getElementById('textoJanela').focus();
 }
+/* ---------- Montador do item (tamanho, sabores, complementos, combo) ---------- */
+let montador = null; // { p, tam, sabores: [ids], ops: { grupoId: [nomes] }, etapas: { i: [ids] }, qtd, obs }
+function abrirMontador(p) {
+  const tam = tamanhosDe(p).length === 1 ? tamanhosDe(p)[0].nome : '';
+  montador = { p, tam, sabores: [p.id], ops: {}, etapas: {}, qtd: 1, obs: '' };
+  janelaPersonalizada(p.nome, montadorHTML(), 'Colocar no pedido', confirmarMontador);
+}
+function precoMontado(m) {
+  const p = m.p;
+  let base = Number(p.preco) || 0;
+  if (tamanhosDe(p).length) {
+    const precos = m.sabores.map(id => tamanhoDe(buscarPor('cardapio', id) || {}, m.tam)).filter(Boolean).map(t => Number(t.preco));
+    if (!precos.length) base = 0;
+    else base = p.regraSabores === 'maior' ? Math.max(...precos) : soma(precos, x => x) / precos.length;
+  }
+  const extras = soma(gruposDe(p), g => soma((m.ops[g.id] || []).map(nome => (g.opcoes || []).find(o => o.nome === nome)).filter(Boolean), o => o.preco));
+  return arred(base + extras);
+}
+function montadorHTML() {
+  const m = montador, p = m.p, tams = tamanhosDe(p), tamSel = tamanhoDe(p, m.tam);
+  const escolha = (tipo, nome, valor, marcado, texto, extra = '') => `<label class="opcao-montador"><input type="${tipo}" name="${nome}" value="${esc(valor)}" ${marcado ? 'checked' : ''}> <span>${texto}</span>${extra}</label>`;
+  const partes = [];
+  if (p.descricao) partes.push(`<p class="ajuda" style="margin:0 0 10px">${esc(p.descricao)}</p>`);
+  if (tams.length) partes.push(`<fieldset class="grupo-montador"><legend>Tamanho <small>escolha 1 · obrigatório</small></legend>${tams.map(t => escolha('radio', 'mtTam', t.nome, m.tam === t.nome, esc(t.nome) + (t.sabores > 1 ? ` <small>até ${t.sabores} sabores</small>` : ''), `<b>${brl(t.preco)}</b>`)).join('')}</fieldset>`);
+  if (tamSel && tamSel.sabores > 1) {
+    partes.push(`<fieldset class="grupo-montador"><legend>Sabores <small>até ${tamSel.sabores} · preço pela ${p.regraSabores === 'maior' ? 'sabor mais caro' : 'média dos sabores'}</small></legend>${saboresPossiveis(p, m.tam).map(x => escolha('checkbox', 'mtSab', x.id, m.sabores.includes(x.id), esc(x.nome), `<b>${brl(tamanhoDe(x, m.tam).preco)}</b>`)).join('')}</fieldset>`);
+  }
+  if (ehCombo(p)) (p.etapas || []).forEach((e, i) => {
+    const unico = Number(e.min) === 1 && Number(e.max) === 1;
+    partes.push(`<fieldset class="grupo-montador"><legend>${esc(e.nome)} <small>${regraTexto(e)}</small></legend>${opcoesDaEtapa(e).map(x => escolha(unico ? 'radio' : 'checkbox', 'mtEt-' + i, x.id, (m.etapas[i] || []).includes(x.id), esc(x.nome))).join('') || '<p class="vazio">Nenhum item disponível nessa categoria.</p>'}</fieldset>`);
+  });
+  gruposDe(p).forEach(g => {
+    const unico = Number(g.min) === 1 && Number(g.max) === 1;
+    partes.push(`<fieldset class="grupo-montador"><legend>${esc(g.nome)} <small>${regraTexto(g)}</small></legend>${(g.opcoes || []).map(o => escolha(unico ? 'radio' : 'checkbox', 'mtG-' + g.id, o.nome, (m.ops[g.id] || []).includes(o.nome), esc(o.nome), Number(o.preco) ? `<b>+ ${brl(o.preco)}</b>` : '')).join('')}</fieldset>`);
+  });
+  partes.push(`<div class="grade-2"><div class="campo"><label for="mtQtd">Quantidade</label><input id="mtQtd" type="number" min="1" step="1" value="${m.qtd}"></div>
+    <div class="campo"><label for="mtObs">Observação</label><input id="mtObs" type="text" value="${esc(m.obs)}" placeholder="Ex.: sem cebola"></div></div>
+    <div class="preco-montador">Preço do item: <b id="mtPreco">${brl(precoMontado(m) * (Number(m.qtd) || 1))}</b></div>`);
+  return partes.join('');
+}
+// Lê o que está marcado na janela para dentro do "montador".
+function lerMontador() {
+  const m = montador, corpo = document.getElementById('janelaCorpo');
+  const marcados = nome => [...corpo.querySelectorAll(`input[name="${nome}"]:checked`)].map(i => i.value);
+  m.tam = marcados('mtTam')[0] || m.tam;
+  if (corpo.querySelector('input[name="mtSab"]')) m.sabores = marcados('mtSab');
+  else m.sabores = [m.p.id];
+  gruposDe(m.p).forEach(g => { m.ops[g.id] = marcados('mtG-' + g.id); });
+  (m.p.etapas || []).forEach((e, i) => { m.etapas[i] = marcados('mtEt-' + i); });
+  m.qtd = Number(document.getElementById('mtQtd').value) || 1;
+  m.obs = document.getElementById('mtObs').value;
+}
+function aoMudarMontador(el) {
+  if (!montador || !document.getElementById('janelaCorpo').contains(el)) return false;
+  lerMontador();
+  if (el.name === 'mtTam') {
+    // Mudou o tamanho: os sabores escolhidos que não existem nesse tamanho saem.
+    const tam = tamanhoDe(montador.p, montador.tam);
+    montador.sabores = montador.sabores.filter(id => tamanhoDe(buscarPor('cardapio', id) || {}, montador.tam)).slice(0, tam ? tam.sabores : 1);
+    if (!montador.sabores.length) montador.sabores = [montador.p.id];
+    document.getElementById('janelaCorpo').innerHTML = montadorHTML();
+  } else document.getElementById('mtPreco').textContent = brl(precoMontado(montador) * montador.qtd);
+  return true;
+}
+function confirmarMontador() {
+  lerMontador();
+  const m = montador, p = m.p, tam = tamanhoDe(p, m.tam);
+  if (tamanhosDe(p).length && !tam) return 'Escolha o tamanho.';
+  if (tam && tam.sabores > 1) {
+    if (!m.sabores.length) return 'Escolha pelo menos um sabor.';
+    if (m.sabores.length > tam.sabores) return `O tamanho ${tam.nome} aceita até ${tam.sabores} sabores.`;
+  }
+  for (const g of gruposDe(p)) {
+    const n = (m.ops[g.id] || []).length;
+    if (n < Number(g.min)) return `Em "${g.nome}", escolha ${Number(g.min) === 1 ? 'uma opção' : 'pelo menos ' + g.min + ' opções'}.`;
+    if (n > Number(g.max)) return `Em "${g.nome}", escolha no máximo ${g.max}.`;
+  }
+  if (ehCombo(p)) for (const [i, e] of (p.etapas || []).entries()) {
+    const n = (m.etapas[i] || []).length;
+    if (n < Number(e.min)) return `Em "${e.nome}", escolha ${Number(e.min) === 1 ? 'um item' : 'pelo menos ' + e.min + ' itens'}.`;
+    if (n > Number(e.max)) return `Em "${e.nome}", escolha no máximo ${e.max}.`;
+  }
+  if (!Number.isInteger(m.qtd) || m.qtd < 1 || m.qtd > 999) return 'A quantidade deve ser um número inteiro de 1 a 999.';
+  const sabores = m.sabores.map(id => buscarPor('cardapio', id)).filter(Boolean);
+  const variosSabores = tam && sabores.length > 1;
+  const item = {
+    pratoId: p.id, qtd: m.qtd, obs: m.obs.trim(), preco: precoMontado(m), setor: setorCat(p.categoria),
+    nome: variosSabores ? `${p.categoria}: ${tam.nome} ${sabores.length} sabores` : (sabores[0] && tam ? sabores[0].nome : p.nome) + (tam ? ` · ${tam.nome}` : ''),
+    tamanho: tam ? tam.nome : '',
+    sabores: variosSabores ? sabores.map(x => x.nome) : [],
+    opcoes: gruposDe(p).flatMap(g => (m.ops[g.id] || []).map(nome => { const o = g.opcoes.find(x => x.nome === nome); return { grupo: g.nome, nome, preco: Number(o && o.preco) || 0 }; })),
+    combo: ehCombo(p) ? (p.etapas || []).flatMap((e, i) => (m.etapas[i] || []).map(id => ({ etapa: e.nome, nome: (buscarPor('cardapio', id) || {}).nome || '' }))) : []
+  };
+  // Combo: as escolhas vão para o setor de cada item (pizza na cozinha, refri no bar).
+  if (ehCombo(p)) item.setores = [...new Set((p.etapas || []).flatMap((e, i) => (m.etapas[i] || []).map(id => setorCat((buscarPor('cardapio', id) || {}).categoria))))];
+  rasc().itens.push(item);
+  montador = null;
+  renderizar();
+  avisar(`${item.nome} no pedido.`);
+  return null;
+}
+
 // O "carrinho" do Novo pedido, no painel da direita.
 function carrinhoHTML(r) {
   calcularTotais(r);
@@ -1719,7 +1930,7 @@ function carrinhoHTML(r) {
       <h3>Itens</h3>
       <div class="lista-mini">${r.itens.map((i, n) => `
         <div class="item-carrinho">
-          <div class="linha1"><b>${esc(i.nome)}</b><span class="val">${brl(i.preco * i.qtd)}</span></div>
+          <div class="linha1"><b>${esc(i.nome)}${detalheItemHTML(i)}</b><span class="val">${brl(i.preco * i.qtd)}</span></div>
           <div class="linha2">
             <span class="qtd"><button class="btn-bola verde" data-acao="qtdItem" data-i="${n}" data-valor="-1" aria-label="Diminuir">−</button><span>${num(i.qtd)}</span><button class="btn-bola" data-acao="qtdItem" data-i="${n}" data-valor="1" aria-label="Aumentar">+</button></span>
             <input type="text" placeholder="Observação (ex.: sem cebola)" data-rasc-item="obs" data-i="${n}" value="${esc(i.obs)}" aria-label="Observação do item">
@@ -1932,10 +2143,11 @@ function renderizar() {
   desenharDetalhes();
   document.getElementById('btnNovoTopo').hidden = !TIPO_DA_PAGINA[estado.pagina] && estado.pagina !== 'pedidos';
 }
-const TIPO_DA_PAGINA = { categorias: 'categorias', formas: 'formas', bairros: 'bairros', clientes: 'clientes', reservas: 'reservas', cardapio: 'cardapio', estoque: 'estoque', equipe: 'equipe', faltas: 'faltas', faturamento: 'vendas', recebiveis: 'recebiveis', painel: 'vendas' };
+const TIPO_DA_PAGINA = { complementos: 'grupos', categorias: 'categorias', formas: 'formas', bairros: 'bairros', clientes: 'clientes', reservas: 'reservas', cardapio: 'cardapio', estoque: 'estoque', equipe: 'equipe', faltas: 'faltas', faturamento: 'vendas', recebiveis: 'recebiveis', painel: 'vendas' };
 
 /* ---------- 13. Formulário genérico (janela) ---------- */
 const janela = document.getElementById('janela');
+janela.addEventListener('close', () => { montador = null; }); // fechou a janela: esquece o item que estava sendo montado
 let aoConfirmarJanela = null;
 
 function campoHTML(c, valor, item) {
@@ -1947,8 +2159,21 @@ function campoHTML(c, valor, item) {
   if (c.tipo === 'checkbox') {
     return `<div class="campo check largo"><input type="checkbox" id="${id}" name="${c.k}" ${valor ? 'checked' : ''}><label for="${id}">${c.label}</label></div>`;
   } else if (c.tipo === 'multi') {
-    const marcados = Array.isArray(valor) ? valor : [];
-    return `<fieldset class="campo largo multi"><legend>${c.label}</legend><div class="opcoes-multi">${c.opcoes.map((o, i) => `<label><input type="checkbox" name="${c.k}" value="${esc(o)}" id="${id}-${i}" ${marcados.includes(o) ? 'checked' : ''}> ${esc(o)}</label>`).join('')}</div>${ajuda}</fieldset>`;
+    const marcados = Array.isArray(valor) ? valor.map(String) : [];
+    const ops = (typeof c.opcoes === 'function' ? c.opcoes(item) : c.opcoes).map(o => Array.isArray(o) ? o : [o, o]);
+    return `<fieldset class="campo largo multi"><legend>${c.label}</legend><div class="opcoes-multi">${ops.map(([v, t], i) => `<label><input type="checkbox" name="${c.k}" value="${esc(v)}" id="${id}-${i}" ${marcados.includes(String(v)) ? 'checked' : ''}> ${esc(t)}</label>`).join('') || '<small>Nenhuma opção cadastrada ainda.</small>'}</div>${ajuda}</fieldset>`;
+  } else if (c.tipo === 'lista') {
+    // Tabela editável: uma linha por tamanho, opção ou etapa. "+ Adicionar" copia o modelo (template).
+    const celula = (col, l) => {
+      const v = l[col.k] ?? '';
+      if (col.tipo === 'select') return `<select data-col="${col.k}" aria-label="${esc(col.label)}">${col.opcoes().map(o => `<option ${String(o) === String(v) ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+      const extra = col.tipo === 'number' ? `min="${col.min ?? 0}" step="${col.step ?? 'any'}" inputmode="decimal"` : '';
+      return `<input data-col="${col.k}" type="${col.tipo || 'text'}" value="${esc(v)}" placeholder="${esc(col.ph || '')}" aria-label="${esc(col.label)}" ${extra}>`;
+    };
+    const linha = (l = {}) => `<tr>${c.colunas.map(col => `<td data-rotulo="${esc(col.label)}">${celula(col, l)}</td>`).join('')}<td><button type="button" class="btn-icone" data-acao="removerLinhaLista" aria-label="Remover linha">✕</button></td></tr>`;
+    return `<fieldset class="campo largo lista" data-lista="${c.k}"><legend>${c.label}</legend>
+      <table class="tab-lista"><thead><tr>${c.colunas.map(col => `<th>${col.label}</th>`).join('')}<th></th></tr></thead><tbody>${(Array.isArray(valor) ? valor : []).map(linha).join('')}</tbody></table>
+      <template>${linha()}</template><button type="button" class="link-novo" data-acao="addLinhaLista">+ ${c.textoAdd || 'Adicionar linha'}</button>${ajuda}</fieldset>`;
   } else if (c.tipo === 'select') {
     const ops = (typeof c.opcoes === 'function' ? c.opcoes(item) : c.opcoes).map(o => Array.isArray(o) ? o : [o, o || '—']);
     input = `<select id="${id}" name="${c.k}" ${req}>${ops.map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(valor ?? '') ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
@@ -1973,11 +2198,13 @@ function abrirFormulario(tipo, item, valoresIniciais = {}, depoisDeSalvar = null
   const partes = def.campos.map(c => {
     let v = base[c.k];
     if (novo) v = valoresIniciais[c.k] ?? (c.padrao ? c.padrao() : (c.tipo === 'select' && !c.obrig ? '' : (c.tipo === 'select' ? (typeof c.opcoes === 'function' ? '' : c.opcoes[0]) : '')));
-    return campoHTML(c, v, item);
+    const h = campoHTML(c, v, item);
+    return c.mostrarSe ? `<div class="cond" data-mostrar-se="${c.mostrarSe}">${h}</div>` : h;
   });
   if (def.extraHTML) partes.splice(1, 0, def.extraHTML(valoresIniciais.clienteId === NOVO_CLIENTE));
   document.getElementById('janelaCorpo').innerHTML = partes.join('');
   document.getElementById('janelaErro').textContent = '';
+  aplicarMostrarSe();
 
   aoConfirmarJanela = () => {
     const form = document.getElementById('formJanela');
@@ -1985,6 +2212,15 @@ function abrirFormulario(tipo, item, valoresIniciais = {}, depoisDeSalvar = null
     for (const c of def.campos) {
       const el = form.elements[c.k];
       if (c.tipo === 'multi') { dados[c.k] = [...form.querySelectorAll(`input[name="${c.k}"]:checked`)].map(i => i.value); continue; }
+      if (c.tipo === 'lista') {
+        dados[c.k] = [...form.querySelectorAll(`fieldset[data-lista="${c.k}"] tbody tr`)].map(tr => {
+          const o = {};
+          c.colunas.forEach(col => { const v = tr.querySelector(`[data-col="${col.k}"]`).value.trim(); o[col.k] = col.tipo === 'number' && v !== '' ? arred(Number(v)) : v; });
+          return o;
+        }).filter(o => c.colunas.some(col => col.tipo !== 'select' && o[col.k] !== ''));
+        if (c.colunas.some(col => col.tipo === 'number') && dados[c.k].some(o => c.colunas.some(col => col.tipo === 'number' && o[col.k] !== '' && !Number.isFinite(o[col.k])))) return `Há um número inválido em "${c.label}".`;
+        continue;
+      }
       if (c.tipo === 'checkbox') dados[c.k] = el.checked;
       else if (c.tipo === 'number') dados[c.k] = el.value === '' ? '' : arred(Number(el.value)); // 2 casas decimais
       else dados[c.k] = el.value.trim();
@@ -2012,6 +2248,16 @@ function abrirFormulario(tipo, item, valoresIniciais = {}, depoisDeSalvar = null
   janela.showModal();
   const primeiro = janela.querySelector('.janela-corpo input, .janela-corpo select, .janela-corpo textarea');
   if (primeiro) primeiro.focus();
+}
+
+// Campos que só aparecem conforme outro campo (ex.: "Etapas do combo" só quando o tipo é Combo).
+function aplicarMostrarSe() {
+  const form = document.getElementById('formJanela');
+  form.querySelectorAll('[data-mostrar-se]').forEach(el => {
+    const [k, v] = el.dataset.mostrarSe.split('=');
+    const campo = form.elements[k];
+    el.hidden = !!campo && campo.value !== v;
+  });
 }
 
 function confirmar(titulo, mensagem, textoOk, acao) {
@@ -2172,10 +2418,11 @@ const ACOES = {
   },
   addItem: el => {
     const p = buscarPor('cardapio', el.dataset.id); if (!p || !p.disponivel) return;
+    if (precisaMontar(p)) return abrirMontador(p);
     const r = rasc();
-    const igual = r.itens.find(i => i.pratoId === p.id && !i.obs);
+    const igual = r.itens.find(i => i.pratoId === p.id && !i.obs && !detalheItemLinhas(i).length && !i.tamanho);
     if (igual) igual.qtd++;
-    else r.itens.push({ pratoId: p.id, nome: p.nome, preco: Number(p.preco), qtd: 1, obs: '' }); // guarda uma cópia do nome e do preço
+    else r.itens.push({ pratoId: p.id, nome: p.nome, preco: Number(p.preco), qtd: 1, obs: '', setor: setorCat(p.categoria) }); // guarda uma cópia do nome e do preço
     renderizar();
   },
   qtdItem: el => {
@@ -2262,6 +2509,12 @@ const ACOES = {
       salvar(); renderizar(); avisar('Acerto desfeito.');
     });
   },
+  addLinhaLista: el => {
+    const fs = el.closest('fieldset'), tb = fs.querySelector('tbody');
+    tb.insertAdjacentHTML('beforeend', fs.querySelector('template').innerHTML);
+    const ultimo = tb.lastElementChild.querySelector('input'); if (ultimo) ultimo.focus();
+  },
+  removerLinhaLista: el => el.closest('tr').remove(),
   abrirCaixa: () => {
     if (caixaAberto()) return irPara('caixa');
     const ult = [...db.caixas].sort((a, b) => b.abertoEm.localeCompare(a.abertoEm))[0];
@@ -2333,7 +2586,7 @@ const ACOES = {
   imprimirCaixa: el => { const cx = buscarPor('caixas', el.dataset.id); if (cx) imprimir(caixaHTML(cx)); },
   imprimirPedido: el => { const p = buscarPor('pedidos', el.dataset.id); if (p) imprimir(comandaHTML(p, el.dataset.via)); },
   verCarrinho: () => document.getElementById('detalhes').scrollIntoView({ behavior: 'smooth' }),
-  fecharJanela: () => { aoConfirmarJanela = null; janela.close(); },
+  fecharJanela: () => { aoConfirmarJanela = null; montador = null; janela.close(); },
   exportar: () => { baixarJSON(db, `crm-di-italia-${hoje()}.json`); avisar('Cópia baixada.'); },
   arquivarPedidos: () => {
     const antigos = pedidosParaArquivar(); if (!antigos.length) return;
@@ -2348,8 +2601,8 @@ const ACOES = {
   exemplo: () => confirmar('Recarregar exemplo?', 'Isso <b>substitui todos os dados atuais</b> pelos dados de exemplo. Baixe uma cópia antes se precisar.', 'Recarregar', () => {
     db = dadosDeExemplo(); salvar(); irPara('painel'); avisar('Dados de exemplo carregados.');
   }),
-  apagarTudo: () => confirmar('Apagar tudo?', 'Todos os clientes, reservas, pedidos, caixas, estoque, equipe e lançamentos serão apagados <b>deste navegador</b>. As configurações, os bairros, as formas de pagamento e as categorias são mantidos.', 'Apagar tudo', () => {
-    const cfg = db.config, bairros = db.bairros, formas = db.formas, categorias = db.categorias; db = bancoVazio(); db.config = cfg; db.bairros = bairros; db.formas = formas; db.categorias = categorias;
+  apagarTudo: () => confirmar('Apagar tudo?', 'Todos os clientes, reservas, pedidos, caixas, estoque, equipe e lançamentos serão apagados <b>deste navegador</b>. As configurações, os bairros, as formas de pagamento, as categorias e os complementos são mantidos.', 'Apagar tudo', () => {
+    const cfg = db.config, bairros = db.bairros, formas = db.formas, categorias = db.categorias, grupos = db.grupos; db = bancoVazio(); db.config = cfg; db.bairros = bairros; db.formas = formas; db.categorias = categorias; db.grupos = grupos;
     db.config.proximoNumero = 1; db.config.dataNumero = ''; estado.rascunho = null; estado.selecionado = null; salvar(); irPara('painel'); avisar('Dados apagados.');
   })
 };
@@ -2371,6 +2624,7 @@ janela.addEventListener('click', e => { if (e.target === janela) { aoConfirmarJa
 function valorRasc(el) { return el.type === 'number' ? (el.value === '' ? 0 : arred(Number(el.value))) : el.value; }
 document.addEventListener('input', e => {
   const el = e.target;
+  if (el.id === 'mtQtd' && montador) { lerMontador(); document.getElementById('mtPreco').textContent = brl(precoMontado(montador) * montador.qtd); return; }
   if (el.dataset.rasc && el.tagName !== 'SELECT') {
     rasc()[el.dataset.rasc] = valorRasc(el);
     const t = document.getElementById('carrinhoTotais'); if (t) t.innerHTML = totaisCarrinhoHTML(rasc());
@@ -2386,6 +2640,8 @@ document.addEventListener('input', e => {
 });
 document.addEventListener('change', e => {
   const el = e.target;
+  if (aoMudarMontador(el)) return;
+  if (el.closest && el.closest('#formJanela') && el.tagName === 'SELECT') aplicarMostrarSe();
   if (el.dataset.configCheck) { db.config[el.dataset.configCheck] = el.checked; salvar(); desenharMenu(); return; }
   if (el.dataset.rascEnd === 'bairroId') {
     const r = rasc(); r.endereco.bairroId = el.value; aplicarBairro(r); renderizar(); return;
@@ -2461,10 +2717,11 @@ function validarCopia(d) {
     acertos: x => x.entregadorId && ehNum(x.total),
     formas: x => typeof x.nome === 'string' && x.nome && Array.isArray(x.usos || []) && ehNum(x.prazo || 0) && ehNum(x.taxa || 0),
     categorias: x => typeof x.nome === 'string' && x.nome,
+    grupos: x => typeof x.nome === 'string' && x.nome && Array.isArray(x.opcoes),
     caixas: x => ehData(x.data) && typeof x.abertoEm === 'string' && ehNum(x.trocoInicial) && Array.isArray(x.movimentos || [])
   };
   for (const [lista, ok] of Object.entries(regras)) {
-    if (d[lista] === undefined && ['bairros', 'pedidos', 'acertos', 'formas', 'caixas', 'categorias'].includes(lista)) continue; // cópias antigas não têm
+    if (d[lista] === undefined && ['bairros', 'pedidos', 'acertos', 'formas', 'caixas', 'categorias', 'grupos'].includes(lista)) continue; // cópias antigas não têm
     if (!Array.isArray(d[lista])) throw new Error(`a lista "${lista}" está com formato inválido`);
     const i = d[lista].findIndex(x => !x || typeof x !== 'object' || !x.id || !ok(x));
     if (i >= 0) throw new Error(`registro ${i + 1} de "${lista}" está incompleto ou com data/valor inválido`);
@@ -2570,13 +2827,33 @@ function dadosDeExemplo() {
     ['Pizza Margherita', 'Pizzas', 62, 'Molho de tomate, muçarela de búfala e manjericão.', true],
     ['Pizza Calabresa', 'Pizzas', 59, 'Calabresa artesanal, cebola roxa e azeitonas.', true],
     ['Pizza Quattro Formaggi', 'Pizzas', 68, 'Muçarela, gorgonzola, parmesão e provolone.', false],
+    ['Pizza Portuguesa', 'Pizzas', 64, 'Presunto, ovo, cebola, ervilha e azeitonas.', true],
+    ['Pizza Frango com Catupiry', 'Pizzas', 61, 'Frango desfiado e Catupiry original.', true],
+    ['Refrigerante lata', 'Bebidas', 7, '350 ml: Coca-Cola, Guaraná ou Sprite.', true],
+    ['Combo Pizza + Refri', 'Combos', 69.9, 'Uma pizza grande de 1 sabor e um refrigerante lata.', true],
     ['Risoto de Funghi', 'Risotos', 78, 'Arroz arbóreo, funghi secchi e parmesão.', true],
     ['Filé ao Molho Madeira', 'Carnes', 89, 'Medalhão de filé com fettuccine na manteiga.', true],
     ['Tiramisù', 'Sobremesas', 29, 'Clássico italiano com café e mascarpone.', true],
     ['Panna Cotta', 'Sobremesas', 26, 'Com calda de frutas vermelhas.', true],
     ['Água com gás', 'Bebidas', 7, '500 ml.', true],
     ['Chianti DOCG (garrafa)', 'Vinhos', 149, 'Toscana, Sangiovese.', true]
-  ].map(([nome, categoria, preco, descricao, disponivel]) => ({ id: id(), nome, categoria, preco, descricao, disponivel }));
+  ].map(([nome, categoria, preco, descricao, disponivel]) => ({ id: id(), nome, categoria, preco, descricao, disponivel, tipoProduto: 'Simples', tamanhos: [], regraSabores: 'media', etapas: [], grupoIds: [] }));
+  // Exemplos de produtos configuráveis: grupos de complementos, pizzas com tamanhos (meio a meio na grande) e um combo.
+  d.grupos = [
+    ['Borda recheada', 0, 1, [['Catupiry', 12], ['Cheddar', 12], ['Chocolate', 15]]],
+    ['Ponto da carne', 1, 1, [['Mal passado', 0], ['Ao ponto', 0], ['Bem passado', 0]]],
+    ['Adicionais', 0, 3, [['Parmesão extra', 6], ['Bacon', 8], ['Cogumelos', 9]]]
+  ].map(([nome, min, max, ops]) => ({ id: id(), nome, min, max, ativo: true, opcoes: ops.map(([n, preco]) => ({ nome: n, preco })) }));
+  const [gBorda, gPonto, gAdic] = d.grupos;
+  d.cardapio.forEach(p => {
+    if (p.categoria === 'Pizzas') {
+      p.tamanhos = [{ nome: 'Média', preco: p.preco - 14, sabores: 1 }, { nome: 'Grande', preco: p.preco, sabores: 2 }];
+      p.preco = p.preco - 14; p.grupoIds = [gBorda.id];
+    }
+    if (p.categoria === 'Carnes') p.grupoIds = [gPonto.id];
+    if (p.categoria === 'Massas') p.grupoIds = [gAdic.id];
+    if (p.categoria === 'Combos') { p.tipoProduto = 'Combo'; p.etapas = [{ nome: 'Pizza grande', categoria: 'Pizzas', min: 1, max: 1 }, { nome: 'Bebida', categoria: 'Bebidas', min: 1, max: 1 }]; }
+  });
 
   d.estoque = [
     ['Farinha tipo 00', 'Massas e farinhas', 'kg', 42, 20, 9.8, 'Distribuidora Molino'],
