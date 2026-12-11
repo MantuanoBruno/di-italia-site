@@ -335,6 +335,7 @@ const CONFIG_PADRAO = {
   modoTaxa: 'bairro',        // 'bairro' ou 'distancia'
   pedidoMinimoDelivery: 0,   // valor mínimo em itens para aceitar delivery (0 = sem mínimo)
   freteGratisAcima: 0,       // itens a partir deste valor não pagam entrega (0 = nunca)
+  aceitarAgendamento: true,  // permite marcar dia e hora para o pedido (encomendas)
   imprimirAoConfirmar: false, // imprime a comanda da cozinha assim que o pedido é confirmado
   // Caixa do dia: cada restaurante escolhe se é obrigatório abrir o caixa para lançar pedidos.
   caixaObrigatorio: true,
@@ -478,6 +479,11 @@ const faturado = (ini, fim) => soma(db.vendas.filter(v => v.data >= ini && v.dat
 const horaDe = iso => (iso ? new Date(iso).toTimeString().slice(0, 5) : '');
 const minutosDesde = iso => Math.max(0, Math.floor((Date.now() - new Date(iso)) / 60000));
 const pedidoAberto = p => COLUNAS_PEDIDO.includes(p.status);
+// Pedido agendado: só entra no quadro quando chega a hora de começar a preparar (horário marcado − tempo de preparo/entrega).
+const minutosPreparo = p => Number(p.tipo === 'Balcão' ? db.config.tempoRetirada : db.config.tempoEntrega) || 0;
+const inicioPreparo = p => new Date(new Date(p.agendadoPara).getTime() - minutosPreparo(p) * 60000);
+const pedidoAguardando = p => !!p.agendadoPara && p.status === 'Em preparo' && Date.now() < inicioPreparo(p);
+const textoAgendado = iso => `${dataCurta(isoDe(new Date(iso)))} às ${horaDe(iso)}`;
 const pedidoAtrasado = p => pedidoAberto(p) && p.prometidoPara && Date.now() > new Date(p.prometidoPara);
 const nomeDoPedido = p => (p.clienteId ? nomeCliente(p.clienteId) : p.nomeAvulso || (p.tipo === 'Balcão' ? 'Cliente do balcão' : 'Cliente sem cadastro'));
 const formasDoPedido = p => (p.pagamentos || []).map(x => x.forma).join(' + ') || '—';
@@ -1544,7 +1550,9 @@ const PAGINAS = {
     const tipo = f('pedTipo', '');
     const entF = f('pedEnt', '');
     const doTipo = p => (!tipo || (tipo === 'Apps' ? (p.tipo === 'iFood' || p.tipo === '99Food') : p.tipo === tipo)) && (!entF || p.entregadorId === entF);
-    const abertos = filtrarBusca('pedidos', db.pedidos.filter(p => pedidoAberto(p) && doTipo(p))).sort((a, b) => a.criadoEm.localeCompare(b.criadoEm));
+    const todosAbertos = filtrarBusca('pedidos', db.pedidos.filter(p => pedidoAberto(p) && doTipo(p))).sort((a, b) => a.criadoEm.localeCompare(b.criadoEm));
+    const agendados = todosAbertos.filter(pedidoAguardando).sort((a, b) => a.agendadoPara.localeCompare(b.agendadoPara));
+    const abertos = todosAbertos.filter(p => !pedidoAguardando(p));
     const deHoje = db.pedidos.filter(p => p.data === h && p.status !== 'Cancelado');
     const atrasados = db.pedidos.filter(pedidoAtrasado);
     const colAtiva = f('pedColuna', 'Em preparo');
@@ -1552,10 +1560,13 @@ const PAGINAS = {
     const encerrados = filtrarBusca('pedidos', db.pedidos.filter(p => !pedidoAberto(p) && p.data === diaFim && doTipo(p))).sort((a, b) => b.numero - a.numero);
     const sel = estado.selecionado && estado.selecionado.tipo === 'pedidos' ? estado.selecionado.id : '';
     const cartao = p => {
-      const min = minutosDesde(p.criadoEm);
+      const min = minutosDesde(p.agendadoPara ? p.horarios['Em preparo'] : p.criadoEm);
+      const tempo = pedidoAguardando(p) ? `<span class="tempo" title="Entra no quadro nesse horário">começa ${horaDe(inicioPreparo(p).toISOString())}</span>`
+        : db.config.mostrarCronometro ? `<span class="tempo" title="Feito às ${horaDe(p.criadoEm)}">${min < 60 ? min + ' min' : Math.floor(min / 60) + 'h' + String(min % 60).padStart(2, '0')}</span>` : `<span class="tempo">${horaDe(p.criadoEm)}</span>`;
       return `<article class="cartao-pedido ${pedidoAtrasado(p) ? 'atrasado' : ''} ${sel === p.id ? 'sel' : ''}" data-acao="detalhe" data-tipo="pedidos" data-id="${p.id}" tabindex="0" role="button" aria-label="Pedido nº ${p.numero}, ${esc(nomeDoPedido(p))}">
-        <header><b>nº ${p.numero}</b><span class="tag-tipo ${classeTipo(p.tipo)}">${esc(p.tipo)}</span>${p.canal && !ehApp(p.tipo) ? `<span class="tag-canal">${esc(p.canal)}</span>` : ''}${db.config.mostrarCronometro ? `<span class="tempo" title="Feito às ${horaDe(p.criadoEm)}">${min < 60 ? min + ' min' : Math.floor(min / 60) + 'h' + String(min % 60).padStart(2, '0')}</span>` : `<span class="tempo">${horaDe(p.criadoEm)}</span>`}</header>
+        <header><b>nº ${p.numero}</b><span class="tag-tipo ${classeTipo(p.tipo)}">${esc(p.tipo)}</span>${p.canal && !ehApp(p.tipo) ? `<span class="tag-canal">${esc(p.canal)}</span>` : ''}${tempo}</header>
         <strong>${esc(nomeDoPedido(p))}</strong>
+        ${p.agendadoPara ? `<small>🗓 Agendado: ${textoAgendado(p.agendadoPara)}</small>` : ''}
         <small>${p.tipo === 'Delivery' ? esc(nomeBairro(p.endereco && p.endereco.bairroId) || 'sem bairro') : `${qtdItens(p)} item(ns)`}${p.entregadorId ? ' · 🛵 ' + esc(nomePessoa(p.entregadorId).split(' ')[0]) : ''}</small>
         <footer><span>${brl(p.total)}</span><small>${esc(formasDoPedido(p))}</small></footer>
         ${pedidoAtrasado(p) ? `<em>Passou do horário (${horaDe(p.prometidoPara)})</em>` : `<em class="ok">Previsto ${horaDe(p.prometidoPara)}</em>`}
@@ -1587,6 +1598,8 @@ const PAGINAS = {
         <label>Retirada em <input type="number" min="0" step="1" data-config="tempoRetirada" value="${db.config.tempoRetirada}" style="width:70px"> min</label>
       </div>
       <div class="abas abas-colunas">${COLUNAS_PEDIDO.map(c => `<button class="${colAtiva === c ? 'ativo' : ''}" data-acao="filtro" data-chave="pedColuna" data-valor="${c}">${c} (${abertos.filter(p => p.status === c).length})${abertos.some(p => p.status === c && pedidoAtrasado(p)) ? ' <span class="ponto-atraso" title="Tem pedido atrasado">●</span>' : ''}</button>`).join('')}</div>
+      ${agendados.length ? `<div class="secao-titulo"><h2>🗓 Agendados (${agendados.length})</h2><span class="ajuda">Entram em "Em preparo" sozinhos quando chegar a hora de começar.</span></div>
+      <div class="lista-agendados">${agendados.map(cartao).join('')}</div>` : ''}
       <div class="quadro">${colunas}</div>
       <div class="secao-titulo"><h2>Finalizados e cancelados</h2><div class="filtros" style="margin:0"><label>Dia <input type="date" data-filtro="pedDia" value="${diaFim}"></label></div></div>` +
       tabela(['Pedido', 'Cliente', 'Pagamento', '#Total', 'Situação'], linhasFim, 'Nenhum pedido encerrado nesse dia.');
@@ -1847,6 +1860,7 @@ const PAGINAS = {
           <label class="check-linha"><input type="checkbox" data-config-check="mostrarCronometro" ${c.mostrarCronometro ? 'checked' : ''}> Mostrar há quantos minutos o pedido está no quadro</label>
           <label class="check-linha"><input type="checkbox" data-config-check="confirmarFinalizar" ${c.confirmarFinalizar ? 'checked' : ''}> Perguntar antes de finalizar um pedido</label>
           <label class="check-linha"><input type="checkbox" data-config-check="caixinhaAtiva" ${c.caixinhaAtiva ? 'checked' : ''}> Campo de caixinha (gorjeta) no pedido</label>
+          <label class="check-linha"><input type="checkbox" data-config-check="aceitarAgendamento" ${c.aceitarAgendamento ? 'checked' : ''}> Aceitar pedidos agendados (dia e hora marcados)</label>
           <p style="margin:10px 0 0;color:var(--tinta-2);font-size:13px">Próximo número: <b>${c.numeracaoContinua || c.dataNumero === hoje() ? c.proximoNumero : 1}</b>.</p>
         </div>
         <div class="caixa"><h3>Caixa do dia</h3>
@@ -2018,7 +2032,8 @@ function detalhePedido(p) {
         <dt>Telefone</dt><dd>${linkWhats(tel)}</dd>
         ${p.tipo === 'Delivery' ? `<dt>Endereço</dt><dd>${esc(enderecoTexto(end) || '—')}${end.referencia ? `<br><small>Ref.: ${esc(end.referencia)}</small>` : ''}${end.rua ? `<br><a href="${linkMapa(end)}" target="_blank" rel="noopener">Abrir no mapa</a>` : ''}</dd>` : ''}
         <dt>Canal</dt><dd>${esc(origemDoPedido(p))}</dd>
-        <dt>Feito às</dt><dd>${horaDe(p.criadoEm)} de ${dataBR(p.data)}</dd>
+        <dt>Feito às</dt><dd>${horaDe(p.criadoEm)} de ${dataBR(isoDe(new Date(p.criadoEm)))}</dd>
+        ${p.agendadoPara ? `<dt>Agendado</dt><dd><b>${textoAgendado(p.agendadoPara)}</b>${pedidoAguardando(p) ? `<br><small>Entra no quadro às ${horaDe(inicioPreparo(p).toISOString())}</small>` : ''}</dd>` : ''}
         ${pedidoAberto(p) ? `<dt>Previsto</dt><dd>${horaDe(p.prometidoPara)}</dd>` : ''}
         ${p.entregadorId ? `<dt>Entregador</dt><dd>${esc(nomePessoa(p.entregadorId))}</dd>` : ''}
         ${p.obs ? `<dt>Observação</dt><dd>${esc(p.obs)}</dd>` : ''}
@@ -2116,7 +2131,7 @@ function comandaHTML(p, via, setor = '') {
   const L = (a, b = '') => `<div class="l"><span>${a}</span><span>${b}</span></div>`;
   const cab = `<div class="c"><b>${esc(nomeLoja().toUpperCase())}</b><br>${via === 'cozinha' ? 'COMANDA · ' + esc((setor || 'PREPARO').toUpperCase()) : p.tipo === 'Delivery' ? 'VIA DO ENTREGADOR' : 'VIA DO CLIENTE'}</div>
     <div class="grande">PEDIDO Nº ${p.numero}</div>
-    ${L(esc(p.tipo.toUpperCase()) + (p.canal && !ehApp(p.tipo) ? ' · ' + esc(p.canal) : ''), `${dataCurta(p.data)} ${horaDe(p.criadoEm)}`)}${pedidoAberto(p) ? L('Previsto', horaDe(p.prometidoPara)) : ''}<hr>`;
+    ${L(esc(p.tipo.toUpperCase()) + (p.canal && !ehApp(p.tipo) ? ' · ' + esc(p.canal) : ''), `${dataCurta(p.data)} ${horaDe(p.criadoEm)}`)}${p.agendadoPara ? L('<b>AGENDADO</b>', `<b>${textoAgendado(p.agendadoPara)}</b>`) : pedidoAberto(p) ? L('Previsto', horaDe(p.prometidoPara)) : ''}<hr>`;
   if (via === 'cozinha') {
     const itens = (p.itens || []).filter(i => !setor || !db.config.imprimirPorSetor || setoresDoItem(i).includes(setor));
     const st = db.config.imprimirPorSetor ? setor : '';
@@ -2374,6 +2389,7 @@ function carrinhoHTML(r) {
         ${r.cupomCodigo ? `<div class="cupom-aplicado largo">🎟 Cupom <b>${esc(r.cupomCodigo)}</b> · − ${brl(r.descontoCupom)} <button class="link" data-acao="removerCupom">remover</button></div>`
           : (db.cupons || []).some(c => c.ativo) ? campo('Cupom de desconto', `<div class="linha-cupom"><input type="text" id="cupomEntrada" placeholder="Código" autocomplete="off" style="text-transform:uppercase"><button class="btn-sec" data-acao="aplicarCupom">Aplicar</button></div>`, 'largo') : ''}
         ${formas.length > 1 && !r.forma2 ? `<button class="link-novo largo" data-acao="dividirPagamento">+ Dividir em duas formas de pagamento</button>` : ''}
+        ${db.config.aceitarAgendamento || r.agendadoPara ? campo('Agendar para (opcional)', `<input type="datetime-local" data-rasc="agendadoPara" value="${esc(r.agendadoPara || '')}">`, 'largo') : ''}
         ${campo('Observação do pedido', `<textarea data-rasc="obs" rows="2" placeholder="Ex.: entregar no portão de trás">${esc(r.obs)}</textarea>`, 'largo')}
       </div>
       <div class="resumo-linhas" id="carrinhoTotais">${totaisCarrinhoHTML(r)}</div>
@@ -2482,6 +2498,17 @@ function confirmarRascunho() {
   if (Number(r.trocoPara) && !emDinheiro) r.trocoPara = 0;
   if (Number(r.trocoPara) && Number(r.trocoPara) < emDinheiro) return `O "troco para" (${brl(r.trocoPara)}) é menor que o valor em dinheiro (${brl(emDinheiro)}).`;
   const agora = new Date();
+  // Agendamento: data e hora no futuro (até 60 dias).
+  let agendadoPara = String(r.agendadoPara || '');
+  if (agendadoPara) {
+    const quando = new Date(agendadoPara);
+    if (Number.isNaN(quando.getTime())) return 'Data do agendamento inválida.';
+    const original = r.editandoId && buscarPor('pedidos', r.editandoId);
+    if (!(original && original.agendadoPara === agendadoPara)) {
+      if (quando.getTime() < agora.getTime() + 5 * 60000) return 'O agendamento precisa ser para daqui a pelo menos 5 minutos. Para agora, deixe o campo em branco.';
+      if (quando.getTime() > agora.getTime() + 60 * 86400000) return 'Dá para agendar no máximo 60 dias à frente.';
+    }
+  }
   const dados = {
     tipo: r.tipo, clienteId: r.clienteId, nomeAvulso: String(r.nomeAvulso).trim(), telefoneAvulso: String(r.telefoneAvulso).trim(),
     endereco: r.tipo === 'Delivery' ? { ...r.endereco } : null, distanciaKm: r.tipo === 'Delivery' ? arred(Number(r.distanciaKm) || 0) : 0,
@@ -2490,29 +2517,38 @@ function confirmarRascunho() {
     desconto: arred(Number(r.desconto) || 0), acrescimo: arred(Number(r.acrescimo) || 0), motivoAjuste: String(r.motivoAjuste).trim(),
     pagamentos, trocoPara: arred(Number(r.trocoPara) || 0), obs: String(r.obs).trim(),
     canal: ehApp(r.tipo) ? r.tipo : r.canal || canaisDoTipo(r.tipo)[0],
-    caixinha: arred(Number(r.caixinha) || 0), acrescimoForma: arred(Number(r.acrescimoForma) || 0),
+    agendadoPara, caixinha: arred(Number(r.caixinha) || 0), acrescimoForma: arred(Number(r.acrescimoForma) || 0),
     cupomCodigo: r.cupomCodigo || '', descontoCupom: r.descontoCupom || 0, numero: 1 // numero provisório: não recalcula o cupom (já calculado no carrinho)
   };
   calcularTotais(dados); delete dados.numero;
   let p = r.editandoId && buscarPor('pedidos', r.editandoId);
   // Na edição, o valor do entregador só é recalculado em delivery ainda não acertado.
   if (p && (p.acertoId || dados.tipo !== 'Delivery')) dados.valorEntregador = p.valorEntregador || 0;
-  if (p) Object.assign(p, dados);
-  else {
-    const min = r.tipo === 'Balcão' ? db.config.tempoRetirada : db.config.tempoEntrega;
-    p = { id: novoId(), numero: proximoNumeroPedido(), data: hoje(), criadoEm: agora.toISOString(), status: 'Em preparo',
-      prometidoPara: new Date(agora.getTime() + Number(min || 0) * 60000).toISOString(), horarios: { 'Em preparo': agora.toISOString() },
+  if (p) {
+    const mudouAgenda = (p.agendadoPara || '') !== agendadoPara;
+    Object.assign(p, dados);
+    // Mudou o agendamento na edição: refaz a previsão e a data do pedido.
+    if (mudouAgenda && p.status === 'Em preparo') {
+      p.prometidoPara = agendadoPara ? new Date(agendadoPara).toISOString() : new Date(agora.getTime() + minutosPreparo(p) * 60000).toISOString();
+      p.data = agendadoPara ? agendadoPara.slice(0, 10) : hoje();
+      p.horarios['Em preparo'] = agendadoPara ? inicioPreparo(p).toISOString() : agora.toISOString();
+    }
+  } else {
+    const min = minutosPreparo(r);
+    const inicio = agendadoPara ? new Date(Math.max(agora.getTime(), new Date(agendadoPara).getTime() - Number(min || 0) * 60000)) : agora;
+    p = { id: novoId(), numero: proximoNumeroPedido(), data: agendadoPara ? agendadoPara.slice(0, 10) : hoje(), criadoEm: agora.toISOString(), status: 'Em preparo',
+      prometidoPara: agendadoPara ? new Date(agendadoPara).toISOString() : new Date(agora.getTime() + Number(min || 0) * 60000).toISOString(), horarios: { 'Em preparo': inicio.toISOString() },
       entregadorId: r.tipo === 'Delivery' ? entregadorPadrao() : '', motivoCancelamento: '', vendaIds: [], acertoId: '', ...dados };
     db.pedidos.push(p);
   }
   aposConfirmarRascunho(r, p);
   salvar();
   const editou = !!r.editandoId;
-  if (!editou && db.config.imprimirAoConfirmar) setTimeout(() => imprimir(comandasPreparo(p)), 50);
+  if (!editou && db.config.imprimirAoConfirmar && !pedidoAguardando(p)) setTimeout(() => imprimir(comandasPreparo(p)), 50);
   estado.rascunho = novoRascunho(r.tipo);
   estado.selecionado = { tipo: 'pedidos', id: p.id };
   irPara('pedidos');
-  avisar(editou ? `Pedido nº ${p.numero} atualizado.` : `Pedido nº ${p.numero} criado!`);
+  avisar(editou ? `Pedido nº ${p.numero} atualizado.` : p.agendadoPara ? `Pedido nº ${p.numero} agendado para ${textoAgendado(p.agendadoPara)}.` : `Pedido nº ${p.numero} criado!`);
   return null;
 }
 function validarClienteDoRascunho(r) {
@@ -2940,7 +2976,7 @@ const ACOES = {
       ...novoRascunho(p.tipo), tipo: p.tipo, clienteId: p.clienteId, nomeAvulso: p.nomeAvulso || '', telefoneAvulso: p.telefoneAvulso || '',
       endereco: { ...novoRascunho().endereco, ...(p.endereco || {}) }, itens: p.itens.map(i => ({ ...i })),
       taxaEntrega: p.taxaEntrega, taxaManual: true, distanciaKm: Number(p.distanciaKm) || 0, desconto: p.desconto, acrescimo: p.acrescimo, motivoAjuste: p.motivoAjuste || '', caixinha: Number(p.caixinha) || 0,
-      forma: p1 ? p1.forma : formasDoTipo(p.tipo)[0], forma2: p2 ? p2.forma : '', valor2: p2 ? p2.valor : 0, trocoPara: p.trocoPara || 0, obs: p.obs || '', editandoId: p.id, canal: p.canal || canaisDoTipo(p.tipo)[0], canalEscolhido: true, cupomCodigo: p.cupomCodigo || '',
+      forma: p1 ? p1.forma : formasDoTipo(p.tipo)[0], forma2: p2 ? p2.forma : '', valor2: p2 ? p2.valor : 0, trocoPara: p.trocoPara || 0, obs: p.obs || '', agendadoPara: p.agendadoPara || '', editandoId: p.id, canal: p.canal || canaisDoTipo(p.tipo)[0], canalEscolhido: true, cupomCodigo: p.cupomCodigo || '',
       cupomOriginal: p.cupomCodigo || '', descontoCupomOriginal: Number(p.descontoCupom) || 0, descontoAutorizado: Number(p.desconto) || 0
     };
     irPara('novoPedido');
