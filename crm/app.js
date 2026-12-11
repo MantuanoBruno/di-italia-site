@@ -75,6 +75,7 @@ const ICONES = {
   mapa: '<path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/>',
   moto: '<circle cx="6" cy="17" r="3"/><circle cx="18" cy="17" r="3"/><path d="M9 17h6l-2-6h-3M13 11l2-4h3M15 7h-2"/>',
   relatorio: '<rect x="4" y="3" width="16" height="18" rx="2.5"/><path d="M8 8h8M8 12h8M8 16h5"/>',
+  caixa: '<rect x="3" y="10" width="18" height="10" rx="2"/><path d="M7 10V5h10v5M3 15h18M10 7.5h4"/>',
   cartao: '<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 9.5h19M6 15h3M12 15h2"/>'
 };
 function ico(nome) {
@@ -128,6 +129,40 @@ const somaDinheiro = pagamentos => soma((pagamentos || []).filter(x => ehDinheir
 // Origens dos pagamentos a receber: as das formas, mais as que já existem nos lançamentos.
 const origensRecebiveis = () => [...new Set([...db.formas.filter(x => x.recebivel).map(x => x.origem || x.nome), ...db.recebiveis.map(r => r.origem)])].filter(Boolean);
 
+/* Caixa do dia */
+// Um caixa por vez: aberto com o troco inicial, recebe as vendas, sangrias (retiradas) e reforços,
+// e no fechamento a pessoa conta o que tem em cada forma. A diferença fica guardada no histórico.
+const caixaAberto = () => (db.caixas || []).find(c => !c.fechadoEm);
+const precisaAbrirCaixa = () => !!db.config.caixaObrigatorio && !caixaAberto();
+const MSG_CAIXA_FECHADO = 'O caixa está fechado. Abra o caixa (menu Caixa do dia) para continuar.';
+const vendasDoCaixa = cx => db.vendas.filter(v => v.caixaId === cx.id);
+const somaMov = (cx, tipo) => soma((cx.movimentos || []).filter(m => m.tipo === tipo), m => m.valor);
+const nomeDinheiro = () => (db.formas.find(x => x.dinheiro) || { nome: 'Dinheiro' }).nome;
+// Quanto deveria haver em cada forma conferida. No dinheiro entram também troco, reforços e sangrias.
+function esperadoCaixa(cx) {
+  const vendas = vendasDoCaixa(cx), din = nomeDinheiro();
+  const nomes = [...new Set([din, ...db.formas.filter(x => x.ativo && x.conferir).map(x => x.nome), ...vendas.map(v => v.forma)])]
+    .filter(n => { const x = formaPorNome(n); return n === din || !x || x.conferir; });
+  return nomes.map(forma => {
+    const vs = vendas.filter(v => v.forma === forma);
+    let esperado = soma(vs, v => v.valor);
+    if (forma === din) esperado += (Number(cx.trocoInicial) || 0) + somaMov(cx, 'Reforço') - somaMov(cx, 'Sangria');
+    return { forma, qtd: vs.length, vendido: arred(soma(vs, v => v.valor)), esperado: arred(esperado) };
+  });
+}
+// Diferença do fechamento: contado − esperado (negativo = faltou dinheiro; positivo = sobrou).
+const diferencaForma = (cx, forma) => arred((Number((cx.contado || {})[forma]) || 0) - (Number((cx.esperado || {})[forma]) || 0));
+const diferencaCaixa = cx => arred(soma(Object.keys(cx.esperado || {}), k => diferencaForma(cx, k)));
+const clsDiferenca = v => (Math.abs(v) < 0.005 ? 'ok' : v < 0 ? 'ruim' : 'atencao');
+const txtDiferenca = v => (Math.abs(v) < 0.005 ? 'Sem diferença' : v < 0 ? 'Faltou ' + brl(-v) : 'Sobrou ' + brl(v));
+const caixaDaVenda = v => v && v.caixaId && buscarPor('caixas', v.caixaId);
+// Pedido finalizado num caixa que já foi fechado não pode ser desfeito (mudaria a conferência).
+const pedidoEmCaixaFechado = p => (p.vendaIds || []).some(id => { const cx = caixaDaVenda(buscarPor('vendas', id)); return cx && cx.fechadoEm; });
+function avisoCaixaHTML() {
+  if (!precisaAbrirCaixa()) return '';
+  return `<p class="nota alerta">🔒 <b>O caixa está fechado.</b> Abra o caixa para lançar e finalizar pedidos. <button class="btn-pri" data-acao="abrirCaixa" style="margin-left:8px;padding:6px 12px">Abrir caixa</button></p>`;
+}
+
 const NOVO_CLIENTE = '__novo__'; // valor especial do select de clientes na reserva
 
 // Áreas de entrega que o Di Itália já usava no Saipos (taxa do cliente e valor do entregador, em R$).
@@ -149,13 +184,17 @@ const CONFIG_PADRAO = {
   tempoRetirada: 15,  // minutos para o pedido de balcão ficar pronto
   proximoNumero: 1,   // número do próximo pedido (volta a 1 todo dia)
   dataNumero: '',
-  imprimirAoConfirmar: false // imprime a comanda da cozinha assim que o pedido é confirmado
+  imprimirAoConfirmar: false, // imprime a comanda da cozinha assim que o pedido é confirmado
+  // Caixa do dia: cada restaurante escolhe se é obrigatório abrir o caixa para lançar pedidos.
+  caixaObrigatorio: true,
+  trocoInicial: 100,       // valor sugerido de troco ao abrir o caixa (R$)
+  fechamentoCego: false    // true = quem fecha conta o dinheiro sem ver o valor esperado
 };
 
 /* ---------- 4. Banco de dados no navegador ---------- */
 let db;
 function bancoVazio() {
-  return { versao: 3, clientes: [], reservas: [], cardapio: [], estoque: [], equipe: [], faltas: [], vendas: [], recebiveis: [], bairros: [], pedidos: [], acertos: [], formas: [], config: structuredClone(CONFIG_PADRAO) };
+  return { versao: 3, clientes: [], reservas: [], cardapio: [], estoque: [], equipe: [], faltas: [], vendas: [], recebiveis: [], bairros: [], pedidos: [], acertos: [], formas: [], caixas: [], config: structuredClone(CONFIG_PADRAO) };
 }
 function carregar() {
   try {
@@ -170,6 +209,7 @@ function carregar() {
       if (!Number.isInteger(db.config.proximoNumero) || db.config.proximoNumero < 1) { db.config.proximoNumero = 1; db.config.dataNumero = ''; }
       // Dados de antes das formas configuráveis (versão 2): os prazos e taxas das Configurações viram as formas iniciais.
       if (!Array.isArray(salvo.formas) || !salvo.formas.length) db.formas = formasIniciais(db.config);
+      if (!Array.isArray(db.caixas)) db.caixas = [];
       db.versao = 3;
       return;
     }
@@ -460,7 +500,11 @@ const ENT = {
       if (d.forma === 'Repasse iFood' && d.canal !== 'iFood') return '"Repasse iFood" só vale para o canal iFood.';
       if (d.forma === 'Repasse 99Food' && d.canal !== '99Food') return '"Repasse 99Food" só vale para o canal 99Food.';
     },
-    depoisSalvar: sincronizarRecebivel,
+    depoisSalvar(v) {
+      // Lançamento de hoje feito com o caixa aberto entra nesse caixa (só na primeira vez que é salvo).
+      if (!('caixaId' in v)) v.caixaId = v.data === hoje() && caixaAberto() ? caixaAberto().id : '';
+      sincronizarRecebivel(v);
+    },
     aoExcluir(item) { db.recebiveis = db.recebiveis.filter(r => !(r.vendaId === item.id && !r.recebido)); },
     avisoExcluir(item) {
       const r = db.recebiveis.find(x => x.vendaId === item.id);
@@ -533,6 +577,18 @@ const ENT = {
     },
     texto: x => [x.nome, x.origem, (x.usos || []).join(' ')].join(' ')
   },
+  caixas: {
+    nome: 'abertura de caixa', artigo: 'Nova',
+    campos: [
+      { k: 'responsavel', label: 'Quem está abrindo o caixa', tipo: 'text', obrig: true, largo: true },
+      { k: 'trocoInicial', label: 'Troco inicial na gaveta (R$)', tipo: 'number', min: 0, step: 0.01, obrig: true, padrao: () => Number(db.config.trocoInicial) || 0, ajuda: 'Conte o dinheiro que já está na gaveta antes de começar.' }
+    ],
+    validar(d, item) {
+      if (!item && caixaAberto()) return 'Já existe um caixa aberto. Feche o caixa atual antes de abrir outro.';
+      if (!item) { d.abertoEm = new Date().toISOString(); d.data = hoje(); d.movimentos = []; d.fechadoEm = ''; }
+    },
+    texto: c => [dataBR(c.data), c.responsavel, c.responsavelFechamento, c.obs].join(' ')
+  },
   pedidos: {
     nome: 'pedido', artigo: 'Novo',
     campos: [], // pedidos têm tela própria ("Novo pedido"); aqui fica só a busca
@@ -591,6 +647,7 @@ const MENU = [
   ['equipe', 'Funcionários e prestadores', 'equipe'],
   ['faltas', 'Faltas e atrasos', 'faltas'],
   ['Financeiro'],
+  ['caixa', 'Caixa do dia', 'caixa', () => (caixaAberto() ? '' : db.config.caixaObrigatorio ? 'fechado' : '')],
   ['faturamento', 'Faturamento', 'faturamento'],
   ['recebiveis', 'A receber', 'recebiveis', () => pendentes().filter(r => r.dataPrevista < hoje()).length || ''],
   ['formas', 'Formas de pagamento', 'cartao']
@@ -728,8 +785,9 @@ const PAGINAS = {
       <div class="banner">
         <div>
           <h1>Buongiorno, Bruno!</h1>
-          <p>Hoje, ${DIAS_SEM[dH.getDay()]} ${dataBR(h)}: <b>${resHoje.length} reserva(s)</b> para <b>${pessoasHoje} pessoa(s)</b>. <b>${db.pedidos.filter(pedidoAberto).length} pedido(s)</b> em andamento. ${baixos.length ? `${baixos.length} item(ns) de estoque pedem atenção.` : 'Estoque em dia.'}</p>
+          <p>Hoje, ${DIAS_SEM[dH.getDay()]} ${dataBR(h)}: <b>${resHoje.length} reserva(s)</b> para <b>${pessoasHoje} pessoa(s)</b>. <b>${db.pedidos.filter(pedidoAberto).length} pedido(s)</b> em andamento. ${caixaAberto() ? `Caixa aberto desde ${horaDe(caixaAberto().abertoEm)}.` : '<b>Caixa fechado.</b>'} ${baixos.length ? `${baixos.length} item(ns) de estoque pedem atenção.` : 'Estoque em dia.'}</p>
           <button class="btn-claro" data-acao="ir" data-pagina="novoPedido">+ Novo pedido</button>
+          ${caixaAberto() ? '' : '<button class="btn-claro" data-acao="abrirCaixa" style="margin-left:6px">Abrir caixa</button>'}
           <button class="btn-claro" data-acao="novo" data-tipo="reservas" style="margin-left:6px">+ Nova reserva</button>
           <button class="btn-claro" data-acao="novo" data-tipo="vendas" style="margin-left:6px">+ Lançar faturamento</button>
         </div>
@@ -1053,7 +1111,7 @@ const PAGINAS = {
       <td>${esc(formasDoPedido(p))}</td>
       <td class="num"><b>${brl(p.total)}</b></td>
       <td><span class="tag ${clsStatusPedido(p.status)}">${p.status}</span>${p.status === 'Cancelado' && p.motivoCancelamento ? `<small>${esc(p.motivoCancelamento)}</small>` : ''}</td></tr>`);
-    return tituloPagina('Pedidos', 'Balcão, delivery e aplicativos. Clique num pedido para ver os detalhes.', PAGINAS.novoPedido ? `<button class="btn-pri" data-acao="ir" data-pagina="novoPedido">+ Novo pedido</button>` : '') +
+    return tituloPagina('Pedidos', 'Balcão, delivery e aplicativos. Clique num pedido para ver os detalhes.', PAGINAS.novoPedido ? `<button class="btn-pri" data-acao="ir" data-pagina="novoPedido">+ Novo pedido</button>` : '') + avisoCaixaHTML() +
       `<div class="kpis" style="margin-bottom:18px">
         ${kpi('Em andamento', db.pedidos.filter(pedidoAberto).length, 'pedidos no quadro', 'destaque')}
         ${kpi('Atrasados', atrasados.length, atrasados.length ? 'passaram do horário previsto' : 'nenhum atraso', atrasados.length ? 'alerta' : '')}
@@ -1080,7 +1138,7 @@ const PAGINAS = {
     const chips = [['', 'Todos', '🇮🇹'], ...CATS_CARDAPIO.filter(c => db.cardapio.some(p => p.categoria === c)).map(c => [c, c, EMOJI_CAT[c]])];
     const editando = r.editandoId && buscarPor('pedidos', r.editandoId);
     calcularTotais(r);
-    return tituloPagina(editando ? `Editar pedido nº ${editando.numero}` : 'Novo pedido', 'Clique nos pratos para colocar no pedido. O resumo fica à direita.', `<button class="btn-sec" data-acao="ir" data-pagina="pedidos">← Voltar ao quadro</button>`) +
+    return tituloPagina(editando ? `Editar pedido nº ${editando.numero}` : 'Novo pedido', 'Clique nos pratos para colocar no pedido. O resumo fica à direita.', `<button class="btn-sec" data-acao="ir" data-pagina="pedidos">← Voltar ao quadro</button>`) + (editando ? '' : avisoCaixaHTML()) +
       `<div class="chips">${chips.map(([k, t, e]) => `<button class="chip ${cat === k ? 'ativo' : ''}" data-acao="filtro" data-chave="npCat" data-valor="${k}"><b>${e}</b>${t}</button>`).join('')}</div>` +
       (lista.length ? `<div class="grade-add">${lista.map(p => {
         const noPedido = soma(r.itens.filter(i => i.pratoId === p.id), i => i.qtd);
@@ -1180,6 +1238,62 @@ const PAGINAS = {
       tabela(['Bairro', '#Taxa do cliente', '#Entregador recebe', 'Situação', ''], linhas, 'Cadastre os bairros atendidos no botão acima.');
   },
 
+  caixa() {
+    const cx = caixaAberto();
+    const sel = estado.selecionado && estado.selecionado.tipo === 'caixas' ? estado.selecionado.id : '';
+    let topo;
+    if (cx) {
+      const linhas = esperadoCaixa(cx);
+      const vendido = soma(vendasDoCaixa(cx), v => v.valor);
+      const abertos = db.pedidos.filter(pedidoAberto).length;
+      const din = linhas.find(l => l.forma === nomeDinheiro());
+      topo = `<div class="kpis" style="margin-bottom:18px">
+          ${kpi('Caixa aberto', horaDe(cx.abertoEm), `${dataBR(cx.data)} · ${esc(cx.responsavel)}`, 'destaque')}
+          ${kpi('Vendido neste caixa', brl(vendido), `${vendasDoCaixa(cx).length} lançamento(s)`)}
+          ${kpi('Dinheiro na gaveta', din ? brl(din.esperado) : '—', `troco ${brl(cx.trocoInicial)} · sangrias ${brl(somaMov(cx, 'Sangria'))}`)}
+          ${kpi('Pedidos no quadro', abertos, abertos ? 'ainda não finalizados' : 'nenhum em andamento', abertos ? 'alerta' : '')}
+        </div>
+        <div class="acoes-caixa">
+          <button class="btn-sec" data-acao="movCaixa" data-tipo="Sangria">− Sangria (retirada)</button>
+          <button class="btn-sec" data-acao="movCaixa" data-tipo="Reforço">+ Reforço (troco)</button>
+          <button class="btn-sec" data-acao="imprimirCaixa" data-id="${cx.id}">🖨 Imprimir parcial</button>
+          <button class="btn-pri" data-acao="fecharCaixa">Fechar caixa</button>
+        </div>
+        <div class="duas-colunas">
+          <div><h2 class="h2-caixa">Por forma de pagamento</h2>${tabela(['Forma', '#Vendas', '#Vendido', '#Esperado'], linhas.map(l => `<tr><td><b>${esc(l.forma)}</b>${l.forma === nomeDinheiro() ? '<small>vendas + troco + reforços − sangrias</small>' : ''}</td><td class="num">${l.qtd}</td><td class="num">${brl(l.vendido)}</td><td class="num"><b>${db.config.fechamentoCego ? '•••' : brl(l.esperado)}</b></td></tr>`))}
+            ${(() => { const fora = vendasDoCaixa(cx).filter(v => { const x = formaPorNome(v.forma); return x && !x.conferir; }); return fora.length ? `<p class="nota" style="margin-top:10px">Fora da conferência (pagos online ou repasses): ${brl(soma(fora, v => v.valor))} em ${fora.length} lançamento(s).</p>` : ''; })()}</div>
+          <div><h2 class="h2-caixa">Sangrias e reforços</h2>${tabela(['Hora', 'Tipo', 'Motivo', '#Valor'], (cx.movimentos || []).map(m => `<tr><td>${horaDe(m.em)}</td><td><span class="tag ${m.tipo === 'Sangria' ? 'ruim' : 'ok'}">${m.tipo}</span></td><td>${esc(m.motivo)}</td><td class="num">${m.tipo === 'Sangria' ? '− ' : ''}${brl(m.valor)}</td></tr>`), 'Nenhuma retirada ou reforço.')}</div>
+        </div>`;
+    } else {
+      const ult = [...db.caixas].sort((a, b) => b.abertoEm.localeCompare(a.abertoEm))[0];
+      topo = `<div class="caixa caixa-fechada">
+          <h3>🔒 Caixa fechado</h3>
+          <p>${db.config.caixaObrigatorio ? 'É preciso abrir o caixa para lançar e finalizar pedidos.' : 'Abrir o caixa é opcional neste restaurante (Configurações), mas ajuda a conferir o dinheiro no fim do dia.'}
+          ${ult ? ` Último caixa: ${dataBR(ult.data)}, fechado às ${horaDe(ult.fechadoEm)} por ${esc(ult.responsavelFechamento || ult.responsavel)} (<span class="tag ${clsDiferenca(diferencaCaixa(ult))}">${txtDiferenca(diferencaCaixa(ult))}</span>).` : ''}</p>
+          <button class="btn-pri" data-acao="abrirCaixa">Abrir caixa</button>
+        </div>`;
+    }
+    const de = f('cxDe', somaDias(hoje(), -30)), ate = f('cxAte', hoje()), soDif = f('cxDif', '');
+    const hist = filtrarBusca('caixas', db.caixas.filter(c => c.fechadoEm && c.data >= de && c.data <= ate && (!soDif || Math.abs(diferencaCaixa(c)) >= 0.005)))
+      .sort((a, b) => b.abertoEm.localeCompare(a.abertoEm));
+    const linhasHist = hist.map(c => { const d = diferencaCaixa(c); return `<tr class="clicavel ${sel === c.id ? 'sel' : ''}" data-acao="detalhe" data-tipo="caixas" data-id="${c.id}">
+      <td><b>${dataBR(c.data)}</b><small>${horaDe(c.abertoEm)} às ${horaDe(c.fechadoEm)}</small></td>
+      <td>${esc(c.responsavel)}${c.responsavelFechamento && c.responsavelFechamento !== c.responsavel ? `<small>fechou: ${esc(c.responsavelFechamento)}</small>` : ''}</td>
+      <td class="num">${brl(c.vendido)}</td>
+      <td class="num">${brl(soma(Object.values(c.contado || {}), v => v))}</td>
+      <td><span class="tag ${clsDiferenca(d)}">${txtDiferenca(d)}</span></td></tr>`; });
+    const comDif = hist.filter(c => Math.abs(diferencaCaixa(c)) >= 0.005);
+    return tituloPagina('Caixa do dia', 'Abertura com troco, sangrias, reforços e fechamento conferido forma por forma.') + topo +
+      `<div class="secao-titulo"><h2>Caixas fechados</h2>
+        <div class="filtros" style="margin:0">
+          <label>De <input type="date" data-filtro="cxDe" value="${de}"></label>
+          <label>Até <input type="date" data-filtro="cxAte" value="${ate}"></label>
+          <label class="check-linha" style="margin:0"><input type="checkbox" data-filtro="cxDif" ${soDif ? 'checked' : ''}> Só com diferença</label>
+        </div></div>
+      <p class="nota">${hist.length} caixa(s) no período. ${comDif.length ? `<b>${comDif.length} com diferença</b>, somando ${brl(soma(comDif, diferencaCaixa))}.` : 'Nenhuma diferença.'} Clique num caixa para ver a conferência.</p>` +
+      tabela(['Dia', 'Responsável', '#Vendido', '#Contado', 'Diferença'], linhasHist, 'Nenhum caixa fechado nesse período.');
+  },
+
   formas() {
     const lista = filtrarBusca('formas', [...db.formas]);
     const linhas = lista.map(x => `<tr>
@@ -1197,11 +1311,16 @@ const PAGINAS = {
   configuracoes() {
     const c = db.config;
     const campo = (k, rotulo, v, extra = '') => `<div class="campo"><label for="cfg-${k}">${rotulo}</label><input id="cfg-${k}" type="number" min="0" step="0.01" data-config="${k}" value="${v}" ${extra}></div>`;
-    return tituloPagina('Configurações', 'Formas de pagamento, meta e cópia de segurança dos dados.') +
+    return tituloPagina('Configurações', 'Formas de pagamento, caixa, meta e cópia de segurança dos dados.') +
       `<div class="config-grade">
         <div class="caixa"><h3>Formas de pagamento</h3>
           <p style="margin-top:0;color:var(--tinta-2);font-size:13px">${formasAtivas().length} forma(s) ativa(s): ${formasAtivas().map(x => esc(x.nome)).join(', ') || 'nenhuma'}. Os prazos e taxas da maquininha e dos aplicativos ficam no cadastro de cada forma.</p>
           <button class="btn-ver" data-acao="ir" data-pagina="formas">Editar formas de pagamento</button>
+        </div>
+        <div class="caixa"><h3>Caixa do dia</h3>
+          <label class="check-linha" style="margin-top:0"><input type="checkbox" data-config-check="caixaObrigatorio" ${c.caixaObrigatorio ? 'checked' : ''}> Obrigatório abrir o caixa para lançar e finalizar pedidos</label>
+          <label class="check-linha"><input type="checkbox" data-config-check="fechamentoCego" ${c.fechamentoCego ? 'checked' : ''}> Fechamento às cegas (quem fecha não vê o valor esperado)</label>
+          ${campo('trocoInicial', 'Troco inicial sugerido (R$)', c.trocoInicial)}
         </div>
         <div class="caixa"><h3>Meta</h3>
           ${campo('metaMensal', 'Meta de faturamento mensal (R$)', c.metaMensal)}
@@ -1241,6 +1360,7 @@ function desenharDetalhes() {
   if (s && s.tipo === 'clientes' && buscarPor('clientes', s.id)) return (el.innerHTML = detalheCliente(buscarPor('clientes', s.id)));
   if (s && s.tipo === 'equipe' && buscarPor('equipe', s.id)) return (el.innerHTML = detalhePessoa(buscarPor('equipe', s.id)));
   if (s && s.tipo === 'pedidos' && buscarPor('pedidos', s.id)) return (el.innerHTML = detalhePedido(buscarPor('pedidos', s.id)));
+  if (s && s.tipo === 'caixas' && buscarPor('caixas', s.id)) return (el.innerHTML = detalheCaixa(buscarPor('caixas', s.id)));
   estado.selecionado = null;
   const h = hoje();
   const pend = pendentes().sort((a, b) => a.dataPrevista.localeCompare(b.dataPrevista));
@@ -1286,6 +1406,27 @@ function desenharDetalhes() {
         </div>`).join('') || '<p class="vazio">Nenhuma reserva para hoje.</p>'}
     </div>
     <button class="btn-pri" data-acao="novo" data-tipo="reservas">+ Nova reserva</button>`;
+}
+function detalheCaixa(cx) {
+  const ult = [...db.caixas].sort((a, b) => b.abertoEm.localeCompare(a.abertoEm))[0];
+  const d = diferencaCaixa(cx);
+  return `
+    <div class="detalhes-topo"><h2>Caixa de ${dataCurta(cx.data)}</h2><button class="btn-icone" data-acao="fecharDetalhe" aria-label="Fechar detalhes">✕</button></div>
+    <div class="resumo-linhas" style="margin-top:0">
+      <div><span>Aberto</span><span>${horaDe(cx.abertoEm)} · ${esc(cx.responsavel)}</span></div>
+      <div><span>Fechado</span><span>${horaDe(cx.fechadoEm)} · ${esc(cx.responsavelFechamento || '')}</span></div>
+      <div><span>Troco inicial</span><span>${brl(cx.trocoInicial)}</span></div>
+      <div><span>Vendido</span><span>${brl(cx.vendido)}</span></div>
+    </div>
+    <h3>Conferência</h3>
+    ${tabela(['Forma', '#Esperado', '#Contado', '#Dif.'], Object.keys(cx.esperado || {}).map(k => { const df = diferencaForma(cx, k); return `<tr><td>${esc(k)}</td><td class="num">${brl(cx.esperado[k])}</td><td class="num">${brl((cx.contado || {})[k])}</td><td class="num"><span class="tag ${clsDiferenca(df)}">${Math.abs(df) < 0.005 ? 'ok' : brl(df)}</span></td></tr>`; }))}
+    <div class="resumo-linhas"><div class="total"><span>Resultado</span><span class="tag ${clsDiferenca(d)}">${txtDiferenca(d)}</span></div></div>
+    ${(cx.movimentos || []).length ? `<h3>Sangrias e reforços</h3><div class="lista-mini">${cx.movimentos.map(m => `<div class="item-mini"><div class="info"><b>${m.tipo} · ${brl(m.valor)}</b><small>${horaDe(m.em)} · ${esc(m.motivo)}</small></div></div>`).join('')}</div>` : ''}
+    ${cx.obs ? `<h3>Observação</h3><p style="margin:0;font-size:13px">${esc(cx.obs)}</p>` : ''}
+    <div style="display:flex;flex-direction:column;gap:8px;margin-top:16px">
+      <button class="btn-sec" style="justify-content:center" data-acao="imprimirCaixa" data-id="${cx.id}">🖨 Imprimir fechamento</button>
+      ${ult === cx && !caixaAberto() ? `<button class="btn-sec" style="justify-content:center" data-acao="reabrirCaixa" data-id="${cx.id}">Reabrir este caixa</button>` : ''}
+    </div>`;
 }
 function detalheCliente(c) {
   const res = db.reservas.filter(r => r.clienteId === c.id).sort((a, b) => b.data.localeCompare(a.data));
@@ -1425,6 +1566,35 @@ function imprimir(html) {
   document.getElementById('impressao').innerHTML = `<div class="comanda">${html}</div>`;
   window.print();
 }
+// Fechamento (ou parcial) do caixa no mesmo papel de 72 mm da comanda.
+function caixaHTML(cx) {
+  const L = (a, b = '') => `<div class="l"><span>${a}</span><span>${b}</span></div>`;
+  const fechado = !!cx.fechadoEm;
+  const linhas = fechado ? Object.keys(cx.esperado || {}).map(k => ({ forma: k, esperado: cx.esperado[k] })) : esperadoCaixa(cx);
+  return `<div class="c"><b>DI ITÁLIA</b><br>${fechado ? 'FECHAMENTO DE CAIXA' : 'CAIXA PARCIAL'}</div><hr>` +
+    L('Aberto', `${dataCurta(cx.data)} ${horaDe(cx.abertoEm)}`) + L('Por', esc(cx.responsavel)) +
+    (fechado ? L('Fechado', `${dataCurta(cx.fechadoEm.slice(0, 10))} ${horaDe(cx.fechadoEm)}`) + L('Por', esc(cx.responsavelFechamento || '')) : L('Impresso', horaDe(new Date().toISOString()))) + '<hr>' +
+    L('Troco inicial', brl(cx.trocoInicial)) + L('Reforços', brl(somaMov(cx, 'Reforço'))) + L('Sangrias', '- ' + brl(somaMov(cx, 'Sangria'))) +
+    L('Vendido', brl(fechado ? cx.vendido : soma(vendasDoCaixa(cx), v => v.valor))) + '<hr>' +
+    linhas.map(l => fechado
+      ? `<b>${esc(l.forma)}</b>` + L('&nbsp;Esperado', brl(l.esperado)) + L('&nbsp;Contado', brl((cx.contado || {})[l.forma])) + L('&nbsp;Diferença', brl(diferencaForma(cx, l.forma)))
+      : L(esc(l.forma), brl(l.esperado))).join('') +
+    (fechado ? `<hr><div class="l grande"><span>RESULTADO</span><span>${brl(diferencaCaixa(cx))}</span></div>` : '') +
+    (cx.obs ? `<hr><b>OBS:</b> ${esc(cx.obs)}` : '') + '<hr><br><br>______________________<br>Assinatura';
+}
+// Janela com conteúdo próprio (sangria, fechamento...). "acao" devolve um texto de erro ou nada.
+function janelaPersonalizada(titulo, corpoHTML, textoOk, acao) {
+  janela.classList.remove('confirmacao');
+  document.getElementById('janelaTitulo').textContent = titulo;
+  document.getElementById('janelaCorpo').innerHTML = corpoHTML;
+  document.getElementById('janelaErro').textContent = '';
+  document.getElementById('janelaOk').textContent = textoOk;
+  aoConfirmarJanela = acao;
+  janela.showModal();
+  const primeiro = janela.querySelector('.janela-corpo input, .janela-corpo textarea');
+  if (primeiro) primeiro.focus();
+}
+const valorCampo = id => { const el = document.getElementById(id); return el && el.value !== '' ? arred(Number(el.value)) : NaN; };
 function botoesPedidoHTML(p) {
   const prox = proximaEtapa(p), ant = etapaAnterior(p);
   const larg = 'style="width:100%;justify-content:center;margin-top:8px"';
@@ -1455,7 +1625,7 @@ const canalDoPedido = p => ({ Balcão: 'Balcão', Delivery: 'Delivery próprio',
 function finalizarPedido(p) {
   desfazerFinalizacao(p); // nunca lança duas vezes
   p.vendaIds = (p.pagamentos || []).filter(x => Number(x.valor) > 0).map(x => {
-    const v = { id: novoId(), criadoEm: new Date().toISOString(), data: p.data, valor: arred(Number(x.valor)), canal: canalDoPedido(p), forma: x.forma, obs: `Pedido nº ${p.numero} · ${nomeDoPedido(p)}`, pedidoId: p.id };
+    const v = { id: novoId(), criadoEm: new Date().toISOString(), data: p.data, valor: arred(Number(x.valor)), canal: canalDoPedido(p), forma: x.forma, obs: `Pedido nº ${p.numero} · ${nomeDoPedido(p)}`, pedidoId: p.id, caixaId: (caixaAberto() || {}).id || '' };
     db.vendas.push(v);
     sincronizarRecebivel(v);
     return v.id;
@@ -1589,6 +1759,7 @@ function confirmarRascunho() {
       return 'Esse pedido não pode mais ser editado (foi finalizado, cancelado ou apagado). A edição foi descartada.';
     }
   }
+  if (!r.editandoId && precisaAbrirCaixa()) return MSG_CAIXA_FECHADO;
   if (!r.itens.length) return 'Coloque pelo menos um item no pedido.';
   if (r.itens.some(i => !(Number(i.qtd) > 0))) return 'Há item com quantidade inválida.';
   for (const k of ['desconto', 'acrescimo', 'trocoPara', 'valor2', 'taxaEntrega']) if (!(Number(r[k] || 0) >= 0)) return 'Os valores não podem ser negativos.';
@@ -1865,6 +2036,7 @@ function calcularAcertos(de, ate) {
   }).sort((a, b) => b.entregas - a.entregas || a.pessoa.nome.localeCompare(b.pessoa.nome));
 }
 function antesDeAvancar(p, prox) {
+  if (prox === 'Finalizado' && precisaAbrirCaixa()) return MSG_CAIXA_FECHADO;
   if (prox === 'Saiu para entrega' && !p.entregadorId) return `Escolha o entregador do pedido nº ${p.numero} no painel ao lado.`;
   return '';
 }
@@ -1980,6 +2152,7 @@ const ACOES = {
   voltarPedido: el => {
     const p = buscarPor('pedidos', el.dataset.id); if (!p) return;
     const ant = etapaAnterior(p); if (!ant) return;
+    if (p.status === 'Finalizado' && pedidoEmCaixaFechado(p)) return avisar(`O caixa em que o pedido nº ${p.numero} foi finalizado já foi fechado. Reabra esse caixa para desfazer.`, true);
     const fazer = () => { mudarEtapa(p, ant); salvar(); renderizar(); avisar(`Pedido nº ${p.numero} voltou para "${ant}".`); };
     if (p.status === 'Finalizado') confirmar('Desfazer finalização?', `O pedido nº ${p.numero} volta para o quadro e o lançamento dele sai do Faturamento.`, 'Sim, desfazer', fazer);
     else fazer();
@@ -2037,6 +2210,66 @@ const ACOES = {
       salvar(); renderizar(); avisar('Acerto desfeito.');
     });
   },
+  abrirCaixa: () => {
+    if (caixaAberto()) return irPara('caixa');
+    const ult = [...db.caixas].sort((a, b) => b.abertoEm.localeCompare(a.abertoEm))[0];
+    abrirFormulario('caixas', null, { responsavel: ult ? ult.responsavel : '' }, cx => { estado.selecionado = null; avisar(`Caixa aberto com ${brl(cx.trocoInicial)} de troco.`); });
+  },
+  movCaixa: el => {
+    const cx = caixaAberto(); if (!cx) return avisar(MSG_CAIXA_FECHADO, true);
+    const tipo = el.dataset.tipo, sangria = tipo === 'Sangria';
+    const din = esperadoCaixa(cx).find(l => l.forma === nomeDinheiro());
+    janelaPersonalizada(sangria ? 'Sangria (retirar dinheiro do caixa)' : 'Reforço (colocar troco no caixa)',
+      `<div class="grade-2">
+        <div class="campo"><label for="movValor">Valor (R$) <span class="obrig">*</span></label><input id="movValor" type="number" min="0.01" step="0.01"></div>
+        <div class="campo"><label for="movMotivo">Motivo <span class="obrig">*</span></label><input id="movMotivo" type="text" placeholder="${sangria ? 'Ex.: depósito, pagamento do gás, acerto do entregador' : 'Ex.: troco extra'}"></div>
+      </div>${sangria && din && !db.config.fechamentoCego ? `<p class="ajuda" style="margin:6px 0 0">Dinheiro esperado na gaveta agora: <b>${brl(din.esperado)}</b>.</p>` : ''}`,
+      sangria ? 'Registrar sangria' : 'Registrar reforço', () => {
+        const valor = valorCampo('movValor'), motivo = document.getElementById('movMotivo').value.trim();
+        if (!(valor > 0)) return 'Digite um valor maior que zero.';
+        if (!motivo) return 'Escreva o motivo.';
+        if (sangria && din && valor > din.esperado + 0.005) return `Não há ${brl(valor)} em dinheiro no caixa (esperado: ${brl(din.esperado)}).`;
+        cx.movimentos.push({ id: novoId(), tipo, valor, motivo, em: new Date().toISOString() });
+        salvar(); renderizar(); avisar(`${tipo} de ${brl(valor)} registrada.`);
+      });
+  },
+  fecharCaixa: () => {
+    const cx = caixaAberto(); if (!cx) return;
+    const linhas = esperadoCaixa(cx), cego = !!db.config.fechamentoCego;
+    const abertos = db.pedidos.filter(pedidoAberto).length;
+    janelaPersonalizada('Fechar caixa',
+      (abertos ? `<p class="nota alerta" style="margin-bottom:12px">⚠ Há <b>${abertos} pedido(s)</b> no quadro ainda não finalizados. Eles entram no próximo caixa quando forem finalizados.</p>` : '') +
+      `<p style="margin:0 0 10px;font-size:13px;color:var(--tinta-2)">${cego ? 'Conte o que tem em cada forma e digite abaixo. O sistema mostra a diferença depois de fechar.' : 'Conte o que tem em cada forma e digite abaixo. O valor esperado aparece ao lado.'}</p>
+      <div class="grade-2">${linhas.map((l, i) => `<div class="campo"><label for="cont-${i}">${esc(l.forma)} <span class="obrig">*</span>${cego ? '' : ` <small style="font-weight:400">esperado ${brl(l.esperado)}</small>`}</label><input id="cont-${i}" type="number" min="0" step="0.01"></div>`).join('')}</div>
+      <div class="grade-2">
+        <div class="campo"><label for="cxResp">Quem está fechando <span class="obrig">*</span></label><input id="cxResp" type="text" value="${esc(cx.responsavel)}"></div>
+        <div class="campo"><label for="cxObs">Observação</label><input id="cxObs" type="text" placeholder="Ex.: faltou R$ 10 do troco"></div>
+      </div>`,
+      'Fechar caixa', () => {
+        const contado = {}, esperado = {};
+        for (const [i, l] of linhas.entries()) {
+          const v = valorCampo('cont-' + i);
+          if (!Number.isFinite(v) || v < 0) { document.getElementById('cont-' + i).focus(); return `Digite o valor contado em "${l.forma}" (0 se não tiver nada).`; }
+          contado[l.forma] = v; esperado[l.forma] = l.esperado;
+        }
+        const resp = document.getElementById('cxResp').value.trim();
+        if (!resp) return 'Escreva quem está fechando o caixa.';
+        Object.assign(cx, { contado, esperado, vendido: arred(soma(vendasDoCaixa(cx), v => v.valor)), fechadoEm: new Date().toISOString(), responsavelFechamento: resp, obs: document.getElementById('cxObs').value.trim() });
+        estado.selecionado = { tipo: 'caixas', id: cx.id };
+        salvar(); renderizar();
+        const d = diferencaCaixa(cx);
+        avisar('Caixa fechado. ' + txtDiferenca(d) + '.', d < -0.005);
+      });
+  },
+  reabrirCaixa: el => {
+    const cx = buscarPor('caixas', el.dataset.id); if (!cx || !cx.fechadoEm) return;
+    if (caixaAberto()) return avisar('Já existe um caixa aberto. Feche-o antes de reabrir outro.', true);
+    confirmar('Reabrir caixa?', `O caixa de ${dataBR(cx.data)} volta a ficar aberto e a conferência feita no fechamento é descartada.`, 'Reabrir', () => {
+      cx.fechadoEm = ''; cx.contado = {}; cx.esperado = {}; cx.responsavelFechamento = '';
+      estado.selecionado = null; salvar(); renderizar(); avisar('Caixa reaberto.');
+    });
+  },
+  imprimirCaixa: el => { const cx = buscarPor('caixas', el.dataset.id); if (cx) imprimir(caixaHTML(cx)); },
   imprimirPedido: el => { const p = buscarPor('pedidos', el.dataset.id); if (p) imprimir(comandaHTML(p, el.dataset.via)); },
   verCarrinho: () => document.getElementById('detalhes').scrollIntoView({ behavior: 'smooth' }),
   fecharJanela: () => { aoConfirmarJanela = null; janela.close(); },
@@ -2054,7 +2287,7 @@ const ACOES = {
   exemplo: () => confirmar('Recarregar exemplo?', 'Isso <b>substitui todos os dados atuais</b> pelos dados de exemplo. Baixe uma cópia antes se precisar.', 'Recarregar', () => {
     db = dadosDeExemplo(); salvar(); irPara('painel'); avisar('Dados de exemplo carregados.');
   }),
-  apagarTudo: () => confirmar('Apagar tudo?', 'Todos os clientes, reservas, pedidos, estoque, equipe e lançamentos serão apagados <b>deste navegador</b>. As configurações, os bairros e as formas de pagamento são mantidos.', 'Apagar tudo', () => {
+  apagarTudo: () => confirmar('Apagar tudo?', 'Todos os clientes, reservas, pedidos, caixas, estoque, equipe e lançamentos serão apagados <b>deste navegador</b>. As configurações, os bairros e as formas de pagamento são mantidos.', 'Apagar tudo', () => {
     const cfg = db.config, bairros = db.bairros, formas = db.formas; db = bancoVazio(); db.config = cfg; db.bairros = bairros; db.formas = formas;
     db.config.proximoNumero = 1; db.config.dataNumero = ''; estado.rascunho = null; estado.selecionado = null; salvar(); irPara('painel'); avisar('Dados apagados.');
   })
@@ -2165,10 +2398,11 @@ function validarCopia(d) {
       Array.isArray(x.itens) && x.itens.every(i => i && typeof i === 'object' && typeof i.nome === 'string' && ehNum(i.preco) && ehNum(i.qtd)) &&
       Array.isArray(x.pagamentos || []) && (x.pagamentos || []).every(pg => pg && typeof pg.forma === 'string' && ehNum(pg.valor)),
     acertos: x => x.entregadorId && ehNum(x.total),
-    formas: x => typeof x.nome === 'string' && x.nome && Array.isArray(x.usos || []) && ehNum(x.prazo || 0) && ehNum(x.taxa || 0)
+    formas: x => typeof x.nome === 'string' && x.nome && Array.isArray(x.usos || []) && ehNum(x.prazo || 0) && ehNum(x.taxa || 0),
+    caixas: x => ehData(x.data) && typeof x.abertoEm === 'string' && ehNum(x.trocoInicial) && Array.isArray(x.movimentos || [])
   };
   for (const [lista, ok] of Object.entries(regras)) {
-    if (d[lista] === undefined && ['bairros', 'pedidos', 'acertos', 'formas'].includes(lista)) continue; // cópias antigas não têm
+    if (d[lista] === undefined && ['bairros', 'pedidos', 'acertos', 'formas', 'caixas'].includes(lista)) continue; // cópias antigas não têm
     if (!Array.isArray(d[lista])) throw new Error(`a lista "${lista}" está com formato inválido`);
     const i = d[lista].findIndex(x => !x || typeof x !== 'object' || !x.id || !ok(x));
     if (i >= 0) throw new Error(`registro ${i + 1} de "${lista}" está incompleto ou com data/valor inválido`);
@@ -2339,6 +2573,7 @@ function dadosDeExemplo() {
   const db0 = db; db = d;
   d.pedidos.filter(p => p.status === 'Finalizado').forEach(p => finalizarPedido(p));
   d.vendas.forEach(sincronizarRecebivel);
+  caixasDeExemplo(d, eq);
   db = db0;
   // O que já passou da data é considerado recebido, menos dois atrasados de propósito.
   let atrasadosDeProposito = 0;
@@ -2352,6 +2587,30 @@ function dadosDeExemplo() {
   d.recebiveis = d.recebiveis.filter(r => !r.recebido || r.dataPrevista >= somaDias(h, -120));
   void prazos; void taxas;
   return d;
+}
+
+// Caixas dos últimos dias (fechados, alguns com diferença, como acontece na vida real) e o de hoje aberto.
+function caixasDeExemplo(d, eq) {
+  const h = hoje(), quem = [eq[0].nome, eq[1].nome];
+  const hora = (dia, hh, mm) => { const x = deISO(dia); x.setHours(hh, mm, 0, 0); return x.toISOString(); };
+  const difs = [0, -12.5, 0, 4, -112.59, 0, -3.2, 0, 0];
+  let k = 0;
+  for (let i = 9; i >= 0; i--) {
+    const dia = somaDias(h, -i);
+    if (deISO(dia).getDay() === 1) continue; // segunda: fechado
+    const cx = { id: novoId(), criadoEm: hora(dia, 11, 0), data: dia, abertoEm: hora(dia, 11, 0), responsavel: quem[k % 2], trocoInicial: 100, movimentos: [], fechadoEm: '' };
+    if (k % 3 === 1) cx.movimentos.push({ id: novoId(), tipo: 'Sangria', valor: 150, motivo: 'Pagamento do gás', em: hora(dia, 15, 20) });
+    if (k % 4 === 2) cx.movimentos.push({ id: novoId(), tipo: 'Reforço', valor: 50, motivo: 'Troco extra', em: hora(dia, 19, 5) });
+    d.caixas.push(cx);
+    d.vendas.filter(v => v.data === dia).forEach(v => { v.caixaId = cx.id; });
+    if (i > 0) {
+      const linhas = esperadoCaixa(cx), dif = difs[k % difs.length];
+      cx.esperado = {}; cx.contado = {};
+      linhas.forEach(l => { cx.esperado[l.forma] = l.esperado; cx.contado[l.forma] = arred(l.esperado + (l.forma === nomeDinheiro() ? dif : 0)); });
+      Object.assign(cx, { vendido: arred(soma(vendasDoCaixa(cx), v => v.valor)), fechadoEm: hora(dia, 23, 40), responsavelFechamento: quem[k % 2], obs: dif < -50 ? 'Diferença grande: conferir comandas do salão.' : '' });
+    }
+    k++;
+  }
 }
 
 // Pedidos de exemplo: alguns no quadro agora e outros já encerrados nos últimos dias.
