@@ -227,7 +227,8 @@ const CONFIG_PADRAO = {
   // Caixa do dia: cada restaurante escolhe se é obrigatório abrir o caixa para lançar pedidos.
   caixaObrigatorio: true,
   trocoInicial: 100,       // valor sugerido de troco ao abrir o caixa (R$)
-  fechamentoCego: false    // true = quem fecha conta o dinheiro sem ver o valor esperado
+  fechamentoCego: false,   // true = quem fecha conta o dinheiro sem ver o valor esperado
+  imprimirPorSetor: true   // comanda de preparo: uma por setor (Cozinha, Bar...) ou tudo junto
 };
 
 /* ---------- 4. Banco de dados no navegador ---------- */
@@ -1482,6 +1483,11 @@ const PAGINAS = {
           <label class="check-linha"><input type="checkbox" data-config-check="fechamentoCego" ${c.fechamentoCego ? 'checked' : ''}> Fechamento às cegas (quem fecha não vê o valor esperado)</label>
           ${campo('trocoInicial', 'Troco inicial sugerido (R$)', c.trocoInicial)}
         </div>
+        <div class="caixa"><h3>Impressão</h3>
+          <label class="check-linha" style="margin-top:0"><input type="checkbox" data-config-check="imprimirPorSetor" ${c.imprimirPorSetor ? 'checked' : ''}> Uma comanda de preparo por setor (ex.: Cozinha e Bar em papéis separados)</label>
+          <label class="check-linha"><input type="checkbox" data-config-check="imprimirAoConfirmar" ${c.imprimirAoConfirmar ? 'checked' : ''}> Imprimir a comanda de preparo ao confirmar o pedido</label>
+          <p style="margin:10px 0 0;color:var(--tinta-2);font-size:13px">O setor de cada prato vem da categoria dele (<button class="link" data-acao="ir" data-pagina="categorias">Categorias</button>).</p>
+        </div>
         <div class="caixa"><h3>Meta</h3>
           ${campo('metaMensal', 'Meta de faturamento mensal (R$)', c.metaMensal)}
         </div>
@@ -1700,14 +1706,28 @@ function entregaPedidoHTML(p) {
   return html;
 }
 // Impressão: monta a comanda numa área escondida e chama a impressão do navegador.
-function comandaHTML(p, via) {
+// Setor de preparo do item: vem da categoria atual do prato (o combo pode ir para vários setores).
+function setoresDoItem(i) {
+  if (Array.isArray(i.setores) && i.setores.length) return i.setores;
+  const prato = i.pratoId && buscarPor('cardapio', i.pratoId);
+  return [prato ? setorCat(prato.categoria) : i.setor || 'Cozinha'];
+}
+const setoresDoPedido = p => [...new Set((p.itens || []).flatMap(setoresDoItem))];
+// Comandas de preparo: uma por setor (ou uma só, se a configuração mandar tudo junto).
+function comandasPreparo(p) {
+  const setores = setoresDoPedido(p);
+  if (!db.config.imprimirPorSetor || setores.length <= 1) return [comandaHTML(p, 'cozinha', setores.length === 1 ? setores[0] : '')];
+  return setores.map(st => comandaHTML(p, 'cozinha', st));
+}
+function comandaHTML(p, via, setor = '') {
   const c = p.clienteId && buscarPor('clientes', p.clienteId), e = p.endereco || {};
   const L = (a, b = '') => `<div class="l"><span>${a}</span><span>${b}</span></div>`;
-  const cab = `<div class="c"><b>DI ITÁLIA</b><br>${via === 'cozinha' ? 'COMANDA DA COZINHA' : p.tipo === 'Delivery' ? 'VIA DO ENTREGADOR' : 'VIA DO CLIENTE'}</div>
+  const cab = `<div class="c"><b>DI ITÁLIA</b><br>${via === 'cozinha' ? 'COMANDA · ' + esc((setor || 'PREPARO').toUpperCase()) : p.tipo === 'Delivery' ? 'VIA DO ENTREGADOR' : 'VIA DO CLIENTE'}</div>
     <div class="grande">PEDIDO Nº ${p.numero}</div>
     ${L(esc(p.tipo.toUpperCase()), `${dataCurta(p.data)} ${horaDe(p.criadoEm)}`)}${pedidoAberto(p) ? L('Previsto', horaDe(p.prometidoPara)) : ''}<hr>`;
   if (via === 'cozinha') {
-    return cab + (p.itens || []).map(i => `<div class="item"><b>${num(i.qtd)}x ${esc(i.nome)}</b>${detalheItemLinhas(i).map(l => `<br>&nbsp;&nbsp;${esc(l)}`).join('')}${i.obs ? `<br>&nbsp;&nbsp;» ${esc(i.obs)}` : ''}</div>`).join('') +
+    const itens = (p.itens || []).filter(i => !setor || !db.config.imprimirPorSetor || setoresDoItem(i).includes(setor));
+    return cab + itens.map(i => `<div class="item"><b>${num(i.qtd)}x ${esc(i.nome)}</b>${detalheItemLinhas(i).map(l => `<br>&nbsp;&nbsp;${esc(l)}`).join('')}${i.obs ? `<br>&nbsp;&nbsp;» ${esc(i.obs)}` : ''}</div>`).join('') +
       (p.obs ? `<hr><b>OBS:</b> ${esc(p.obs)}` : '') + `<hr><div class="c">${esc(nomeDoPedido(p))}</div>`;
   }
   const dinheiro = somaDinheiro(p.pagamentos);
@@ -1723,7 +1743,8 @@ function comandaHTML(p, via) {
     '<hr><div class="c">Grazie e buon appetito!</div>';
 }
 function imprimir(html) {
-  document.getElementById('impressao').innerHTML = `<div class="comanda">${html}</div>`;
+  // Vários papéis (ex.: uma comanda por setor): cada um sai numa folha.
+  document.getElementById('impressao').innerHTML = (Array.isArray(html) ? html : [html]).map(h => `<div class="comanda">${h}</div>`).join('');
   window.print();
 }
 // Fechamento (ou parcial) do caixa no mesmo papel de 72 mm da comanda.
@@ -1764,9 +1785,10 @@ function botoesPedidoHTML(p) {
     ${p.status === 'Cancelado' ? `<button class="btn-sec" ${larg} data-acao="voltarPedido" data-id="${p.id}">Reabrir pedido</button>` : ant ? `<button class="btn-sec" ${larg} data-acao="voltarPedido" data-id="${p.id}">← Voltar para "${ant}"</button>` : ''}
     ${pedidoAberto(p) ? `<button class="btn-sec" ${larg} data-acao="editarPedido" data-id="${p.id}">Editar itens e pagamento</button>` : ''}
     <div class="grade-2" style="margin-top:8px">
-      <button class="btn-sec" style="justify-content:center" data-acao="imprimirPedido" data-via="cozinha" data-id="${p.id}">🖨 Cozinha</button>
+      <button class="btn-sec" style="justify-content:center" data-acao="imprimirPedido" data-via="cozinha" data-id="${p.id}" title="Comanda de preparo${setoresDoPedido(p).length > 1 && db.config.imprimirPorSetor ? ': uma por setor' : ''}">🖨 ${setoresDoPedido(p).length === 1 ? esc(setoresDoPedido(p)[0]) : 'Preparo'}</button>
       <button class="btn-sec" style="justify-content:center" data-acao="imprimirPedido" data-via="conta" data-id="${p.id}">🖨 ${p.tipo === 'Delivery' ? 'Entregador' : 'Cliente'}</button>
     </div>
+    ${setoresDoPedido(p).length > 1 && db.config.imprimirPorSetor ? `<div class="setores-impressao">Só um setor: ${setoresDoPedido(p).map(st => `<button class="link" data-acao="imprimirPedido" data-via="cozinha" data-setor="${esc(st)}" data-id="${p.id}">${esc(st)}</button>`).join(' · ')}</div>` : ''}
     ${podeCancelar(p) ? `<button class="btn-sec" ${larg} style="width:100%;justify-content:center;margin-top:8px;color:var(--vermelho)" data-acao="cancelarPedido" data-id="${p.id}">✕ Cancelar pedido</button>` : ''}
   </div>`;
 }
@@ -1948,7 +1970,7 @@ function carrinhoHTML(r) {
         ${campo('Observação do pedido', `<textarea data-rasc="obs" rows="2" placeholder="Ex.: entregar no portão de trás">${esc(r.obs)}</textarea>`, 'largo')}
       </div>
       <div class="resumo-linhas" id="carrinhoTotais">${totaisCarrinhoHTML(r)}</div>
-      ${r.editandoId ? '' : `<label class="check-linha"><input type="checkbox" data-config-check="imprimirAoConfirmar" ${db.config.imprimirAoConfirmar ? 'checked' : ''}> Imprimir a comanda da cozinha ao confirmar</label>`}
+      ${r.editandoId ? '' : `<label class="check-linha"><input type="checkbox" data-config-check="imprimirAoConfirmar" ${db.config.imprimirAoConfirmar ? 'checked' : ''}> Imprimir a comanda de preparo ao confirmar</label>`}
       <button class="btn-pri" data-acao="confirmarPedido">${r.editandoId ? 'Salvar alterações' : 'Confirmar pedido'}</button>
     </div>`;
 }
@@ -2066,7 +2088,7 @@ function confirmarRascunho() {
   aposConfirmarRascunho(r, p);
   salvar();
   const editou = !!r.editandoId;
-  if (!editou && db.config.imprimirAoConfirmar) setTimeout(() => imprimir(comandaHTML(p, 'cozinha')), 50);
+  if (!editou && db.config.imprimirAoConfirmar) setTimeout(() => imprimir(comandasPreparo(p)), 50);
   estado.rascunho = novoRascunho(r.tipo);
   estado.selecionado = { tipo: 'pedidos', id: p.id };
   irPara('pedidos');
@@ -2584,7 +2606,11 @@ const ACOES = {
     });
   },
   imprimirCaixa: el => { const cx = buscarPor('caixas', el.dataset.id); if (cx) imprimir(caixaHTML(cx)); },
-  imprimirPedido: el => { const p = buscarPor('pedidos', el.dataset.id); if (p) imprimir(comandaHTML(p, el.dataset.via)); },
+  imprimirPedido: el => {
+    const p = buscarPor('pedidos', el.dataset.id); if (!p) return;
+    if (el.dataset.via === 'cozinha') imprimir(el.dataset.setor ? [comandaHTML(p, 'cozinha', el.dataset.setor)] : comandasPreparo(p));
+    else imprimir(comandaHTML(p, el.dataset.via));
+  },
   verCarrinho: () => document.getElementById('detalhes').scrollIntoView({ behavior: 'smooth' }),
   fecharJanela: () => { aoConfirmarJanela = null; montador = null; janela.close(); },
   exportar: () => { baixarJSON(db, `crm-di-italia-${hoje()}.json`); avisar('Cópia baixada.'); },
