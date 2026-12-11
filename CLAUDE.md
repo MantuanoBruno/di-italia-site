@@ -93,6 +93,8 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
   categoria com o mesmo tamanho), `regraSabores` ('media' ou 'maior'), `grupoIds`, ou `tipoProduto: 'Combo'`
   com `etapas` [{nome, categoria, min, max}]. No Novo pedido, `abrirMontador()` monta o item; o item guarda
   `tamanho`, `sabores`, `opcoes` e `combo` (texto pronto em `detalheItemLinhas()`).
+  Categorias e Complementos ficam em abas dentro do Cardápio (`abasCardapio()`), fora do menu.
+  A categoria também pode ter `grupoIds`: `gruposDe(p)` junta os da categoria + os do prato.
 - Testar: abrir `crm/index.html` no navegador (computador e celular, onde as tabelas viram cartões).
 - No Netlify, o CRM fica em `/crm/` (marcado `noindex`). Não há login: quem tiver o link vê a tela,
   mas os dados de cada navegador não saem dele.
