@@ -63,8 +63,11 @@
   }
   iniciarCRM();
   if (typeof atualizarMarca === 'function') atualizarMarca();
+  if (window.atualizarCartaoPerfil) atualizarCartaoPerfil();
   Nuvem.mostrarStatus();
   mostrar();
+  // Modo balcão (js/acessos.js): pede o PIN de quem vai usar este computador.
+  if (window.Balcao && Balcao.ligado()) { Balcao.vigiar(); Balcao.pedirPin(); }
 
   /* ---------- Primeira vez: o banco do restaurante está vazio ---------- */
   async function primeiraVez(quem) {

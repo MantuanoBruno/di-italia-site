@@ -1,0 +1,354 @@
+/* =====================================================================
+   acessos.js  ·  Papéis, tela "Equipe e acessos" e modo balcão (PIN)
+   ---------------------------------------------------------------------
+   Carregado depois do app.js. Acrescenta ao CRM:
+
+   1. PERMISSÕES POR PAPEL: cada papel vê só algumas telas (lista PAGINAS_DO_PAPEL).
+      O menu, a busca rápida (Ctrl K) e a navegação respeitam essa lista.
+      Atenção: isto organiza a TELA. A proteção de verdade dos dados fica no
+      banco (supabase/02-seguranca.sql), que recusa o que o papel não pode.
+
+   2. TELA "EQUIPE E ACESSOS" (#acessos): quem tem acesso, com qual papel,
+      quem tem PIN, e o entregador ligado ao cadastro da Equipe.
+
+   3. MODO BALCÃO: um computador da loja fica conectado com uma conta, e cada
+      pessoa toca no nome e digita o PIN ("Quem vai usar agora?").
+      É ligado por aparelho (dono ou gerente), em Equipe e acessos.
+      No celular, cada pessoa entra com o próprio login.
+   ===================================================================== */
+(function () {
+  const NOMES_PAPEL = (window.Sessao && Sessao.NOMES_PAPEL) || {};
+  const TODAS = '*';
+  // Telas que cada papel pode abrir. Para mudar, edite esta lista.
+  const PAGINAS_DO_PAPEL = {
+    dono: TODAS,
+    gerente: ['painel', 'pedidos', 'novoPedido', 'bairros', 'acerto', 'canais', 'cupons', 'relPedidos', 'clientes', 'reservas',
+      'cardapio', 'categorias', 'complementos', 'estoque', 'equipe', 'faltas', 'caixa', 'faturamento', 'recebiveis', 'formas',
+      'configuracoes', 'acessos'],
+    caixa: ['pedidos', 'novoPedido', 'caixa', 'clientes', 'reservas', 'acerto'],
+    atendente: ['pedidos', 'novoPedido', 'clientes', 'reservas'],
+    cozinha: ['pedidos', 'estoque'],
+    entregador: ['pedidos']
+  };
+
+  // Quem está usando agora: a pessoa do PIN (modo balcão) ou a do login.
+  // Sem login (modo antigo, só neste navegador), tudo liberado.
+  window.papelAtual = function () {
+    const o = window.operadorAtual || window.usuarioAtual;
+    return o ? o.papel : 'dono';
+  };
+  window.paginaPermitida = function (pagina) {
+    const lista = PAGINAS_DO_PAPEL[papelAtual()];
+    return lista === TODAS || (Array.isArray(lista) && lista.includes(pagina));
+  };
+  const primeiraPermitida = () => {
+    const lista = PAGINAS_DO_PAPEL[papelAtual()];
+    return lista === TODAS ? 'painel' : (lista && lista[0]) || 'pedidos';
+  };
+
+  /* ---------- 1. Menu, navegação e busca respeitam o papel ---------- */
+  // Nova tela no menu, logo depois de "Faltas e atrasos".
+  const iFaltas = MENU.findIndex(m => m[0] === 'faltas');
+  MENU.splice(iFaltas + 1, 0, ['acessos', 'Equipe e acessos', 'equipe']);
+
+  const irParaOriginal = irPara;
+  irPara = function (pagina) {
+    if (!PAGINAS[pagina]) pagina = 'painel';
+    if (!paginaPermitida(pagina)) pagina = primeiraPermitida();
+    return irParaOriginal(pagina);
+  };
+
+  const desenharMenuOriginal = desenharMenu;
+  desenharMenu = function () {
+    desenharMenuOriginal();
+    const menu = document.getElementById('menu');
+    menu.querySelectorAll('button[data-pagina]').forEach(b => { if (!paginaPermitida(b.dataset.pagina)) b.remove(); });
+    // Some com os títulos de grupo que ficaram sem nenhuma tela.
+    menu.querySelectorAll('.grupo').forEach(g => {
+      const prox = g.nextElementSibling;
+      if (!prox || prox.classList.contains('grupo')) g.remove();
+    });
+    const cfg = document.querySelector('.cartao-perfil [data-pagina="configuracoes"]');
+    if (cfg) cfg.hidden = !paginaPermitida('configuracoes');
+  };
+
+  // O painel da direita, sem nada selecionado, mostra valores a receber: só para quem vê o financeiro.
+  const desenharDetalhesOriginal = desenharDetalhes;
+  desenharDetalhes = function () {
+    desenharDetalhesOriginal();
+    if (estado.pagina !== 'novoPedido' && !estado.selecionado && !paginaPermitida('recebiveis')) {
+      document.getElementById('detalhes').innerHTML = `<h2 style="font-size:28px;margin:4px 0 12px">Detalhes</h2>
+        <p style="color:var(--tinta-2)">Clique num pedido ou cliente para ver os detalhes aqui.</p>`;
+    }
+  };
+
+  const resultadosPaletaOriginal = resultadosPaleta;
+  resultadosPaleta = q => resultadosPaletaOriginal(q).filter(r => !r.pagina || paginaPermitida(r.pagina));
+
+  // Depois de trocar de pessoa (PIN) ou de papel: redesenha e sai da tela proibida.
+  window.aplicarPapel = function () {
+    if (typeof crmIniciado !== 'undefined' && !crmIniciado) return;
+    irPara(paginaPermitida(estado.pagina) ? estado.pagina : primeiraPermitida());
+    atualizarCartao();
+  };
+
+  /* ---------- 2. Tela "Equipe e acessos" ---------- */
+  const A = { lista: null, carregando: false, erro: '' };
+  const empresaId = () => (window.usuarioAtual && usuarioAtual.empresaId) || null;
+  const ehDono = () => window.usuarioAtual && usuarioAtual.papel === 'dono';
+  const podeBalcao = () => window.usuarioAtual && ['dono', 'gerente'].includes(usuarioAtual.papel) &&
+    (!window.operadorAtual || ['dono', 'gerente'].includes(operadorAtual.papel));
+
+  async function carregarEquipe() {
+    if (!empresaId() || A.carregando) return;
+    A.carregando = true;
+    const { data, error } = await Sessao.cliente.rpc('equipe_acessos', { e: empresaId() });
+    A.carregando = false;
+    if (error) { A.erro = Sessao.traduzirErro(error); A.lista = []; }
+    else { A.erro = ''; A.lista = data || []; }
+    if (estado.pagina === 'acessos') renderizar();
+  }
+  window.carregarEquipeAcessos = carregarEquipe;
+
+  const linhaTotal = (rot, v) => `<div><span>${rot}</span><span>${v}</span></div>`;
+  const nomeEquipe = id => { const p = (db.equipe || []).find(x => x.id === id); return p ? p.nome : ''; };
+  const opcoesPapel = atual => Object.keys(NOMES_PAPEL).map(k => `<option value="${k}" ${k === atual ? 'selected' : ''}>${NOMES_PAPEL[k]}</option>`).join('');
+  const opcoesEquipe = atual => `<option value="">— nenhum —</option>` + (db.equipe || []).map(p => `<option value="${esc(p.id)}" ${p.id === atual ? 'selected' : ''}>${esc(p.nome)}${p.cargo ? ' · ' + esc(p.cargo) : ''}</option>`).join('');
+
+  PAGINAS.acessos = function () {
+    if (!window.usuarioAtual) {
+      return tituloPagina('Equipe e acessos', 'Quem pode entrar no sistema e o que cada um vê.') +
+        `<div class="caixa"><p>Esta tela funciona com o login (banco online). Entre pelo endereço <b>/crm/</b> com o seu e-mail.</p></div>`;
+    }
+    if (A.lista === null) { carregarEquipe(); return tituloPagina('Equipe e acessos', 'Carregando...'); }
+    const dono = ehDono();
+    const linhas = A.lista.filter(m => !estado.busca || semAcento(m.nome).includes(semAcento(estado.busca))).map(m => `<tr class="${m.ativo ? '' : 'inativo'}">
+      <td><b>${esc(m.nome)}</b>${m.sou_eu ? ' <span class="tag ok">você</span>' : ''}<small>${m.papel === 'entregador' && m.equipe_id ? 'Cadastro: ' + esc(nomeEquipe(m.equipe_id) || '—') : ''}</small></td>
+      <td>${esc(NOMES_PAPEL[m.papel] || m.papel)}</td>
+      <td>${m.tem_login ? '✓ e-mail e senha' : '<span style="color:var(--tinta-3)">só PIN</span>'}</td>
+      <td>${m.tem_pin ? '✓ definido' : '<span style="color:var(--tinta-3)">—</span>'}</td>
+      <td><span class="tag ${m.ativo ? 'ok' : ''}">${m.ativo ? 'Ativo' : 'Desativado'}</span></td>
+      <td class="acoes">${dono || m.sou_eu ? `<button class="btn-ver" data-acao="acessoPin" data-id="${m.id}">PIN</button>` : ''}
+        ${dono ? `<button class="btn-ver" data-acao="acessoEditar" data-id="${m.id}">Editar</button>` : ''}</td></tr>`);
+    const balcao = Balcao.config();
+    return tituloPagina('Equipe e acessos', 'Quem pode entrar no sistema, com qual papel, e o PIN do balcão.',
+      dono ? `<button class="btn-pri" data-acao="acessoNovo">+ Adicionar pessoa</button>` : '') +
+      (A.erro ? `<div class="caixa" style="color:var(--vermelho)">${esc(A.erro)}</div>` : '') +
+      tabela(['Pessoa', 'Papel', 'Entra com', 'PIN', 'Situação', ''], linhas, 'Ninguém cadastrado ainda.') +
+      `<div class="config-grade" style="margin-top:18px">
+        <div class="caixa"><h3>Este computador · modo balcão</h3>
+          <p style="margin-top:0;color:var(--tinta-2);font-size:13px">Ligado: este aparelho fica conectado e, para usar, cada pessoa toca no nome e digita o PIN.
+          Bom para o computador do caixa e o da balança. No celular, deixe desligado (cada um usa o próprio login).</p>
+          ${podeBalcao() ? `<label class="chk"><input type="checkbox" id="balcaoLigar" ${balcao.ativo ? 'checked' : ''}> Usar PIN neste computador</label>
+          <div class="campo" style="margin-top:10px"><label for="balcaoMin">Pedir o PIN de novo depois de</label>
+            <select id="balcaoMin">${[[0, 'Nunca (só ao trocar de pessoa)'], [2, '2 minutos parado'], [5, '5 minutos parado'], [15, '15 minutos parado'], [30, '30 minutos parado']]
+              .map(([v, t]) => `<option value="${v}" ${Number(balcao.minutos) === v ? 'selected' : ''}>${t}</option>`).join('')}</select></div>`
+            : '<p>Só o dono ou o gerente liga e desliga o modo balcão.</p>'}
+        </div>
+        <div class="caixa"><h3>Como funcionam os papéis</h3>
+          <div class="resumo-linhas" style="border:0;margin:0;padding:0">
+            ${linhaTotal('Dono', 'tudo, inclusive financeiro e acessos')}
+            ${linhaTotal('Gerente', 'tudo, menos contas a pagar e DRE')}
+            ${linhaTotal('Caixa', 'pedidos, entregas, caixa, clientes')}
+            ${linhaTotal('Atendente (salão)', 'pedidos e clientes; cancelar pede a senha do gerente')}
+            ${linhaTotal('Cozinha', 'pedidos e estoque')}
+            ${linhaTotal('Entregador', 'só as entregas dele')}
+          </div>
+          <p style="color:var(--tinta-3);font-size:12px;margin-bottom:0">Convidar alguém por e-mail (para usar no celular) chega na próxima etapa.</p>
+        </div>
+      </div>`;
+  };
+
+  function formPessoa(m) {
+    return `<div class="campo"><label for="ac-nome">Nome <span class="obrig">*</span></label><input id="ac-nome" type="text" maxlength="60" value="${esc((m && m.nome) || '')}"></div>
+      <div class="campo"><label for="ac-papel">Papel</label><select id="ac-papel" ${m && m.sou_eu ? 'disabled' : ''}>${opcoesPapel((m && m.papel) || 'caixa')}</select></div>
+      <div class="campo"><label for="ac-equipe">Cadastro na Equipe (para entregador: liga às entregas dele)</label><select id="ac-equipe">${opcoesEquipe(m && m.equipe_id)}</select></div>
+      ${m ? `<label class="chk largo"><input type="checkbox" id="ac-ativo" ${m.ativo ? 'checked' : ''} ${m.sou_eu ? 'disabled' : ''}> Ativo (desmarque quando a pessoa sair da equipe)</label>`
+        : `<div class="campo"><label for="ac-pin">PIN (4 a 8 números)</label><input id="ac-pin" type="password" inputmode="numeric" maxlength="8" autocomplete="new-password"></div>`}`;
+  }
+  const valor = id => (document.getElementById(id) || {}).value || '';
+
+  Object.assign(ACOES, {
+    acessoNovo: () => janelaPersonalizada('Adicionar pessoa', formPessoa(null) +
+      '<p class="largo" style="color:var(--tinta-2);font-size:13px;margin:0">Esta pessoa entra só pelo PIN, no computador em modo balcão.</p>', 'Adicionar', () => {
+      const nome = valor('ac-nome').trim(), pin = valor('ac-pin');
+      if (!nome) return 'Digite o nome.';
+      if (pin && !/^\d{4,8}$/.test(pin)) return 'O PIN precisa ter de 4 a 8 números.';
+      (async () => {
+        const { data, error } = await Sessao.cliente.from('membros').insert({
+          empresa_id: empresaId(), nome, papel: valor('ac-papel'), equipe_id: valor('ac-equipe') || null, ativo: true
+        }).select('id').single();
+        if (error) return avisar('Não foi possível adicionar: ' + Sessao.traduzirErro(error), true);
+        if (pin) {
+          const r = await Sessao.cliente.rpc('definir_pin', { m: data.id, pin });
+          if (r.error) avisar('Pessoa criada, mas o PIN não foi salvo: ' + r.error.message, true);
+        }
+        avisar(`${nome} adicionado(a).`); A.lista = null; renderizar();
+      })();
+      return null;
+    }),
+
+    acessoEditar: el => {
+      const m = (A.lista || []).find(x => x.id === el.dataset.id); if (!m) return;
+      janelaPersonalizada('Editar ' + m.nome, formPessoa(m), 'Salvar', () => {
+        const nome = valor('ac-nome').trim();
+        if (!nome) return 'Digite o nome.';
+        const mudanca = { nome, equipe_id: valor('ac-equipe') || null };
+        if (!m.sou_eu) { mudanca.papel = valor('ac-papel'); mudanca.ativo = document.getElementById('ac-ativo').checked; }
+        (async () => {
+          const { error } = await Sessao.cliente.from('membros').update(mudanca).eq('id', m.id);
+          if (error) return avisar('Não foi possível salvar: ' + Sessao.traduzirErro(error), true);
+          avisar('Salvo.'); A.lista = null; renderizar();
+        })();
+        return null;
+      });
+    },
+
+    acessoPin: el => {
+      const m = (A.lista || []).find(x => x.id === el.dataset.id); if (!m) return;
+      janelaPersonalizada('PIN de ' + m.nome, `<div class="campo"><label for="ac-pin1">Novo PIN (4 a 8 números)</label><input id="ac-pin1" type="password" inputmode="numeric" maxlength="8" autocomplete="new-password"></div>
+        <div class="campo"><label for="ac-pin2">Repita o PIN</label><input id="ac-pin2" type="password" inputmode="numeric" maxlength="8" autocomplete="new-password"></div>
+        <p class="largo" style="color:var(--tinta-2);font-size:13px;margin:0">O PIN fica guardado embaralhado: nem o dono consegue ver, só trocar.</p>
+        ${m.tem_pin && ehDono() ? `<button type="button" class="link largo" data-acao="acessoTirarPin" data-id="${m.id}">Tirar o PIN desta pessoa</button>` : ''}`, 'Salvar PIN', () => {
+        const p1 = valor('ac-pin1'), p2 = valor('ac-pin2');
+        if (!/^\d{4,8}$/.test(p1)) return 'O PIN precisa ter de 4 a 8 números.';
+        if (p1 !== p2) return 'Os dois PINs estão diferentes.';
+        (async () => {
+          const { error } = await Sessao.cliente.rpc('definir_pin', { m: m.id, pin: p1 });
+          if (error) return avisar('Não foi possível salvar o PIN: ' + error.message, true);
+          avisar('PIN salvo.'); A.lista = null; renderizar();
+        })();
+        return null;
+      });
+    },
+
+    acessoTirarPin: el => {
+      janela.close();
+      (async () => {
+        const { error } = await Sessao.cliente.rpc('remover_pin', { m: el.dataset.id });
+        if (error) return avisar(error.message, true);
+        avisar('PIN removido.'); A.lista = null; renderizar();
+      })();
+    },
+
+    trocarPessoa: () => Balcao.pedirPin()
+  });
+  // Caixinha e lista do modo balcão (evento "change", porque o clique do app.js cancela o clique em caixinhas).
+  function balcaoLigar(el) {
+      const ligar = el.checked;
+      Balcao.salvarConfig({ ...Balcao.config(), ativo: ligar });
+      avisar(ligar ? 'Modo balcão ligado neste computador.' : 'Modo balcão desligado neste computador.');
+      if (ligar) Balcao.pedirPin();
+      else { window.operadorAtual = null; aplicarPapel(); }
+  }
+  document.addEventListener('change', e => {
+    if (e.target.id === 'balcaoLigar') balcaoLigar(e.target);
+    if (e.target.id === 'balcaoMin') { Balcao.salvarConfig({ ...Balcao.config(), minutos: Number(e.target.value) }); avisar('Salvo.'); }
+  });
+
+  /* ---------- 3. Modo balcão: "Quem vai usar agora?" ---------- */
+  const Balcao = window.Balcao = {
+    chave: () => 'crm-balcao-' + (empresaId() || ''),
+    config() { try { return JSON.parse(localStorage.getItem(this.chave()) || '{}'); } catch (e) { return {}; } },
+    salvarConfig(c) { localStorage.setItem(this.chave(), JSON.stringify(c)); },
+    ligado() { return !!(window.usuarioAtual && this.config().ativo); },
+
+    async pedirPin() {
+      if (!this.ligado()) return;
+      const { data, error } = await Sessao.cliente.rpc('equipe_acessos', { e: empresaId() });
+      const pessoas = (data || []).filter(m => m.ativo && m.tem_pin);
+      if (error || !pessoas.length) {
+        avisar(error ? 'Não foi possível carregar a equipe: ' + Sessao.traduzirErro(error)
+          : 'Modo balcão ligado, mas ninguém tem PIN ainda. Cadastre em Equipe e acessos.', true);
+        return;
+      }
+      let escolhido = null, digitado = '';
+      const el = document.createElement('div');
+      el.className = 'painel-entrada balcao';
+      el.innerHTML = `<div class="painel-entrada-caixa balcao-caixa">
+        <h2>Quem vai usar agora?</h2>
+        <div class="balcao-pessoas">${pessoas.map(p => `<button type="button" class="balcao-pessoa" data-id="${p.id}">
+          <span class="av">${esc(p.nome.charAt(0).toUpperCase())}</span>${esc(p.nome.split(' ')[0])}<small>${esc(NOMES_PAPEL[p.papel] || p.papel)}</small></button>`).join('')}</div>
+        <p class="balcao-pede" id="balcaoPede">Toque no seu nome</p>
+        <div class="balcao-bolas" id="balcaoBolas"></div>
+        <p class="balcao-erro" id="balcaoErro" role="alert"></p>
+        <div class="balcao-teclado">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '⌫', '0', 'OK'].map(t => `<button type="button" data-t="${t}">${t}</button>`).join('')}</div>
+      </div>`;
+      document.querySelectorAll('.painel-entrada.balcao').forEach(x => x.remove());
+      document.body.appendChild(el);
+      const bolas = () => { document.getElementById('balcaoBolas').innerHTML = Array.from({ length: Math.max(4, digitado.length) }, (_, i) => `<i class="${i < digitado.length ? 'ch' : ''}"></i>`).join(''); };
+      bolas();
+      const conferir = async () => {
+        if (!escolhido) { document.getElementById('balcaoErro').textContent = 'Toque no seu nome primeiro.'; return; }
+        if (digitado.length < 4) { document.getElementById('balcaoErro').textContent = 'O PIN tem pelo menos 4 números.'; return; }
+        const pin = digitado; digitado = ''; bolas();
+        const { data: r, error: e2 } = await Sessao.cliente.rpc('conferir_pin', { m: escolhido.id, pin });
+        if (e2 || !r || !r.ok) { document.getElementById('balcaoErro').textContent = e2 ? Sessao.traduzirErro(e2) : r.motivo; return; }
+        window.operadorAtual = { membroId: escolhido.id, nome: r.nome, papel: r.papel, nomePapel: NOMES_PAPEL[r.papel] || r.papel, equipeId: r.equipe_id };
+        el.remove();
+        Balcao.ultimoUso = Date.now();
+        aplicarPapel();
+        avisar(`Olá, ${r.nome.split(' ')[0]}!`);
+      };
+      el.addEventListener('click', e => {
+        const p = e.target.closest('.balcao-pessoa');
+        if (p) {
+          escolhido = pessoas.find(x => x.id === p.dataset.id); digitado = ''; bolas();
+          el.querySelectorAll('.balcao-pessoa').forEach(b => b.classList.toggle('sel', b === p));
+          document.getElementById('balcaoPede').textContent = `${escolhido.nome.split(' ')[0]}, digite seu PIN`;
+          document.getElementById('balcaoErro').textContent = '';
+          return;
+        }
+        const t = e.target.closest('[data-t]'); if (!t) return;
+        document.getElementById('balcaoErro').textContent = '';
+        if (t.dataset.t === '⌫') digitado = digitado.slice(0, -1);
+        else if (t.dataset.t === 'OK') return conferir();
+        else if (digitado.length < 8) digitado += t.dataset.t;
+        bolas();
+      });
+      // Teclado do computador também funciona.
+      el.tabIndex = -1; el.focus();
+      el.addEventListener('keydown', e => {
+        if (/^\d$/.test(e.key) && digitado.length < 8) { digitado += e.key; bolas(); }
+        else if (e.key === 'Backspace') { digitado = digitado.slice(0, -1); bolas(); }
+        else if (e.key === 'Enter') conferir();
+      });
+    },
+
+    // Pede o PIN de novo depois de X minutos parado.
+    ultimoUso: Date.now(),
+    vigiar() {
+      ['click', 'keydown', 'touchstart'].forEach(ev => document.addEventListener(ev, () => { Balcao.ultimoUso = Date.now(); }, true));
+      setInterval(() => {
+        const min = Number(Balcao.config().minutos) || 0;
+        if (!Balcao.ligado() || !min || !window.operadorAtual || document.querySelector('.painel-entrada.balcao')) return;
+        if (Date.now() - Balcao.ultimoUso > min * 60000) { window.operadorAtual = null; aplicarPapel(); Balcao.pedirPin(); }
+      }, 20000);
+    }
+  };
+
+  /* ---------- Cartão de perfil (nome, papel, botões) ---------- */
+  function atualizarCartao() {
+    const quem = window.operadorAtual || window.usuarioAtual;
+    if (!quem) return;
+    if (typeof atualizarMarca === 'function') atualizarMarca();
+    const cartao = document.querySelector('.cartao-perfil');
+    if (!cartao) return;
+    const small = cartao.querySelector('small');
+    if (small) small.textContent = (quem.nomePapel || NOMES_PAPEL[quem.papel] || quem.papel) + (window.usuarioAtual ? ' · ' + usuarioAtual.empresa : '');
+    let trocar = cartao.querySelector('.btn-trocar-pessoa');
+    if (Balcao.ligado()) {
+      if (!trocar) {
+        trocar = document.createElement('button');
+        trocar.className = 'btn-claro btn-sair btn-trocar-pessoa'; trocar.type = 'button';
+        trocar.dataset.acao = 'trocarPessoa'; trocar.textContent = 'Trocar de pessoa';
+        cartao.insertBefore(trocar, cartao.querySelector('.btn-sair'));
+      }
+    } else if (trocar) trocar.remove();
+    // No modo balcão, "Sair" (desconectar o computador) é só para dono e gerente.
+    cartao.querySelectorAll('.btn-sair:not(.btn-trocar-pessoa)').forEach(b => {
+      b.hidden = Balcao.ligado() && window.operadorAtual && !['dono', 'gerente'].includes(operadorAtual.papel);
+    });
+  }
+  window.atualizarCartaoPerfil = atualizarCartao;
+})();

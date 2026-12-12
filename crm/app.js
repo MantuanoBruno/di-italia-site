@@ -381,7 +381,7 @@ const nomeLoja = () => db.config.nomeRestaurante || 'Restaurante';
 // Coloca o nome do restaurante e do usuário no menu lateral e no título da aba.
 function atualizarMarca() {
   const marca = document.querySelector('.marca strong'); if (marca) marca.textContent = nomeLoja();
-  const perfil = document.querySelector('.cartao-perfil strong'), av = document.querySelector('.cartao-perfil .avatar'), u = (window.usuarioAtual && window.usuarioAtual.nome) || db.config.nomeUsuario || 'Administrador';
+  const perfil = document.querySelector('.cartao-perfil strong'), av = document.querySelector('.cartao-perfil .avatar'), u = ((window.operadorAtual || window.usuarioAtual) || {}).nome || db.config.nomeUsuario || 'Administrador';
   if (perfil) perfil.textContent = u; if (av) av.textContent = u.charAt(0).toUpperCase();
   document.title = `CRM ${nomeLoja()} · Gestão do restaurante`;
 }
@@ -2364,7 +2364,7 @@ function detalhePedido(p) {
     </div>
     ${entregaPedidoHTML(p)}
     <h3>Linha do tempo</h3>
-    <div class="resumo-linhas" style="border:0;margin:0;padding:0">${STATUS_PEDIDO.filter(st => p.horarios && p.horarios[st]).map(st => linhaTotal(st, horaDe(p.horarios[st]))).join('')}</div>
+    <div class="resumo-linhas" style="border:0;margin:0;padding:0">${p.lancadoPor ? linhaTotal('Lançado por', esc(p.lancadoPor)) : ''}${STATUS_PEDIDO.filter(st => p.horarios && p.horarios[st]).map(st => linhaTotal(st, horaDe(p.horarios[st]))).join('')}</div>
     ${botoesPedidoHTML(p)}`;
 }
 // Entregador padrão (Pedidos > "Entregador padrão"): só vale se ainda estiver ativo.
@@ -2885,7 +2885,7 @@ function confirmarRascunho() {
   } else {
     const min = minutosPreparo(r);
     const inicio = agendadoPara ? new Date(Math.max(agora.getTime(), new Date(agendadoPara).getTime() - Number(min || 0) * 60000)) : agora;
-    p = { id: novoId(), numero: proximoNumeroPedido(), data: agendadoPara ? agendadoPara.slice(0, 10) : hoje(), criadoEm: agora.toISOString(), status: 'Em preparo',
+    p = { id: novoId(), numero: proximoNumeroPedido(), data: agendadoPara ? agendadoPara.slice(0, 10) : hoje(), criadoEm: agora.toISOString(), status: 'Em preparo', lancadoPor: quemEstaUsando(),
       prometidoPara: agendadoPara ? new Date(agendadoPara).toISOString() : new Date(agora.getTime() + Number(min || 0) * 60000).toISOString(), horarios: { 'Em preparo': inicio.toISOString() },
       entregadorId: r.tipo === 'Delivery' ? entregadorPadrao() : '', motivoCancelamento: '', vendaIds: [], acertoId: '', ...dados };
     db.pedidos.push(p);
@@ -4077,6 +4077,12 @@ function pedidosDeExemplo(d) {
     ps.forEach(p => { p.acertoId = a.id; });
   });
   return lista;
+}
+
+// Nome de quem está usando agora (login ou PIN do balcão). Fica gravado no pedido em "lancadoPor".
+function quemEstaUsando() {
+  const o = window.operadorAtual || window.usuarioAtual;
+  return o ? o.nome : '';
 }
 
 // Texto usado nos avisos de apagar: com banco online, apagar vale para todos os aparelhos.
