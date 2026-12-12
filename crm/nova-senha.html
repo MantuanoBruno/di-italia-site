@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Criar senha · CRM do restaurante</title>
+  <meta name="robots" content="noindex, nofollow">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="entrar.css">
+</head>
+<body class="tela-login">
+  <!-- Esta página abre pelo link do e-mail (convite ou "esqueci minha senha").
+       O link traz um código que o Supabase troca por uma sessão; aí a pessoa escolhe a senha. -->
+  <main class="login">
+    <section class="login-lado" aria-hidden="true">
+      <div>
+        <span class="bandeira"><i></i><i></i><i></i></span>
+        <div class="nome">Gestão do restaurante</div>
+        <p>Pedidos, entregas, caixa, cardápio e clientes.</p>
+      </div>
+      <div class="frase"><small>Use uma senha que só você saiba. Não anote perto do caixa.</small></div>
+    </section>
+    <section class="login-form">
+      <p class="ola" id="carregando">Conferindo o link...</p>
+
+      <form id="formSenha" novalidate hidden>
+        <h1>Criar sua senha</h1>
+        <p class="ola" id="paraQuem">Escolha a senha que você vai usar para entrar.</p>
+        <p class="msg" id="msgSenha" role="alert"></p>
+        <label for="senha1">Nova senha (mínimo 8 caracteres)</label>
+        <input type="password" id="senha1" autocomplete="new-password" minlength="8" required>
+        <label for="senha2">Repita a senha</label>
+        <input type="password" id="senha2" autocomplete="new-password" minlength="8" required>
+        <button type="submit" class="btn-login" id="btnSalvar">Salvar senha e entrar</button>
+      </form>
+
+      <div id="telaLinkRuim" hidden>
+        <h1>Link inválido</h1>
+        <p class="msg erro" id="msgLink">Este link expirou ou já foi usado.</p>
+        <a class="btn-login" href="entrar.html" style="display:block;text-align:center;text-decoration:none">Ir para Entrar e pedir outro</a>
+      </div>
+    </section>
+  </main>
+
+  <script src="js/vendor/supabase-2.120.0.js"></script>
+  <script src="js/supabase-config.js"></script>
+  <script src="js/sessao.js"></script>
+  <script>
+    const $ = id => document.getElementById(id);
+    function mensagem(el, texto, tipo) { el.textContent = texto || ''; el.className = 'msg' + (texto ? ' ' + tipo : ''); }
+
+    (async () => {
+      // Erro vindo no próprio link (ex.: link vencido): o Supabase coloca depois do "#" ou do "?".
+      const params = new URLSearchParams(location.hash.slice(1) + '&' + location.search.slice(1));
+      const erroLink = params.get('error_description');
+      // Dá um tempinho para a biblioteca ler o código do link e abrir a sessão.
+      let ok = false;
+      for (let i = 0; i < 10 && !ok; i++) { ok = await Sessao.temSessao(); if (!ok) await new Promise(r => setTimeout(r, 300)); }
+      $('carregando').hidden = true;
+      if (!ok) {
+        if (erroLink) mensagem($('msgLink'), Sessao.traduzirErro({ message: erroLink }), 'erro');
+        $('telaLinkRuim').hidden = false;
+        return;
+      }
+      const { data: { user } } = await Sessao.cliente.auth.getUser();
+      if (user && user.email) $('paraQuem').textContent = 'Conta: ' + user.email;
+      history.replaceState(null, '', location.pathname); // tira o código da barra de endereço
+      $('formSenha').hidden = false;
+      $('senha1').focus();
+    })();
+
+    $('formSenha').addEventListener('submit', async e => {
+      e.preventDefault();
+      const s1 = $('senha1').value, s2 = $('senha2').value;
+      if (s1.length < 8) return mensagem($('msgSenha'), 'A senha precisa ter pelo menos 8 caracteres.', 'erro');
+      if (s1 !== s2) return mensagem($('msgSenha'), 'As duas senhas estão diferentes.', 'erro');
+      $('btnSalvar').disabled = true;
+      try {
+        await Sessao.trocarSenha(s1);
+        mensagem($('msgSenha'), 'Senha salva! Entrando...', 'ok');
+        setTimeout(() => location.replace('entrar.html'), 800);
+      } catch (err) { mensagem($('msgSenha'), Sessao.traduzirErro(err), 'erro'); $('btnSalvar').disabled = false; }
+    });
+  </script>
+</body>
+</html>

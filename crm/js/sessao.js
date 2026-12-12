@@ -1,0 +1,122 @@
+/* =====================================================================
+   sessao.js  ·  Login, empresa escolhida e papel de quem está usando
+   ---------------------------------------------------------------------
+   Usado pelas 3 telas: entrar.html, nova-senha.html e index.html (o CRM).
+   Precisa carregar antes: a biblioteca do Supabase (js/vendor/) e supabase-config.js.
+   A biblioteca fica salva no próprio projeto (e não num link externo) para a tela
+   abrir mesmo se aquele site estiver fora do ar.
+
+   Guarda no navegador (localStorage):
+     crm-lembrar  '1' = continuar conectado; '0' = sai ao fechar o navegador
+     crm-empresa  id do restaurante escolhido (para quem tem mais de um)
+   ===================================================================== */
+(function () {
+  const CHAVE_LEMBRAR = 'crm-lembrar';
+  const CHAVE_EMPRESA = 'crm-empresa';
+
+  // Nomes dos papéis como aparecem na tela.
+  const NOMES_PAPEL = {
+    dono: 'Dono', gerente: 'Gerente', caixa: 'Caixa', atendente: 'Atendente (salão)',
+    cozinha: 'Cozinha', entregador: 'Entregador'
+  };
+
+  // "Continuar conectado": se desmarcado, a sessão fica no sessionStorage,
+  // que o navegador apaga sozinho quando é fechado.
+  const lembrar = () => localStorage.getItem(CHAVE_LEMBRAR) !== '0';
+
+  function criarCliente() {
+    const cfg = window.CRM_SUPABASE;
+    return window.supabase.createClient(cfg.url, cfg.chavePublica, {
+      auth: { storage: lembrar() ? window.localStorage : window.sessionStorage, persistSession: true, detectSessionInUrl: true }
+    });
+  }
+
+  // Se a biblioteca não carregou, as telas mostram o aviso de "sem conexão".
+  let cliente = window.supabase ? criarCliente() : null;
+
+  // Traduz as mensagens de erro do Supabase (vêm em inglês).
+  function traduzirErro(erro) {
+    const m = (erro && (erro.message || erro.error_description || String(erro))) || '';
+    if (/invalid login credentials/i.test(m)) return 'E-mail ou senha incorretos.';
+    if (/email not confirmed/i.test(m)) return 'Este e-mail ainda não foi confirmado. Abra o convite que chegou no seu e-mail.';
+    if (/rate limit|too many/i.test(m)) return 'Muitas tentativas seguidas. Espere alguns minutos e tente de novo.';
+    if (/password should be at least|weak password/i.test(m)) return 'Senha fraca: use pelo menos 8 caracteres, misturando letras e números.';
+    if (/same.*password|different from the old/i.test(m)) return 'A nova senha precisa ser diferente da anterior.';
+    if (/failed to fetch|network/i.test(m)) return 'Sem conexão com a internet. Confira a rede e tente de novo.';
+    if (/expired|invalid.*(token|link)|otp/i.test(m)) return 'Este link expirou ou já foi usado. Peça um novo em "Esqueci minha senha".';
+    return 'Não foi possível concluir: ' + m;
+  }
+
+  // Lista os restaurantes em que a pessoa logada trabalha (só os ativos).
+  async function minhasEmpresas() {
+    const { data: { user } } = await cliente.auth.getUser();
+    if (!user) return [];
+    const { data, error } = await cliente
+      .from('membros')
+      .select('id, nome, papel, equipe_id, empresa_id, empresas(nome, cidade, config)')
+      .eq('usuario_id', user.id)
+      .eq('ativo', true);
+    if (error) throw error;
+    return (data || []).map(m => ({
+      membroId: m.id, nome: m.nome, papel: m.papel, nomePapel: NOMES_PAPEL[m.papel] || m.papel,
+      equipeId: m.equipe_id, empresaId: m.empresa_id,
+      empresa: (m.empresas && m.empresas.nome) || 'Restaurante',
+      cidade: (m.empresas && m.empresas.cidade) || '',
+      configEmpresa: (m.empresas && m.empresas.config) || {}
+    }));
+  }
+
+  window.Sessao = {
+    NOMES_PAPEL,
+    traduzirErro,
+    get cliente() { return cliente; },
+
+    async entrar(email, senha, continuarConectado) {
+      localStorage.setItem(CHAVE_LEMBRAR, continuarConectado ? '1' : '0');
+      cliente = criarCliente(); // recria para usar o lugar certo de guardar a sessão
+      const { error } = await cliente.auth.signInWithPassword({ email, password: senha });
+      if (error) throw error;
+    },
+
+    async sair() {
+      try { await cliente.auth.signOut(); } catch (e) { /* mesmo sem internet, limpa abaixo */ }
+      localStorage.removeItem(CHAVE_EMPRESA);
+      location.replace('entrar.html');
+    },
+
+    async pedirNovaSenha(email) {
+      const destino = new URL('nova-senha.html', location.href).href;
+      const { error } = await cliente.auth.resetPasswordForEmail(email, { redirectTo: destino });
+      if (error) throw error;
+    },
+
+    async trocarSenha(senha) {
+      const { error } = await cliente.auth.updateUser({ password: senha });
+      if (error) throw error;
+    },
+
+    async temSessao() {
+      const { data } = await cliente.auth.getSession();
+      return !!data.session;
+    },
+
+    minhasEmpresas,
+    escolherEmpresa(id) { localStorage.setItem(CHAVE_EMPRESA, id); },
+    empresaEscolhida() { return localStorage.getItem(CHAVE_EMPRESA); },
+
+    // Usada no index.html (o CRM): sem login → tela de entrar.
+    // Devolve {nome, papel, empresa, ...} de quem está usando.
+    async exigirLogin() {
+      if (!(await this.temSessao())) { location.replace('entrar.html'); return null; }
+      let lista;
+      try { lista = await minhasEmpresas(); }
+      catch (e) { console.warn('Não foi possível ler os dados do login', e); return { offline: true }; }
+      const escolhida = lista.find(x => x.empresaId === this.empresaEscolhida());
+      if (escolhida) return escolhida;
+      if (lista.length === 1) { this.escolherEmpresa(lista[0].empresaId); return lista[0]; }
+      // Nenhum restaurante, ou mais de um sem escolha: a tela de entrar resolve.
+      location.replace('entrar.html');
+      return null;
+    }
+  };
+})();

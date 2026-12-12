@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Entrar · CRM do restaurante</title>
+  <meta name="robots" content="noindex, nofollow">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="entrar.css">
+</head>
+<body class="tela-login">
+  <main class="login">
+    <!-- Lado verde: marca do sistema -->
+    <section class="login-lado" aria-hidden="true">
+      <div>
+        <span class="bandeira"><i></i><i></i><i></i></span>
+        <div class="nome">Gestão do restaurante</div>
+        <p>Pedidos, entregas, caixa, cardápio e clientes.</p>
+      </div>
+      <div class="frase">
+        <p>"Tudo o que acontece na loja, em qualquer aparelho, ao mesmo tempo."</p>
+        <small>Seus dados ficam guardados com segurança na nuvem.</small>
+      </div>
+    </section>
+
+    <section class="login-form">
+      <!-- Tela 1: e-mail e senha -->
+      <form id="formEntrar" novalidate>
+        <h1>Entrar</h1>
+        <p class="ola">Use o e-mail e a senha que você cadastrou pelo convite.</p>
+        <p class="msg" id="msgEntrar" role="alert"></p>
+        <label for="email">E-mail</label>
+        <input type="email" id="email" autocomplete="username" required>
+        <label for="senha">Senha</label>
+        <div class="campo-senha">
+          <input type="password" id="senha" autocomplete="current-password" required>
+          <button type="button" id="verSenha" aria-label="Mostrar senha">Mostrar</button>
+        </div>
+        <div class="login-linha">
+          <label><input type="checkbox" id="lembrar" checked> Continuar conectado neste aparelho</label>
+          <button type="button" class="link" id="irEsqueci">Esqueci minha senha</button>
+        </div>
+        <button type="submit" class="btn-login" id="btnEntrar">Entrar</button>
+        <p class="login-rodape">Ainda não tem acesso? Peça um convite ao dono do restaurante.</p>
+      </form>
+
+      <!-- Tela 2: esqueci minha senha -->
+      <form id="formEsqueci" novalidate hidden>
+        <h1>Esqueci minha senha</h1>
+        <p class="ola">Digite seu e-mail. Vamos mandar um link para você criar uma senha nova.</p>
+        <p class="msg" id="msgEsqueci" role="alert"></p>
+        <label for="emailEsqueci">E-mail</label>
+        <input type="email" id="emailEsqueci" autocomplete="username" required>
+        <button type="submit" class="btn-login" id="btnEsqueci">Enviar link</button>
+        <p class="login-rodape"><button type="button" class="link" id="voltarEntrar">Voltar para Entrar</button></p>
+      </form>
+
+      <!-- Tela 3: escolher restaurante (só para quem tem mais de um) -->
+      <div id="telaEscolher" hidden>
+        <h1 id="olaNome">Olá!</h1>
+        <p class="ola">Em qual restaurante você quer entrar?</p>
+        <div id="listaRestaurantes"></div>
+        <p class="login-rodape"><button type="button" class="link" data-sair>Sair</button></p>
+      </div>
+
+      <!-- Tela 4: logado, mas sem restaurante -->
+      <div id="telaSemAcesso" hidden>
+        <h1>Sem acesso</h1>
+        <p class="msg erro">Seu usuário ainda não está ligado a nenhum restaurante, ou o acesso foi desativado. Fale com o dono do restaurante.</p>
+        <button type="button" class="btn-login" data-sair>Sair</button>
+      </div>
+    </section>
+  </main>
+
+  <script src="js/vendor/supabase-2.120.0.js"></script>
+  <script src="js/supabase-config.js"></script>
+  <script src="js/sessao.js"></script>
+  <script>
+    /* Tela de login: mostra uma "tela" de cada vez dentro do mesmo cartão. */
+    const $ = id => document.getElementById(id);
+    const telas = ['formEntrar', 'formEsqueci', 'telaEscolher', 'telaSemAcesso'];
+    function mostrarTela(id) { telas.forEach(t => { $(t).hidden = t !== id; }); }
+    function mensagem(el, texto, tipo) { el.textContent = texto || ''; el.className = 'msg' + (texto ? ' ' + tipo : ''); }
+    const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+    // Depois do login: decide se vai direto para o CRM ou se precisa escolher o restaurante.
+    async function seguir() {
+      let lista;
+      try { lista = await Sessao.minhasEmpresas(); }
+      catch (e) { mostrarTela('formEntrar'); return mensagem($('msgEntrar'), Sessao.traduzirErro(e), 'erro'); }
+      if (!lista.length) return mostrarTela('telaSemAcesso');
+      const escolhida = lista.find(x => x.empresaId === Sessao.empresaEscolhida());
+      if (escolhida) return location.replace('index.html');
+      if (lista.length === 1) { Sessao.escolherEmpresa(lista[0].empresaId); return location.replace('index.html'); }
+      $('olaNome').textContent = 'Olá, ' + lista[0].nome.split(' ')[0];
+      $('listaRestaurantes').innerHTML = lista.map(x => `
+        <button type="button" class="restaurante" data-empresa="${esc(x.empresaId)}">
+          <span class="av">${esc(x.empresa.charAt(0))}</span>
+          <span><b>${esc(x.empresa)}</b><small>${esc(x.cidade)}</small></span>
+          <span class="tag">${esc(x.nomePapel)}</span>
+        </button>`).join('');
+      mostrarTela('telaEscolher');
+    }
+
+    $('listaRestaurantes').addEventListener('click', e => {
+      const b = e.target.closest('[data-empresa]');
+      if (b) { Sessao.escolherEmpresa(b.dataset.empresa); location.replace('index.html'); }
+    });
+    document.querySelectorAll('[data-sair]').forEach(b => b.addEventListener('click', () => Sessao.sair()));
+
+    $('verSenha').addEventListener('click', () => {
+      const s = $('senha'), ver = s.type === 'password';
+      s.type = ver ? 'text' : 'password';
+      $('verSenha').textContent = ver ? 'Esconder' : 'Mostrar';
+    });
+
+    $('formEntrar').addEventListener('submit', async e => {
+      e.preventDefault();
+      const email = $('email').value.trim(), senha = $('senha').value;
+      if (!email || !senha) return mensagem($('msgEntrar'), 'Preencha o e-mail e a senha.', 'erro');
+      $('btnEntrar').disabled = true; $('btnEntrar').textContent = 'Entrando...';
+      try { await Sessao.entrar(email, senha, $('lembrar').checked); mensagem($('msgEntrar'), ''); await seguir(); }
+      catch (err) { mensagem($('msgEntrar'), Sessao.traduzirErro(err), 'erro'); }
+      $('btnEntrar').disabled = false; $('btnEntrar').textContent = 'Entrar';
+    });
+
+    $('irEsqueci').addEventListener('click', () => { $('emailEsqueci').value = $('email').value; mensagem($('msgEsqueci'), ''); mostrarTela('formEsqueci'); });
+    $('voltarEntrar').addEventListener('click', () => mostrarTela('formEntrar'));
+    $('formEsqueci').addEventListener('submit', async e => {
+      e.preventDefault();
+      const email = $('emailEsqueci').value.trim();
+      if (!email) return mensagem($('msgEsqueci'), 'Digite o seu e-mail.', 'erro');
+      $('btnEsqueci').disabled = true;
+      try {
+        await Sessao.pedirNovaSenha(email);
+        // Mesmo se o e-mail não existir, a mensagem é a mesma (assim ninguém descobre quem tem conta).
+        mensagem($('msgEsqueci'), 'Pronto! Se este e-mail tiver acesso, o link chega em alguns minutos. Confira também o spam.', 'ok');
+      } catch (err) { mensagem($('msgEsqueci'), Sessao.traduzirErro(err), 'erro'); }
+      $('btnEsqueci').disabled = false;
+    });
+
+    // Já está logado neste aparelho? Pula direto.
+    (async () => {
+      if (!window.supabase) return mensagem($('msgEntrar'), 'Sem conexão com a internet. Confira a rede e recarregue a página.', 'erro');
+      if (await Sessao.temSessao()) seguir();
+    })();
+  </script>
+</body>
+</html>

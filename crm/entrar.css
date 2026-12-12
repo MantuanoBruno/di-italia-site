@@ -1,0 +1,74 @@
+/* =====================================================================
+   entrar.css  ·  Visual das telas de login (entrar.html e nova-senha.html)
+   Usa as mesmas cores do CRM (variáveis do style.css).
+   ===================================================================== */
+body.tela-login { min-height: 100vh; margin: 0; background: var(--creme-2); display: grid; place-items: center; padding: 24px; }
+.login {
+  width: min(960px, 100%); min-height: 520px; display: grid; grid-template-columns: 1fr 1.1fr;
+  background: var(--creme); border-radius: 18px; overflow: hidden; box-shadow: 0 18px 50px rgba(29, 26, 23, .15);
+}
+.login-lado {
+  background: var(--verde); color: #fff; padding: 40px; display: flex; flex-direction: column; justify-content: space-between;
+}
+.login-lado .bandeira { display: flex; gap: 3px; }
+.login-lado .bandeira i { width: 7px; height: 22px; border-radius: 2px; display: block; }
+.login-lado .bandeira i:nth-child(1) { background: #5a8f6b; }
+.login-lado .bandeira i:nth-child(2) { background: #fff; }
+.login-lado .bandeira i:nth-child(3) { background: var(--vermelho); }
+.login-lado .nome { font-family: var(--serif); font-size: 40px; line-height: 1; margin-top: 16px; font-weight: 700; }
+.login-lado p { color: #cfe0d4; font-size: 14px; line-height: 1.55; }
+.login-lado small { color: #a9c3b1; font-size: 12px; }
+
+.login-form { padding: 44px 44px 36px; display: flex; flex-direction: column; justify-content: center; }
+.login-form h1 { font-size: 34px; }
+.login-form .ola { color: var(--tinta-2); font-size: 14px; margin: 6px 0 24px; }
+.login-form label { display: block; font-size: 13px; font-weight: 600; margin: 0 0 6px; }
+.login-form input[type=email], .login-form input[type=password], .login-form input[type=text] {
+  width: 100%; box-sizing: border-box; background: var(--branco); border: 1px solid var(--bege); border-radius: 10px;
+  padding: 12px; font: inherit; font-size: 15px; margin-bottom: 16px; color: var(--tinta);
+}
+.login-form input:focus { outline: 2px solid var(--verde-2); outline-offset: 1px; }
+.campo-senha { position: relative; }
+.campo-senha button { position: absolute; right: 8px; top: 7px; background: none; border: 0; font-size: 13px; color: var(--tinta-2); cursor: pointer; padding: 6px; }
+.login-linha { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; margin: 0 0 20px; }
+.login-linha label { display: flex; align-items: center; gap: 8px; font-weight: 400; color: var(--tinta-2); margin: 0; cursor: pointer; }
+.login-linha input { accent-color: var(--verde); width: 16px; height: 16px; }
+.link { background: none; border: 0; padding: 0; color: var(--vermelho); font-weight: 600; font: inherit; font-size: 13px; cursor: pointer; text-decoration: none; }
+.link:hover { text-decoration: underline; }
+.btn-login {
+  width: 100%; background: var(--verde); color: #fff; border: 0; border-radius: 10px; padding: 13px; font: inherit;
+  font-weight: 600; font-size: 15px; cursor: pointer;
+}
+.btn-login:hover { background: var(--verde-2); }
+.btn-login:disabled { opacity: .6; cursor: wait; }
+.login-rodape { font-size: 12px; color: var(--tinta-3); margin-top: 18px; text-align: center; }
+.msg { border-radius: 10px; padding: 10px 12px; font-size: 13px; margin: 0 0 16px; line-height: 1.45; }
+.msg.erro { background: var(--vermelho-claro); color: var(--vermelho); }
+.msg.ok { background: var(--verde-claro); color: var(--verde); }
+.msg:empty { display: none; }
+
+/* Escolher restaurante */
+.restaurante {
+  display: flex; align-items: center; gap: 14px; width: 100%; text-align: left; background: var(--branco);
+  border: 1px solid var(--bege); border-radius: 12px; padding: 14px; margin-bottom: 10px; cursor: pointer; font: inherit;
+}
+.restaurante:hover { border-color: var(--verde); }
+.restaurante .av {
+  width: 42px; height: 42px; border-radius: 10px; background: var(--verde-claro); display: grid; place-items: center;
+  font-family: var(--serif); font-size: 22px; color: var(--verde); font-weight: 700; flex: none;
+}
+.restaurante b { display: block; }
+.restaurante small { color: var(--tinta-3); }
+.restaurante .tag { margin-left: auto; font-size: 11px; padding: 3px 9px; border-radius: 20px; background: var(--verde-2); color: #fff; font-weight: 600; }
+
+[hidden] { display: none !important; }
+
+/* Celular: o lado verde vira uma faixa no topo */
+@media (max-width: 760px) {
+  body.tela-login { padding: 0; place-items: stretch; }
+  .login { grid-template-columns: 1fr; grid-template-rows: auto 1fr; border-radius: 0; min-height: 100vh; box-shadow: none; }
+  .login-lado { padding: 26px 22px 20px; }
+  .login-lado .nome { font-size: 30px; margin-top: 10px; }
+  .login-lado .frase { display: none; }
+  .login-form { padding: 26px 22px; justify-content: flex-start; }
+}
