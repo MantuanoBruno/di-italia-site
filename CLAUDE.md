@@ -96,8 +96,13 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
   Categorias e Complementos ficam em abas dentro do Cardápio (`abasCardapio()`), fora do menu.
   A categoria também pode ter `grupoIds`: `gruposDe(p)` junta os da categoria + os do prato.
 - Testar: abrir `crm/index.html` no navegador (computador e celular, onde as tabelas viram cartões).
-- No Netlify, o CRM fica em `/crm/` (marcado `noindex`). Não há login: quem tiver o link vê a tela,
-  mas os dados de cada navegador não saem dele.
+- No Netlify, o CRM fica em `/crm/` (marcado `noindex`).
+- **Login (Supabase)**: `crm/entrar.html` (entrar, esqueci a senha, escolher restaurante) e `crm/nova-senha.html`
+  (link do convite/recuperação). `js/entrada-crm.js` no `index.html` manda para `entrar.html` sem login.
+  `js/sessao.js` = objeto `Sessao`; `js/supabase-config.js` = URL + chave pública; biblioteca em `js/vendor/`.
+  Banco: `supabase/*.sql` (empresas, membros com papel, registros + RLS por papel em `pode()`).
+  Papéis: dono, gerente, caixa, atendente (salão), cozinha, entregador. Cadastro aberto desligado: só convite.
+  Os dados do CRM **ainda** ficam no localStorage (etapa 3 do plano leva para o banco).
 
 ### Pedidos e entregas (substitui o Saipos no delivery e balcão)
 
@@ -155,7 +160,7 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
   NFC-e, impressão, LGPD e ordem das etapas (papelada → banco/login → WhatsApp → iFood).
 - `docs/plano-custos-e-precos.md`: gastos de hoje, para abrir, para manter, e tabela de preço.
 - `docs/plano-banco-e-login.md`: banco online (Supabase) + login, papéis, migração do localStorage;
-  mock das telas em `docs/mock-login.html` (.png). Ainda só plano, aguardando respostas do Bruno.
+  mock das telas em `docs/mock-login.html` (.png). Seção 0 = decisões do Bruno e andamento.
 - `docs/estudo-brendi.md`: o que a Brendi tem, comparação com Saipos e CRM, o que copiar (grupos A/B/C).
 
 ## Como publicar (deploy)

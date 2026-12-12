@@ -1,8 +1,36 @@
 # Plano: banco de dados online e login do CRM
 
-> Escrito em 11/12/2026. **Só planejamento**: nada disto foi implementado ainda.
+> Escrito em 11/12/2026. Atualizado em 12/12/2026 com as respostas do Bruno e o que já foi feito (seção 0).
 > Desenho das telas: [`mock-login.html`](mock-login.html) (abra no navegador) ou a imagem [`mock-login.png`](mock-login.png).
 > Contexto: [`plano-implementacao.md`](plano-implementacao.md) (seção 5.1) e [`plano-custos-e-precos.md`](plano-custos-e-precos.md).
+
+## 0. Decisões do Bruno e andamento (12/12/2026)
+
+**Decisões:**
+- O login já fica no **lugar definitivo**: `/crm/entrar.html` (e `/crm/nova-senha.html`). Quando o produto
+  ganhar domínio próprio, só muda o domínio; as pastas continuam iguais.
+- **Caixa e Atendente são papéis diferentes.** O **Caixa** lança pedidos, direciona as entregas, troca mesa
+  de lugar e cuida do caixa. O **Atendente** é só do **salão**: lança na mesa e muda de mesa; não mexe com
+  entrega. Para o Atendente **cancelar**, precisa da **senha do gerente**.
+- **As duas formas de entrar**, escolhidas pelo dono/gerente na configuração: **PIN rápido** (computador
+  da loja que fica logado) ou **login individual**. No **celular**, cada pessoa sempre tem o seu login.
+- O **entregador** usa o sistema no celular dele.
+- **Migração:** o CRM roda num computador só (o do caixa). Hoje o Saipos é usado em 2 computadores (caixa e
+  balança/buffet do almoço) e no notebook da dona (configurar e ver lançamentos). Com o banco online,
+  os três passam a usar o mesmo CRM; os dados atuais saem do computador do caixa.
+- **Sem "Entrar com Google"**: só e-mail e senha cadastrados no sistema.
+
+**Já feito (12/12):**
+- Projeto `crm-restaurantes` criado no Supabase (região São Paulo), cadastro aberto **desligado**
+  (só entra quem for convidado), endereços de retorno apontando para `/crm/`.
+- Tabelas e regras de segurança: [`supabase/`](../supabase/) (`01-tabelas.sql`, `02-seguranca.sql`,
+  `03-primeiro-restaurante.sql`). Testado: sem login, o banco **recusa** ler os dados.
+- Telas `crm/entrar.html` e `crm/nova-senha.html`; o `crm/index.html` agora exige login e mostra
+  nome, papel e o botão **Sair**. Publicado no Netlify.
+- Di Itália criado no banco, com o Bruno como **Dono** (convite enviado por e-mail).
+
+**Próximos passos:** etapa 3 (os dados do CRM passam a ser gravados no banco), etapa 4 (migração),
+etapa 5 (equipe, convites e menus por papel), etapa 8 (PIN no balcão e tela do entregador).
 
 ## 1. Resumo em 1 minuto
 
@@ -50,18 +78,20 @@ e-mail** e cria a senha. Para tirar o acesso (funcionário saiu), o dono desativ
 
 ## 4. Papéis de usuário (quem vê o quê)
 
-| Tela / ação | Dono | Gerente | Caixa / Atendente | Cozinha | Entregador |
-|---|:-:|:-:|:-:|:-:|:-:|
-| Quadro de pedidos e novo pedido | ✓ | ✓ | ✓ | só ver | – |
-| Abrir e fechar caixa, sangria | ✓ | ✓ | ✓ | – | – |
-| Cancelar pedido, desconto alto, desfazer finalização | ✓ | ✓ | com senha do gerente | – | – |
-| Clientes (ver e cadastrar) | ✓ | ✓ | ✓ | – | – |
-| Exportar clientes (CSV) | ✓ | ✓ | – | – | – |
-| Cardápio, complementos, cupons, bairros | ✓ | ✓ | – | – | – |
-| Faturamento, relatórios, a receber | ✓ | ✓ | – | – | – |
-| Financeiro (contas, DRE, custos fixos) | ✓ | – | – | – | – |
-| Equipe, acessos e Configurações | ✓ | – | – | – | – |
-| Minhas entregas + meu acerto do dia | – | – | – | – | ✓ |
+| Tela / ação | Dono | Gerente | Caixa | Atendente (salão) | Cozinha | Entregador |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|
+| Quadro de pedidos e novo pedido (balcão/delivery) | ✓ | ✓ | ✓ | – | só ver | – |
+| Mesas: lançar e trocar de mesa | ✓ | ✓ | ✓ | ✓ | – | – |
+| Direcionar entregas (escolher entregador) | ✓ | ✓ | ✓ | – | – | – |
+| Abrir e fechar caixa, sangria | ✓ | ✓ | ✓ | – | – | – |
+| Cancelar, desconto alto, desfazer finalização | ✓ | ✓ | com senha do gerente | com senha do gerente | – | – |
+| Clientes (ver e cadastrar) | ✓ | ✓ | ✓ | ✓ | – | – |
+| Exportar clientes (CSV) | ✓ | ✓ | – | – | – | – |
+| Cardápio, complementos, cupons, bairros | ✓ | ✓ | – | – | – | – |
+| Faturamento, relatórios, a receber | ✓ | ✓ | – | – | – | – |
+| Financeiro (contas, DRE, custos fixos) | ✓ | – | – | – | – | – |
+| Equipe, acessos e Configurações | ✓ | – | – | – | – | – |
+| Minhas entregas + meu acerto do dia | – | – | – | – | – | ✓ |
 
 - O **Dono** pode tudo, inclusive convidar pessoas e mudar as regras do papel.
 - A tabela acima é o **padrão**. Como o CRM é um produto para vários restaurantes, o dono poderá ligar e
