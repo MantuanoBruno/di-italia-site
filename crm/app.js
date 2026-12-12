@@ -379,7 +379,7 @@ const nomeLoja = () => db.config.nomeRestaurante || 'Restaurante';
 // Coloca o nome do restaurante e do usuário no menu lateral e no título da aba.
 function atualizarMarca() {
   const marca = document.querySelector('.marca strong'); if (marca) marca.textContent = nomeLoja();
-  const perfil = document.querySelector('.cartao-perfil strong'), av = document.querySelector('.cartao-perfil .avatar'), u = db.config.nomeUsuario || 'Administrador';
+  const perfil = document.querySelector('.cartao-perfil strong'), av = document.querySelector('.cartao-perfil .avatar'), u = (window.usuarioAtual && window.usuarioAtual.nome) || db.config.nomeUsuario || 'Administrador';
   if (perfil) perfil.textContent = u; if (av) av.textContent = u.charAt(0).toUpperCase();
   document.title = `CRM ${nomeLoja()} · Gestão do restaurante`;
 }
