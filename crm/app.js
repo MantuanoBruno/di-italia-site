@@ -12,7 +12,9 @@
 'use strict';
 
 /* ---------- 1. Utilidades (funções pequenas e reutilizáveis) ---------- */
-const CHAVE = 'diitalia-crm-v1';
+// Onde os dados ficam no navegador. Com login, o js/nuvem.js troca para a cópia do restaurante.
+let CHAVE = 'diitalia-crm-v1';
+const CHAVE_ANTIGA = 'diitalia-crm-v1'; // dados de antes do banco online (usados na migração)
 
 // Datas sempre no formato "AAAA-MM-DD", no fuso do computador.
 function isoDe(d) {
@@ -419,7 +421,9 @@ function carregar() {
 }
 function salvar() {
   try { localStorage.setItem(CHAVE, JSON.stringify(db)); }
-  catch (e) { avisar('Não foi possível salvar no navegador: ' + e.message, true); }
+  catch (e) { if (!(window.Nuvem && Nuvem.ativo)) avisar('Não foi possível salvar no navegador: ' + e.message, true); }
+  // Com o banco online ligado, envia para a nuvem só o que mudou (js/nuvem.js).
+  if (window.Nuvem) Nuvem.aposSalvar();
 }
 const buscarPor = (lista, id) => db[lista].find(x => x.id === id);
 
@@ -3530,7 +3534,7 @@ const ACOES = {
   }),
   // Restaurante novo: apaga TUDO (inclusive cardápio, categorias, bairros, cupons e configurações).
   // Ficam só as formas de pagamento principais, os canais básicos e os turnos padrão, para começar a usar.
-  comecarDoZero: () => janelaPersonalizada('Começar do zero?', `<p class="largo" style="margin:0">Apaga <b>tudo</b> deste navegador, inclusive cardápio, categorias, complementos, bairros, cupons, senha e configurações. Baixe uma cópia antes se precisar.</p>
+  comecarDoZero: () => janelaPersonalizada('Começar do zero?', `<p class="largo" style="margin:0">Apaga <b>tudo</b> ${ondeFicamOsDados()}, inclusive cardápio, categorias, complementos, bairros, cupons, senha e configurações. Baixe uma cópia antes se precisar.</p>
       <div class="campo largo"><label for="zeroNome">Nome do novo restaurante <span class="obrig">*</span></label><input id="zeroNome" type="text" maxlength="60"></div>
       <div class="campo largo"><label for="zeroCidade">Cidade - UF</label><input id="zeroCidade" type="text" maxlength="60" placeholder="Ex.: Niterói - RJ"></div>`, 'Apagar e começar', () => {
     const nome = document.getElementById('zeroNome').value.trim().replace(/\s+/g, ' ');
@@ -3557,7 +3561,7 @@ const ACOES = {
     salvar(); estado.filtros.contasAba = 'contas'; renderizar();
     avisar(`${novos.length} conta(s) de ${nomeMes(mes)} lançada(s): ${brl(soma(novos, c => c.valor))}.`);
   },
-  apagarTudo: () => confirmar('Apagar tudo?', 'Todos os clientes, reservas, pedidos, caixas, pratos do cardápio, estoque, equipe, contas a pagar e lançamentos serão apagados <b>deste navegador</b>. As configurações, os bairros, as formas de pagamento, as categorias, os complementos, os canais, os cupons, os turnos, os fornecedores e os custos fixos são mantidos.', 'Apagar tudo', () => {
+  apagarTudo: () => confirmar('Apagar tudo?', 'Todos os clientes, reservas, pedidos, caixas, pratos do cardápio, estoque, equipe, contas a pagar e lançamentos serão apagados <b>' + ondeFicamOsDados() + '</b>. As configurações, os bairros, as formas de pagamento, as categorias, os complementos, os canais, os cupons, os turnos, os fornecedores e os custos fixos são mantidos.', 'Apagar tudo', () => {
     const cfg = db.config, bairros = db.bairros, formas = db.formas, categorias = db.categorias, grupos = db.grupos, canais = db.canais, cupons = db.cupons, turnos = db.turnos, faixas = db.faixas, fornecedores = db.fornecedores, custosFixos = db.custosFixos; db = bancoVazio(); db.faixas = faixas; db.fornecedores = fornecedores; db.custosFixos = custosFixos; db.canais = canais; db.cupons = cupons; db.turnos = turnos; db.config = cfg; db.bairros = bairros; db.formas = formas; db.categorias = categorias; db.grupos = grupos;
     db.config.proximoNumero = 1; db.config.dataNumero = ''; estado.rascunho = null; estado.selecionado = null; salvar(); irPara('painel'); avisar('Dados apagados.');
   })
@@ -3745,7 +3749,7 @@ document.getElementById('arquivoImportar').addEventListener('change', async e =>
     validarCopia(dados);
     confirmar('Restaurar cópia?', `A cópia tem ${dados.clientes.length} clientes, ${dados.reservas.length} reservas e ${dados.vendas.length} lançamentos. Ela vai <b>substituir</b> os dados atuais.`, 'Restaurar', () => {
       localStorage.setItem(CHAVE, JSON.stringify({ ...dados, versao: dados.versao || 1 }));
-      carregar(); irPara('painel'); avisar('Cópia restaurada!');
+      carregar(); salvar(); irPara('painel'); avisar('Cópia restaurada!');
     });
   } catch (err) { avisar('Não foi possível ler o arquivo: ' + err.message, true); }
 });
@@ -4075,7 +4079,17 @@ function pedidosDeExemplo(d) {
   return lista;
 }
 
+// Texto usado nos avisos de apagar: com banco online, apagar vale para todos os aparelhos.
+function ondeFicamOsDados() { return window.Nuvem && Nuvem.ativo ? 'de todos os aparelhos (banco online)' : 'deste navegador'; }
+
 /* ---------- 17. Início ---------- */
-document.querySelectorAll('[data-ico]').forEach(el => { el.outerHTML = ico(el.dataset.ico); });
-carregar();
-irPara(location.hash.slice(1) || 'painel');
+// Com login, quem chama iniciarCRM() é o js/entrada-crm.js, depois de baixar os dados do banco.
+let crmIniciado = false;
+function iniciarCRM() {
+  if (crmIniciado) return;
+  crmIniciado = true;
+  document.querySelectorAll('[data-ico]').forEach(el => { el.outerHTML = ico(el.dataset.ico); });
+  carregar();
+  irPara(location.hash.slice(1) || 'painel');
+}
+if (!window.CRM_ESPERAR_LOGIN) iniciarCRM();

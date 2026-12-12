@@ -630,3 +630,28 @@ fieldset.campo.lista legend { font-size: 12.5px; font-weight: 600; padding: 0 4p
 
 /* Botões "Sair" e "Trocar restaurante" no cartão de perfil (criados por js/entrada-crm.js) */
 .cartao-perfil .btn-sair { margin-top: 6px; background: transparent; color: var(--creme); border: 1px solid rgba(255, 255, 255, .5); }
+
+/* ---------- Banco online (js/nuvem.js e js/entrada-crm.js) ---------- */
+.status-nuvem {
+  font-size: 12px; font-weight: 600; padding: 5px 10px; border-radius: 20px; white-space: nowrap;
+  background: var(--verde-claro); color: var(--verde);
+}
+.status-nuvem::before { content: "☁ "; }
+.status-nuvem[data-tipo="enviando"] { background: var(--ouro-claro); color: var(--tinta-2); }
+.status-nuvem[data-tipo="erro"] { background: var(--vermelho-claro); color: var(--vermelho); }
+@media (max-width: 760px) { .status-nuvem { font-size: 11px; padding: 4px 8px; } }
+
+.painel-entrada {
+  position: fixed; inset: 0; z-index: 100; background: rgba(29, 26, 23, .55);
+  display: grid; place-items: center; padding: 16px; visibility: visible;
+}
+.painel-entrada-caixa {
+  width: min(560px, 100%); max-height: 92vh; overflow: auto; background: var(--creme); border-radius: 16px;
+  padding: 28px; box-shadow: 0 18px 50px rgba(0, 0, 0, .25);
+}
+.painel-entrada-caixa h2 { font-size: 28px; margin-bottom: 10px; }
+.painel-entrada-caixa p { color: var(--tinta-2); line-height: 1.5; }
+.painel-entrada-lista { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; padding-left: 18px; margin: 6px 0 12px; }
+.painel-entrada-dica { background: var(--ouro-claro); border-left: 4px solid var(--ouro); padding: 10px 12px; border-radius: 8px; font-size: 13px; }
+.painel-entrada-botoes { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
+.msg-progresso { font-weight: 600; color: var(--verde) !important; min-height: 1em; }

@@ -73,8 +73,11 @@ di-italia-site/
 App interno de gestão: clientes, reservas, cardápio, estoque, funcionários e prestadores,
 faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood, 99Food).
 
-- **Sem servidor**: os dados ficam no `localStorage` do navegador, chave `diitalia-crm-v1`.
-  Cada navegador/computador tem seus próprios dados. Backup: Configurações > "Baixar cópia (.json)".
+- **Dados no banco online** (Supabase, tabela `registros`): `js/nuvem.js` baixa tudo ao abrir, envia só o que
+  mudou após cada `salvar()` (compara "impressões digitais" de cada item) e busca novidades a cada 10 s.
+  Cópia local por restaurante em `localStorage` (`crm-nuvem-<empresa>`; `CHAVE` vira essa) para abrir rápido
+  e funcionar sem internet. Dados antigos (`diitalia-crm-v1`) são oferecidos na 1ª entrada do dono (migração,
+  com cópia .json automática). Sem login/biblioteca, o app volta ao modo local antigo.
 - Na primeira abertura o app cria **dados de exemplo** (Configurações > "Apagar todos os dados" limpa).
 - Layout em 3 colunas como a referência do Bruno: menu verde, centro, painel "Detalhes" à direita.
 - `app.js`: cada cadastro é descrito no objeto `ENT` (campos + validações); cada página é uma função
@@ -102,7 +105,7 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
   `js/sessao.js` = objeto `Sessao`; `js/supabase-config.js` = URL + chave pública; biblioteca em `js/vendor/`.
   Banco: `supabase/*.sql` (empresas, membros com papel, registros + RLS por papel em `pode()`).
   Papéis: dono, gerente, caixa, atendente (salão), cozinha, entregador. Cadastro aberto desligado: só convite.
-  Os dados do CRM **ainda** ficam no localStorage (etapa 3 do plano leva para o banco).
+  `app.js` só liga via `iniciarCRM()`, chamado pelo `entrada-crm.js` depois do login e de baixar os dados.
 
 ### Pedidos e entregas (substitui o Saipos no delivery e balcão)
 
