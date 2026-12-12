@@ -106,6 +106,11 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
   Banco: `supabase/*.sql` (empresas, membros com papel, registros + RLS por papel em `pode()`).
   Papéis: dono, gerente, caixa, atendente (salão), cozinha, entregador. Cadastro aberto desligado: só convite.
   `app.js` só liga via `iniciarCRM()`, chamado pelo `entrada-crm.js` depois do login e de baixar os dados.
+- **Papéis, Equipe e acessos e modo balcão** (`js/acessos.js`, SQL `supabase/04-pin-e-equipe.sql`): `PAGINAS_DO_PAPEL`
+  filtra menu, Ctrl K e `irPara` (envolve funções do app.js). Página `#acessos` lista membros (RPC `equipe_acessos`),
+  dono adiciona pessoa só-PIN, edita papel/ativo/`equipe_id`. PIN: hash bcrypt, conferido no banco (`conferir_pin`,
+  bloqueia 1 min após 5 erros). Modo balcão é por aparelho (`crm-balcao-<empresa>`); `operadorAtual` = quem digitou o
+  PIN; pedido novo grava `lancadoPor`.
 
 ### Pedidos e entregas (substitui o Saipos no delivery e balcão)
 
