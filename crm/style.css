@@ -221,6 +221,10 @@ tr.clicavel { cursor: pointer; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 td.acoes { white-space: nowrap; text-align: right; }
 td.acoes > * + * { margin-left: 4px; }
+/* Equipe e acessos: os botões da linha quebram em vez de esconder a tabela para o lado */
+.tabela-acessos td.acoes { white-space: normal; min-width: 150px; }
+.tabela-acessos td.acoes .btn-ver { margin: 2px 0 2px 4px; }
+.email-quebra { overflow-wrap: anywhere; }
 td small { color: var(--tinta-3); display: block; }
 .vazio { text-align: center; color: var(--tinta-3); padding: 34px 16px; }
 .vazio b { display: block; color: var(--tinta-2); font-size: 15px; margin-bottom: 4px; }
