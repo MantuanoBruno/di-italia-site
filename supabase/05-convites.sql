@@ -41,3 +41,7 @@ language sql stable security definer set search_path = '' as $$
 $$;
 revoke execute on function public.usuario_por_email(text) from anon, authenticated, public;
 grant execute on function public.usuario_por_email(text) to service_role;
+
+-- 3. A função do servidor (chave secreta = papel service_role) precisa ler e gravar em membros.
+--    Neste projeto novo o Supabase não dá essa permissão sozinho, então damos só o necessário.
+grant select, insert, update on public.membros to service_role;
