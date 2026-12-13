@@ -125,14 +125,18 @@
     const linhas = A.lista.filter(m => !estado.busca || semAcento(m.nome).includes(semAcento(estado.busca))).map(m => `<tr class="${m.ativo ? '' : 'inativo'}">
       <td><b>${esc(m.nome)}</b>${m.sou_eu ? ' <span class="tag ok">você</span>' : ''}<small>${m.papel === 'entregador' && m.equipe_id ? 'Cadastro: ' + esc(nomeEquipe(m.equipe_id) || '—') : ''}</small></td>
       <td>${esc(NOMES_PAPEL[m.papel] || m.papel)}</td>
-      <td>${m.tem_login ? '✓ e-mail e senha' : '<span style="color:var(--tinta-3)">só PIN</span>'}</td>
+      <td>${m.tem_login ? (m.email ? esc(m.email) : '✓ e-mail e senha') + (m.convite_pendente ? ' <span class="tag">convite pendente</span>' : '')
+        : '<span style="color:var(--tinta-3)">só PIN</span>'}</td>
       <td>${m.tem_pin ? '✓ definido' : '<span style="color:var(--tinta-3)">—</span>'}</td>
       <td><span class="tag ${m.ativo ? 'ok' : ''}">${m.ativo ? 'Ativo' : 'Desativado'}</span></td>
       <td class="acoes">${dono || m.sou_eu ? `<button class="btn-ver" data-acao="acessoPin" data-id="${m.id}">PIN</button>` : ''}
-        ${dono ? `<button class="btn-ver" data-acao="acessoEditar" data-id="${m.id}">Editar</button>` : ''}</td></tr>`);
+        ${dono ? `<button class="btn-ver" data-acao="acessoEditar" data-id="${m.id}">Editar</button>` : ''}
+        ${dono && !m.tem_login ? `<button class="btn-ver" data-acao="acessoConvidar" data-id="${m.id}" title="Convidar por e-mail">Convidar</button>` : ''}
+        ${dono && m.convite_pendente ? `<button class="btn-ver" data-acao="acessoReenviar" data-id="${m.id}" title="Reenviar o convite por e-mail">Reenviar</button>` : ''}</td></tr>`);
     const balcao = Balcao.config();
     return tituloPagina('Equipe e acessos', 'Quem pode entrar no sistema, com qual papel, e o PIN do balcão.',
-      dono ? `<button class="btn-pri" data-acao="acessoNovo">+ Adicionar pessoa</button>` : '') +
+      dono ? `<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn-claro" data-acao="acessoNovo" style="width:auto;border:1px solid var(--linha, #e5dccd)">+ Só com PIN</button>
+        <button class="btn-pri" data-acao="acessoConvidar">+ Convidar por e-mail</button></div>` : '') +
       (A.erro ? `<div class="caixa" style="color:var(--vermelho)">${esc(A.erro)}</div>` : '') +
       tabela(['Pessoa', 'Papel', 'Entra com', 'PIN', 'Situação', ''], linhas, 'Ninguém cadastrado ainda.') +
       `<div class="config-grade" style="margin-top:18px">
@@ -154,7 +158,8 @@
             ${linhaTotal('Cozinha', 'pedidos e estoque')}
             ${linhaTotal('Entregador', 'só as entregas dele')}
           </div>
-          <p style="color:var(--tinta-3);font-size:12px;margin-bottom:0">Convidar alguém por e-mail (para usar no celular) chega na próxima etapa.</p>
+          <p style="color:var(--tinta-3);font-size:12px;margin-bottom:0"><b>Convidar por e-mail</b>: a pessoa recebe um link, cria a senha e entra pelo celular
+            ou por qualquer computador. <b>Só com PIN</b>: entra apenas no computador da loja em modo balcão.</p>
         </div>
       </div>`;
   };
@@ -167,6 +172,17 @@
         : `<div class="campo"><label for="ac-pin">PIN (4 a 8 números)</label><input id="ac-pin" type="password" inputmode="numeric" maxlength="8" autocomplete="new-password"></div>`}`;
   }
   const valor = id => (document.getElementById(id) || {}).value || '';
+
+  // Chama a função do servidor "convidar-membro" (ela usa a chave secreta, que nunca vem para o site).
+  async function chamarConvite(corpo) {
+    const { data, error } = await Sessao.cliente.functions.invoke('convidar-membro', {
+      body: { ...corpo, empresa_id: empresaId(), redirectTo: new URL('nova-senha.html', location.href).href }
+    });
+    if (!error) return data || { ok: false, erro: 'Resposta vazia do servidor.' };
+    // Erro com resposta do servidor (ex.: 403): a mensagem em português vem no corpo.
+    try { const r = await error.context.json(); if (r && r.erro) return r; } catch (e) { /* sem corpo */ }
+    return { ok: false, erro: navigator.onLine ? 'Não foi possível falar com o servidor de convites.' : 'Sem internet.' };
+  }
 
   Object.assign(ACOES, {
     acessoNovo: () => janelaPersonalizada('Adicionar pessoa', formPessoa(null) +
@@ -228,6 +244,35 @@
         const { error } = await Sessao.cliente.rpc('remover_pin', { m: el.dataset.id });
         if (error) return avisar(error.message, true);
         avisar('PIN removido.'); A.lista = null; renderizar();
+      })();
+    },
+
+    // Convidar por e-mail: pessoa nova ou alguém que hoje só tem PIN (data-id).
+    acessoConvidar: el => {
+      const m = el.dataset.id ? (A.lista || []).find(x => x.id === el.dataset.id) : null;
+      const corpo = formPessoa(m ? { ...m, sou_eu: false } : null).replace(/<label class="chk largo">[\s\S]*?<\/label>|<div class="campo"><label for="ac-pin">[\s\S]*?<\/div>/, '');
+      janelaPersonalizada(m ? 'Convidar ' + m.nome : 'Convidar por e-mail',
+        `<div class="campo largo"><label for="ac-email">E-mail da pessoa <span class="obrig">*</span></label><input id="ac-email" type="email" maxlength="120" autocomplete="off"></div>` + corpo +
+        '<p class="largo" style="color:var(--tinta-2);font-size:13px;margin:0">A pessoa recebe um e-mail com um link para criar a senha. Depois entra pelo celular ou qualquer computador, em <b>/crm/</b>.</p>',
+        'Enviar convite', () => {
+          const email = valor('ac-email').trim(), nome = valor('ac-nome').trim();
+          if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return 'Digite um e-mail válido.';
+          if (!nome) return 'Digite o nome.';
+          (async () => {
+            avisar('Enviando convite...');
+            const r = await chamarConvite({ acao: 'convidar', email, nome, papel: valor('ac-papel'), equipe_id: valor('ac-equipe') || null, membro_id: m ? m.id : null });
+            if (!r.ok) return avisar(r.erro || 'Não foi possível convidar.', true);
+            avisar(r.mensagem); A.lista = null; renderizar();
+          })();
+          return null;
+        });
+    },
+
+    acessoReenviar: el => {
+      (async () => {
+        avisar('Enviando de novo...');
+        const r = await chamarConvite({ acao: 'reenviar', membro_id: el.dataset.id });
+        avisar(r.ok ? r.mensagem : (r.erro || 'Não foi possível reenviar.'), !r.ok);
       })();
     },
 
