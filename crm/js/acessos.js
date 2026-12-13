@@ -101,7 +101,7 @@
     (!window.operadorAtual || ['dono', 'gerente'].includes(operadorAtual.papel));
 
   async function carregarEquipe() {
-    if (!empresaId() || A.carregando) return;
+    if (!empresaId() || A.carregando) return Promise.resolve();
     A.carregando = true;
     const { data, error } = await Sessao.cliente.rpc('equipe_acessos', { e: empresaId() });
     A.carregando = false;
@@ -168,7 +168,7 @@
   function formPessoa(m) {
     return `<div class="campo"><label for="ac-nome">Nome <span class="obrig">*</span></label><input id="ac-nome" type="text" maxlength="60" value="${esc((m && m.nome) || '')}"></div>
       <div class="campo"><label for="ac-papel">Papel</label><select id="ac-papel" ${m && m.sou_eu ? 'disabled' : ''}>${opcoesPapel((m && m.papel) || 'caixa')}</select></div>
-      <div class="campo"><label for="ac-equipe">Cadastro na Equipe (para entregador: liga às entregas dele)</label><select id="ac-equipe">${opcoesEquipe(m && m.equipe_id)}</select></div>
+      <div class="campo"><label for="ac-equipe">Qual funcionário é? (opcional; importante para entregador)</label><select id="ac-equipe">${opcoesEquipe(m && m.equipe_id)}</select></div>
       ${m ? `<label class="chk largo"><input type="checkbox" id="ac-ativo" ${m.ativo ? 'checked' : ''} ${m.sou_eu ? 'disabled' : ''}> Ativo (desmarque quando a pessoa sair da equipe)</label>`
         : `<div class="campo"><label for="ac-pin">PIN (4 a 8 números)</label><input id="ac-pin" type="password" inputmode="numeric" maxlength="8" autocomplete="new-password"></div>`}`;
   }
@@ -284,8 +284,100 @@
       })();
     },
 
+    // Detalhes do funcionário > "Dar acesso ao sistema".
+    acessoDoFuncionario: el => { const p = (db.equipe || []).find(x => x.id === el.dataset.id); if (p) oferecerAcesso(p, false); },
+
     trocarPessoa: () => Balcao.pedirPin()
   });
+  /* ---------- 2b. Acesso já no cadastro do funcionário ----------
+     Ao cadastrar alguém em "Funcionários e prestadores", o dono já escolhe como a pessoa vai entrar:
+     convite por e-mail (celular), só PIN (computador da loja) ou "agora não". */
+  const PAPEL_DO_CARGO = { 'Entregador': 'entregador', 'Gerente': 'gerente', 'Caixa': 'caixa', 'Garçom': 'atendente', 'Maître': 'atendente',
+    'Barman': 'atendente', 'Cozinheiro(a)': 'cozinha', 'Pizzaiolo': 'cozinha', 'Auxiliar de cozinha': 'cozinha' };
+  const papelDoCargo = cargo => PAPEL_DO_CARGO[cargo] || 'atendente';
+  const acessoDe = p => (A.lista || []).find(m => m.equipe_id === p.id);
+
+  function oferecerAcesso(p, recemCriado) {
+    if (!ehDono() || !window.usuarioAtual) return;
+    janelaPersonalizada((recemCriado ? 'Cadastrado! ' : '') + 'Acesso ao sistema para ' + p.nome.split(' ')[0],
+      `<div class="campo largo"><label for="af-modo">Como ${esc(p.nome.split(' ')[0])} vai entrar no sistema?</label>
+        <select id="af-modo"><option value="email">Login com e-mail e senha (celular ou qualquer computador)</option>
+          <option value="pin">Só PIN, no computador da loja (modo balcão)</option>
+          <option value="nao">Agora não (não usa o sistema)</option></select></div>
+      <div class="campo largo" data-af="email"><label for="af-email">E-mail da pessoa</label><input id="af-email" type="email" maxlength="120" autocomplete="off"></div>
+      <div class="campo" data-af="pin" style="display:none"><label for="af-pin">PIN (4 a 8 números)</label><input id="af-pin" type="password" inputmode="numeric" maxlength="8" autocomplete="new-password"></div>
+      <div class="campo" data-af="papel"><label for="af-papel">O que pode ver (papel)</label><select id="af-papel">${opcoesPapel(papelDoCargo(p.cargo))}</select></div>
+      <p class="largo" data-af="papel" style="color:var(--tinta-2);font-size:13px;margin:0">Sugerido pela função "${esc(p.cargo)}". Por e-mail, a pessoa recebe um link para criar a senha.
+        Dá para mudar depois em <b>Equipe e acessos</b>.</p>`,
+      recemCriado ? 'Continuar' : 'Dar acesso', () => {
+        const modo = valor('af-modo'), papel = valor('af-papel');
+        if (modo === 'nao') return null;
+        if (modo === 'email') {
+          const email = valor('af-email').trim();
+          if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return 'Digite um e-mail válido (ou escolha "Agora não").';
+          (async () => {
+            avisar('Enviando convite...');
+            const r = await chamarConvite({ acao: 'convidar', email, nome: p.nome, papel, equipe_id: p.id, membro_id: null });
+            if (!r.ok) return avisar(r.erro || 'Não foi possível convidar.', true);
+            avisar(r.mensagem); A.lista = null; renderizar();
+          })();
+          return null;
+        }
+        const pin = valor('af-pin');
+        if (!/^\d{4,8}$/.test(pin)) return 'O PIN precisa ter de 4 a 8 números.';
+        (async () => {
+          const { data, error } = await Sessao.cliente.from('membros').insert({
+            empresa_id: empresaId(), nome: p.nome, papel, equipe_id: p.id, ativo: true
+          }).select('id').single();
+          if (error) return avisar('Não foi possível dar o acesso: ' + Sessao.traduzirErro(error), true);
+          const r = await Sessao.cliente.rpc('definir_pin', { m: data.id, pin });
+          if (r.error) return avisar('Pessoa criada, mas o PIN não foi salvo: ' + r.error.message, true);
+          avisar(`${p.nome.split(' ')[0]} já pode entrar com o PIN.`); A.lista = null; renderizar();
+        })();
+        return null;
+      });
+  }
+  // Mostra só os campos do modo escolhido.
+  document.addEventListener('change', e => {
+    if (e.target.id !== 'af-modo') return;
+    const m = e.target.value;
+    document.querySelectorAll('[data-af]').forEach(el => {
+      // style.display (e não "hidden"), porque o CSS de .campo usaria display:flex por cima do hidden.
+      el.style.display = (el.dataset.af === 'papel' ? m === 'nao' : el.dataset.af !== m) ? 'none' : '';
+    });
+  });
+  // No convite pela tela Equipe e acessos: escolher o funcionário preenche o nome.
+  document.addEventListener('change', e => {
+    if (e.target.id !== 'ac-equipe' || !e.target.value) return;
+    const p = (db.equipe || []).find(x => x.id === e.target.value), nome = document.getElementById('ac-nome');
+    if (p && nome && !nome.value.trim()) nome.value = p.nome;
+    const papel = document.getElementById('ac-papel');
+    if (p && papel && !papel.disabled) papel.value = papelDoCargo(p.cargo);
+  });
+
+  // "+ Novo funcionário": depois de cadastrar, já pergunta sobre o acesso.
+  const novoOriginal = ACOES.novo;
+  ACOES.novo = el => {
+    if (el.dataset.tipo === 'equipe' && ehDono() && window.usuarioAtual) {
+      return abrirFormulario('equipe', null, {}, registro => setTimeout(() => oferecerAcesso(registro, true), 250));
+    }
+    return novoOriginal(el);
+  };
+
+  // Detalhes do funcionário: mostra se tem acesso e o botão para dar acesso.
+  const detalhePessoaOriginal = detalhePessoa;
+  detalhePessoa = function (p) {
+    let html = detalhePessoaOriginal(p);
+    if (!window.usuarioAtual || !paginaPermitida('acessos')) return html;
+    if (A.lista === null) { carregarEquipe().then(() => { if (estado.selecionado && estado.selecionado.id === p.id) desenharDetalhes(); }); return html; }
+    const m = acessoDe(p);
+    const bloco = m
+      ? `<h3>Acesso ao sistema</h3><p style="margin:0 0 8px;font-size:13.5px">${esc(NOMES_PAPEL[m.papel] || m.papel)} · ${m.tem_login ? (m.convite_pendente ? 'convite pendente' : 'e-mail e senha') : 'só PIN'}${m.ativo ? '' : ' · desativado'}</p>`
+      : `<h3>Acesso ao sistema</h3><p style="margin:0 0 8px;color:var(--tinta-2);font-size:13.5px">Ainda não entra no sistema.</p>
+         ${ehDono() ? `<button class="btn-sec" style="width:100%;justify-content:center" data-acao="acessoDoFuncionario" data-id="${p.id}">Dar acesso ao sistema</button>` : ''}`;
+    return html.replace(/(<h3>Faltas e atrasos)/, bloco + '$1');
+  };
+
   // Caixinha e lista do modo balcão (evento "change", porque o clique do app.js cancela o clique em caixinhas).
   function balcaoLigar(el) {
       const ligar = el.checked;
