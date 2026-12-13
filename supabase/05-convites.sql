@@ -10,6 +10,7 @@
 -- =====================================================================
 
 -- 1. Lista da equipe com e-mail e "convite pendente" (a pessoa ainda não criou a senha).
+begin;
 drop function if exists public.equipe_acessos(uuid);
 create function public.equipe_acessos(e uuid)
 returns table (id uuid, nome text, papel text, ativo boolean, equipe_id text, tem_login boolean, tem_pin boolean,
@@ -19,7 +20,8 @@ language sql stable security definer set search_path = '' as $$
          m.usuario_id = (select auth.uid()),
          -- O e-mail só aparece para o dono e o gerente.
          case when public.meu_papel(e) in ('dono', 'gerente') then u.email::text end,
-         u.id is not null and u.last_sign_in_at is null
+         -- Pendente = ainda não entrou OU entrou pelo link mas não criou a senha.
+         u.id is not null and (u.last_sign_in_at is null or coalesce(u.encrypted_password, '') = '')
   from public.membros m
   left join auth.users u on u.id = m.usuario_id
   where m.empresa_id = e and public.meu_papel(e) is not null
@@ -27,12 +29,14 @@ language sql stable security definer set search_path = '' as $$
 $$;
 revoke execute on function public.equipe_acessos(uuid) from anon, public;
 grant execute on function public.equipe_acessos(uuid) to authenticated;
+commit;
 
 -- 2. Achar a conta de um e-mail. Só o servidor (chave secreta) pode chamar.
-create or replace function public.usuario_por_email(em text)
-returns table (id uuid, confirmado boolean, ja_entrou boolean)
+drop function if exists public.usuario_por_email(text);
+create function public.usuario_por_email(em text)
+returns table (id uuid, confirmado boolean, ja_entrou boolean, tem_senha boolean)
 language sql stable security definer set search_path = '' as $$
-  select u.id, u.email_confirmed_at is not null, u.last_sign_in_at is not null
+  select u.id, u.email_confirmed_at is not null, u.last_sign_in_at is not null, coalesce(u.encrypted_password, '') <> ''
   from auth.users u where lower(u.email) = lower(trim(em)) limit 1
 $$;
 revoke execute on function public.usuario_por_email(text) from anon, authenticated, public;
