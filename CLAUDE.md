@@ -111,6 +111,9 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
   dono adiciona pessoa só-PIN, edita papel/ativo/`equipe_id`. PIN: hash bcrypt, conferido no banco (`conferir_pin`,
   bloqueia 1 min após 5 erros). Modo balcão é por aparelho (`crm-balcao-<empresa>`); `operadorAtual` = quem digitou o
   PIN; pedido novo grava `lancadoPor`.
+- **Convites por e-mail** (SQL `05-convites.sql` + Edge Function `supabase/functions/convidar-membro`, publicada pelo painel
+  com "Verify JWT" desligado): só o dono convida; a função usa a chave secreta (nunca no site), confere o login, e liga a
+  conta ao restaurante. E-mail sai pelo SMTP do Brevo (Supabase > Auth > SMTP); modelos de e-mail traduzidos no painel.
 
 ### Pedidos e entregas (substitui o Saipos no delivery e balcão)
 
