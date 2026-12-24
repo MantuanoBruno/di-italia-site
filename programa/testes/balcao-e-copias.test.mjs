@@ -79,6 +79,58 @@ comPrograma('quem saiu da equipe perde o PIN guardado', async ({ banco, abrir })
   await esperar(async () => (await pessoas()).join() === 'ana');
 });
 
+comPrograma('travar pelo PIN fecha a janela aberta e devolve o pedido que estava pela metade', async ({ banco, abrir }) => {
+  banco.pessoasComPin = [ANA];
+  const a = await abrir();
+  await entrar(a.tela);
+  await a.tela.evaluate(() => {
+    db.pedidos.push({ id: 'p1', numero: 1, tipo: 'Balcão', status: 'Em preparo', data: hoje(), criadoEm: new Date().toISOString(), prometidoPara: new Date().toISOString(), horarios: {}, itens: [{ nome: 'Pizza', qtd: 1, preco: 40 }], pagamentos: [], subtotal: 40, total: 40 }); salvar();
+    ACOES.editarPedido({ dataset: { id: 'p1' } });
+    estado.rascunho.obs = 'sem cebola';
+    abrirFormulario('clientes');
+    Balcao.salvarConfig({ ativo: true, minutos: 0 }); Balcao.pedirPin();
+  });
+  await a.tela.waitForSelector('.balcao-teclado');
+  assert.equal(await a.tela.evaluate(() => janela.open), false);
+  await a.tela.keyboard.press('Control+k');
+  assert.equal(await a.tela.evaluate(() => janela.open), false);
+  await digitar(a.tela, 'ana', '9731');
+  await esperar(async () => await operador(a.tela) === 'dono');
+  assert.deepEqual(await a.tela.evaluate(() => [estado.pagina, estado.rascunho && estado.rascunho.obs]), ['novoPedido', 'sem cebola']);
+});
+
+comPrograma('quem entrou com PIN sem internet e saiu da equipe é bloqueado quando ela volta', async ({ banco, abrir }) => {
+  banco.pessoasComPin = [ANA, BETO];
+  const a = await abrir();
+  await entrar(a.tela);
+  await a.tela.evaluate(() => { Balcao.salvarConfig({ ativo: true, minutos: 0 }); Balcao.vigiar(); Balcao.pedirPin(); });
+  await digitar(a.tela, 'ana', '9731');
+  await esperar(async () => await operador(a.tela) === 'dono');
+  await a.mudarInternet(false);
+  await a.tela.evaluate(() => Balcao.pedirPin());
+  await a.tela.waitForSelector('#balcaoPede:has-text("Sem internet")');
+  await digitar(a.tela, 'ana', '9731');
+  await esperar(async () => await operador(a.tela) === 'dono');
+  banco.pessoasComPin = [BETO];
+  await a.mudarInternet(true);
+  await esperar(async () => await operador(a.tela) === 'bloqueado');
+  assert.deepEqual(await nomesNoPainel(a.tela), ['Beto']);
+});
+
+comPrograma('nome de categoria com código não roda na tela', async ({ abrir }) => {
+  const a = await abrir();
+  await entrar(a.tela);
+  const rodou = await a.tela.evaluate(async () => {
+    const mau = '<img src=x onerror="window.invadiu=1">';
+    db.categorias.push({ id: 'mau', nome: mau, emoji: mau, setor: mau }); db.cardapio.push({ id: 'pr', nome: mau, categoria: mau, preco: 1, disponivel: true }); db.formas.push({ id: 'fm', nome: mau, ativo: true, usos: ['Balcão', 'Delivery'] });
+    db.canais.push({ id: 'cm', nome: mau, ativo: true, usos: ['Balcão', 'Delivery'] }); db.equipe.push({ id: 'em', nome: mau, cargo: 'Entregador', ativo: true }); db.fornecedores.push({ id: 'fo', nome: mau });
+    salvar();
+    for (const p of Object.keys(PAGINAS)) { irPara(p); await new Promise(r => setTimeout(r, 60)); }
+    return !!window.invadiu;
+  });
+  assert.equal(rodou, false);
+});
+
 comPrograma('cópia de segurança: faz, copia para a segunda pasta e volta no tempo', async ({ banco, abrir, pastas }) => {
   const pendrive = novaPasta();
   try {

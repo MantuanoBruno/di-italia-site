@@ -385,7 +385,7 @@
       const ligar = el.checked;
       Balcao.salvarConfig({ ...Balcao.config(), ativo: ligar });
       avisar(ligar ? 'Modo balcão ligado neste computador.' : 'Modo balcão desligado neste computador.');
-      if (ligar) Balcao.pedirPin();
+      if (ligar) { Balcao.vigiar(); Balcao.pedirPin(); }
       else { window.operadorAtual = null; aplicarPapel(); }
   }
   document.addEventListener('change', e => {
@@ -408,6 +408,10 @@
 
     // Enquanto ninguém se identifica, o CRM fica travado: sem menu e sem telas de dinheiro por trás do painel.
     travar() {
+      // Guarda onde a pessoa estava (inclusive um pedido pela metade) para voltar ao mesmo lugar depois do PIN.
+      if (papelAtual() !== 'bloqueado') this.antes = { pagina: estado.pagina, rascunho: estado.rascunho };
+      aoConfirmarJanela = null;
+      if (janela.open) janela.close(); // uma janela aberta ficaria por cima do painel do PIN
       window.operadorAtual = { papel: 'bloqueado', nome: '', nomePapel: 'Aguardando' };
       document.querySelector('.app').inert = true;
       aplicarPapel();
@@ -417,7 +421,11 @@
       document.querySelector('.app').inert = false;
       document.querySelectorAll('.painel-entrada.balcao').forEach(x => x.remove());
       Balcao.ultimoUso = Date.now();
-      aplicarPapel();
+      const antes = this.antes;
+      this.antes = null;
+      if (antes && !estado.rascunho) estado.rascunho = antes.rascunho;
+      if (antes && antes.rascunho && paginaPermitida(antes.pagina)) irPara(antes.pagina); else aplicarPapel();
+      atualizarCartao();
     },
     painel(html) {
       document.querySelectorAll('.painel-entrada.balcao').forEach(x => x.remove());
@@ -441,7 +449,7 @@
           return this.teclado(guardadas.map(p => ({ ...p, equipe_id: p.equipeId, livre: !comPin.includes(p.id) })).filter(p => !p.livre || !['dono', 'gerente'].includes(p.papel)), async (p, pin) => {
             const r = await pinLocal.conferir(empresaId(), p.id, pin);
             if (r.semPin) { Balcao.pedirPin(); return { ok: false, motivo: '' }; }
-            return r.ok ? { ...r, nome: p.nome, papel: p.papel, equipe_id: p.equipe_id } : r;
+            return r.ok ? { ...r, nome: p.nome, papel: p.papel, equipe_id: p.equipe_id, offline: true } : r;
           }, 'Sem internet. Toque no seu nome');
         }
       }
@@ -464,7 +472,28 @@
       });
     },
     entrarSemPin(p) {
-      this.liberar({ membroId: p.id || null, nome: p.nome, papel: p.papel, nomePapel: NOMES_PAPEL[p.papel] || p.papel, equipeId: p.equipeId || null, semPin: true });
+      this.liberar({ membroId: p.id || null, nome: p.nome, papel: p.papel, nomePapel: NOMES_PAPEL[p.papel] || p.papel, equipeId: p.equipeId || null, semPin: true, offline: true });
+    },
+
+    guardarPessoas(pessoas) {
+      Guarda.gravar(this.chaveLista(), JSON.stringify(pessoas.map(m => ({ id: m.id, nome: m.nome, papel: m.papel, equipeId: m.equipe_id }))));
+      if (pinLocal) pinLocal.manterSo(empresaId(), pessoas.map(m => m.id)); // esquece quem saiu ou ficou sem PIN
+    },
+
+    // Quem entrou sem internet é conferido quando ela volta: pode ter mudado de papel ou saído da equipe.
+    async conferirQuemEntrou() {
+      const op = window.operadorAtual;
+      if (!Balcao.ligado() || !op || !op.offline || !navigator.onLine || this.conferindo) return;
+      if (op.semPin && (janela.open || estado.pagina === 'novoPedido')) return; // no meio de um pedido: espera terminar
+      this.conferindo = true;
+      try {
+        const { data, error } = await Sessao.comLimite(Sessao.cliente.rpc('equipe_acessos', { e: empresaId() }), 6000);
+        if (error || window.operadorAtual !== op) return;
+        const pessoas = data.filter(m => m.ativo && m.tem_pin), eu = pessoas.find(m => m.id === op.membroId);
+        if (op.semPin || !eu || eu.papel !== op.papel) Balcao.pedirPin();
+        else { op.offline = false; this.guardarPessoas(pessoas); }
+      } catch (e) { /* ainda sem falar com o servidor: tenta de novo depois */ }
+      finally { this.conferindo = false; }
     },
 
     async pedirPin() {
@@ -478,20 +507,28 @@
       } catch (e) { error = e; }
       if (error) { console.warn('Não foi possível carregar a equipe', error); return this.semInternet(); }
       const pessoas = (data || []).filter(m => m.ativo && m.tem_pin);
-      Guarda.gravar(this.chaveLista(), JSON.stringify(pessoas.map(m => ({ id: m.id, nome: m.nome, papel: m.papel, equipeId: m.equipe_id }))));
+      const jaHouvePin = this.pessoasGuardadas().length > 0;
+      if (!pessoas.length && jaHouvePin) {
+        // Havia PIN e não há mais: liberar agora daria a qualquer um o acesso de quem fez o login neste computador.
+        this.painel(`<h2>Ninguém tem PIN</h2><p>O modo balcão está ligado, mas ninguém da equipe tem PIN. Para usar, entre de novo com e-mail e senha e cadastre o PIN em Equipe e acessos.</p>
+          <button type="button" class="btn-pri" id="balcaoEntrar">Entrar com e-mail e senha</button>`);
+        document.getElementById('balcaoEntrar').onclick = () => { Guarda.apagar(this.chaveLista()); Sessao.sair(); };
+        return;
+      }
+      this.guardarPessoas(pessoas);
       if (!pessoas.length) {
         this.liberar(null);
         avisar('Modo balcão ligado, mas ninguém tem PIN ainda. Cadastre em Equipe e acessos.', true);
         return;
       }
-      if (pinLocal) pinLocal.manterSo(empresaId(), pessoas.map(m => m.id)); // esquece quem saiu ou ficou sem PIN
       this.teclado(pessoas, async (p, pin) => {
-        let r, erro;
-        try { ({ data: r, error: erro } = await Sessao.comLimite(Sessao.cliente.rpc('conferir_pin', { m: p.id, pin }), 10000)); }
+        let r, erro, http;
+        try { ({ data: r, error: erro, status: http } = await Sessao.comLimite(Sessao.cliente.rpc('conferir_pin', { m: p.id, pin }), 10000)); }
         catch (e) { erro = e; }
-        if (erro) return Sessao.erroDeRede(erro) ? null : { ok: false, motivo: Sessao.traduzirErro(erro) };
+        if (erro) return http >= 500 || Sessao.erroDeRede(erro) ? null : { ok: false, motivo: Sessao.traduzirErro(erro) };
         if (!r) return { ok: false, motivo: 'O servidor não respondeu. Tente de novo.' };
         if (r.ok) lembrarPin(p.id, pin);
+        else if (pinLocal) pinLocal.esquecerSeFor(empresaId(), p.id, pin);
         return r;
       });
     },
@@ -515,11 +552,12 @@
         if (digitado.length < 4) { document.getElementById('balcaoErro').textContent = 'O PIN tem pelo menos 4 números.'; return; }
         const pin = digitado; digitado = ''; bolas();
         const pessoa = escolhido;
+        document.getElementById('balcaoErro').textContent = 'Conferindo...';
         const r = await conferirPin(pessoa, pin);
         if (!el.isConnected) return; // o painel já foi trocado enquanto a resposta vinha
         if (!r) return Balcao.semInternet();
         if (!r.ok) { document.getElementById('balcaoErro').textContent = r.motivo; return; }
-        Balcao.liberar({ membroId: pessoa.id, nome: r.nome, papel: r.papel, nomePapel: NOMES_PAPEL[r.papel] || r.papel, equipeId: r.equipe_id });
+        Balcao.liberar({ membroId: pessoa.id, nome: r.nome, papel: r.papel, nomePapel: NOMES_PAPEL[r.papel] || r.papel, equipeId: r.equipe_id, offline: !!r.offline });
         avisar(`Olá, ${r.nome.split(' ')[0]}!`);
       };
       el.addEventListener('click', e => {
@@ -542,6 +580,8 @@
       // Teclado do computador também funciona.
       el.tabIndex = -1; el.focus();
       el.addEventListener('keydown', e => {
+        // Sem isto, o Enter também "clicaria" no último número tocado com o mouse.
+        if (/^\d$/.test(e.key) || ['Backspace', 'Enter'].includes(e.key)) e.preventDefault();
         if (/^\d$/.test(e.key) && digitado.length < 8) { digitado += e.key; bolas(); }
         else if (e.key === 'Backspace') { digitado = digitado.slice(0, -1); bolas(); }
         else if (e.key === 'Enter') conferir();
@@ -551,14 +591,17 @@
     // Pede o PIN de novo depois de X minutos parado.
     ultimoUso: Date.now(),
     vigiar() {
+      if (this.vigiando) return;
+      this.vigiando = true;
       ['click', 'keydown', 'touchstart'].forEach(ev => document.addEventListener(ev, () => { Balcao.ultimoUso = Date.now(); }, true));
       setInterval(() => {
+        Balcao.conferirQuemEntrou();
         const min = Number(Balcao.config().minutos) || 0;
         if (!Balcao.ligado() || !min || !window.operadorAtual || document.querySelector('.painel-entrada.balcao')) return;
         if (Date.now() - Balcao.ultimoUso > min * 60000) Balcao.pedirPin();
       }, 20000);
       // A internet voltou: quem entrou sem PIN precisa se identificar.
-      window.addEventListener('online', () => { if (Balcao.ligado() && window.operadorAtual && operadorAtual.semPin) Balcao.pedirPin(); });
+      window.addEventListener('online', () => Balcao.conferirQuemEntrou());
     }
   };
 

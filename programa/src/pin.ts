@@ -18,6 +18,8 @@ const embaralhar = promisify<string, Buffer, number, Buffer>(scrypt);
 export type Resposta = { ok: boolean; motivo?: string; semPin?: boolean };
 
 export class Pins {
+  private vez: Promise<unknown> = Promise.resolve();
+
   constructor(private readonly banco: Banco) {}
 
   /** Pessoas com PIN guardado neste computador. */
@@ -42,7 +44,27 @@ export class Pins {
     this.banco.sql.prepare('DELETE FROM acessos WHERE restaurante = ? AND pessoa = ?').run(restaurante, pessoa);
   }
 
-  async conferir(restaurante: string, pessoa: string, pin: string): Promise<Resposta> {
+  /** O servidor recusou este PIN. Se é o que está guardado aqui, foi trocado em outro aparelho: não vale mais. */
+  async esquecerSeFor(restaurante: string, pessoa: string, pin: string): Promise<void> {
+    const linha = this.banco.sql.prepare('SELECT segredo FROM acessos WHERE restaurante = ? AND pessoa = ?').get(restaurante, pessoa);
+    if (linha && await this.ehEste(linha.segredo as Uint8Array, pin).catch(() => true)) this.esquecer(restaurante, pessoa);
+  }
+
+  private async ehEste(segredo: Uint8Array, pin: string): Promise<boolean> {
+    const { result } = await safeStorage.decryptStringAsync(Buffer.from(segredo));
+    const [sal, esperado] = result.split(':').map((x) => Buffer.from(x, 'hex'));
+    return timingSafeEqual(await embaralhar(pin, sal, 32), esperado);
+  }
+
+  /** Uma conferência por vez, para o limite de erros valer mesmo com pedidos ao mesmo tempo. */
+  conferir(restaurante: string, pessoa: string, pin: string): Promise<Resposta> {
+    if (typeof pin !== 'string') throw new Error('PIN inválido');
+    const resposta = this.vez.then(() => this.conferirAgora(restaurante, pessoa, pin));
+    this.vez = resposta.catch(() => {});
+    return resposta;
+  }
+
+  private async conferirAgora(restaurante: string, pessoa: string, pin: string): Promise<Resposta> {
     const linha = this.banco.sql.prepare('SELECT segredo, bloqueado_ate FROM acessos WHERE restaurante = ? AND pessoa = ?').get(restaurante, pessoa);
     if (!linha) return { ok: false, semPin: true };
     const falta = Number(linha.bloqueado_ate) - Date.now();
@@ -51,9 +73,7 @@ export class Pins {
     const erros = Number(this.banco.sql.prepare('UPDATE acessos SET erros = erros + 1 WHERE restaurante = ? AND pessoa = ? RETURNING erros').get(restaurante, pessoa)?.erros);
     let certo: boolean;
     try {
-      const { result } = await safeStorage.decryptStringAsync(Buffer.from(linha.segredo as Uint8Array));
-      const [sal, esperado] = result.split(':').map((x) => Buffer.from(x, 'hex'));
-      certo = timingSafeEqual(await embaralhar(pin, sal, 32), esperado);
+      certo = await this.ehEste(linha.segredo as Uint8Array, pin);
     } catch {
       // A chave do Windows mudou (outro computador ou usuário): este PIN guardado não serve mais.
       this.esquecer(restaurante, pessoa);

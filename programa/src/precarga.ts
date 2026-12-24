@@ -16,7 +16,10 @@ const grupo = (nome: string, pedidos: string[]) => Object.fromEntries(pedidos.ma
 
 contextBridge.exposeInMainWorld('programa', {
   banco: Object.fromEntries(['ler', 'guardar', 'apagar', 'temRegistros', 'lerRegistros', 'gravarRegistros', 'guardarAntigo'].map((p) => [p, naHora(p)])),
-  impressao: grupo('impressao', ['listar', 'enviar', 'falhas', 'repetir', 'descartar', 'desligadas']),
-  pin: grupo('pin', ['pessoas', 'guardar', 'conferir', 'manterSo', 'esquecer']),
+  impressao: {
+    ...grupo('impressao', ['listar', 'enviar', 'falhas', 'repetir', 'descartar', 'desligadas']),
+    aoMudar: (fazer: () => void) => { ipcRenderer.on('impressao:mudou', () => fazer()); },
+  },
+  pin: grupo('pin', ['pessoas', 'guardar', 'conferir', 'manterSo', 'esquecer', 'esquecerSeFor']),
   copias: grupo('copias', ['situacao', 'fazer', 'ler', 'abrirPasta', 'escolherPastaExtra', 'tirarPastaExtra', 'lerArquivo']),
 });
