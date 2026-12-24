@@ -16,13 +16,14 @@ const LIMITE = 30_000; // ms: sem resposta da impressora depois disso, conta com
 
 export type Papel = {
   html: string;
+  destino: string;          // setor, '@cliente' ou '@caixa' (js/computador.js)
   titulo: string;           // ex.: "Pedido 12 · Cozinha"
   impressora: string;       // nome da impressora no Windows
   largura: 58 | 80;         // mm do papel
   papelDoWindows: boolean;  // usa o tamanho configurado no Windows, em vez de medir a comanda
   fonteGrande: boolean;
 };
-export type Falha = { id: number; titulo: string; impressora: string; erro: string; em: string };
+export type Falha = { id: number; titulo: string; destino: string; impressora: string; erro: string; em: string };
 
 export class Impressao {
   private janela: BrowserWindow | null = null;
@@ -63,7 +64,7 @@ export class Impressao {
   falhas(restaurante: string): Falha[] {
     return this.banco.sql.prepare('SELECT id, papel, erro, criado_em FROM impressoes WHERE restaurante = ? AND erro IS NOT NULL ORDER BY id').all(restaurante).map((l) => {
       const papel = JSON.parse(String(l.papel)) as Papel;
-      return { id: Number(l.id), titulo: papel.titulo, impressora: papel.impressora, erro: String(l.erro), em: String(l.criado_em) };
+      return { id: Number(l.id), titulo: papel.titulo, destino: papel.destino, impressora: papel.impressora, erro: String(l.erro), em: String(l.criado_em) };
     });
   }
 

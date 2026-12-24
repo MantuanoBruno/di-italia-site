@@ -30,6 +30,15 @@ jobs:
           cache: npm
           cache-dependency-path: programa/package-lock.json
       - run: npm ci
+      # Uma impressora de verdade do Windows, que grava o papel num arquivo em vez de imprimir.
+      - name: Instalar a impressora de teste
+        run: |
+          $pasta = "${{ runner.temp }}\papel"; New-Item -ItemType Directory -Force $pasta | Out-Null
+          icacls $pasta /grant "*S-1-1-0:(OI)(CI)F" | Out-Null
+          Add-PrinterPort -Name "$pasta\saida.pdf"
+          Add-Printer -Name "Impressora de Teste" -DriverName "Microsoft Print To PDF" -PortName "$pasta\saida.pdf"
+          "CRM_IMPRESSORA=Impressora de Teste" >> $env:GITHUB_ENV
+          "CRM_IMPRESSORA_ARQUIVO=$pasta\saida.pdf" >> $env:GITHUB_ENV
       - name: Testar o programa
         run: npm run testar
       - name: Gerar o instalador

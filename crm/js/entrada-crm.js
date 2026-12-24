@@ -61,6 +61,7 @@
   if (typeof atualizarMarca === 'function') atualizarMarca();
   if (window.atualizarCartaoPerfil) atualizarCartaoPerfil();
   Nuvem.mostrarStatus();
+  if (window.Computador) Computador.iniciar();
   mostrar();
   if (quem.offline) conferirQuandoVoltar();
   // Modo balcão (js/acessos.js): pede o PIN de quem vai usar este computador.

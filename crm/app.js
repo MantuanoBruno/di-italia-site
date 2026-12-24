@@ -2175,6 +2175,7 @@ const PAGINAS = {
           <div class="campo" style="margin-top:10px"><label for="cfg-motivos">Motivos de cancelamento (um por linha, até 30)</label><textarea id="cfg-motivos" rows="5" data-config-lista="motivosCancelamento">${esc((c.motivosCancelamento || []).join('\n'))}</textarea><span class="ajuda">"Outro motivo" sempre aparece, com texto livre.</span></div>
         </div>
         <div class="caixa"><h3>Impressão</h3>
+          ${window.programa ? '<button class="btn-ver" data-acao="ir" data-pagina="computador" style="margin-bottom:12px">🖨 Escolher as impressoras deste computador</button>' : ''}
           <label class="check-linha" style="margin-top:0"><input type="checkbox" data-config-check="imprimirPorSetor" ${c.imprimirPorSetor ? 'checked' : ''}> Uma comanda de preparo por setor (ex.: Cozinha e Bar em papéis separados)</label>
           <label class="check-linha"><input type="checkbox" data-config-check="imprimirAoConfirmar" ${c.imprimirAoConfirmar ? 'checked' : ''}> Imprimir a comanda de preparo ao confirmar o pedido</label>
           <label class="check-linha"><input type="checkbox" data-config-check="comandaPrecos" ${c.comandaPrecos !== false ? 'checked' : ''}> Preço de cada item na via do cliente</label>
@@ -2194,14 +2195,14 @@ const PAGINAS = {
           ${(() => {
             const usado = new Blob([JSON.stringify(db)]).size, limite = 5 * 1024 * 1024;
             const antigos = pedidosParaArquivar();
-            return `<p style="margin-top:0;color:var(--tinta-2);font-size:13px">O navegador guarda cerca de <b>5 MB</b> por site. Usado agora: <b>${num(usado / 1024 / 1024)} MB</b> (${Math.round((usado / limite) * 100)}%).</p>
-              <div class="barras-h" style="margin-bottom:12px"><div class="linha" style="grid-template-columns:1fr"><div class="trilho"><i style="width:${Math.min(100, (usado / limite) * 100)}%;${usado / limite > 0.8 ? 'background:var(--vermelho)' : ''}"></i></div></div></div>
+            return (Guarda.noPrograma ? `<p style="margin-top:0;color:var(--tinta-2);font-size:13px">Os dados ocupam <b>${num(usado / 1024 / 1024)} MB</b> neste computador. No programa não há limite de 5 MB: só arquive se quiser um sistema mais enxuto.</p>` : `<p style="margin-top:0;color:var(--tinta-2);font-size:13px">O navegador guarda cerca de <b>5 MB</b> por site. Usado agora: <b>${num(usado / 1024 / 1024)} MB</b> (${Math.round((usado / limite) * 100)}%).</p>
+              <div class="barras-h" style="margin-bottom:12px"><div class="linha" style="grid-template-columns:1fr"><div class="trilho"><i style="width:${Math.min(100, (usado / limite) * 100)}%;${usado / limite > 0.8 ? 'background:var(--vermelho)' : ''}"></i></div></div></div>`) + `
               <p style="margin:0 0 10px;color:var(--tinta-2);font-size:13px">Pedidos encerrados antes de ${dataBR(inicioArquivo())}: <b>${antigos.length}</b>. Arquivar baixa uma cópia deles e tira do CRM. O Faturamento não muda.</p>
               <button class="btn-sec" data-acao="arquivarPedidos" ${antigos.length ? '' : 'disabled'}>🗄 Arquivar pedidos antigos</button>`;
           })()}
         </div>
         <div class="caixa"><h3>Cópia de segurança</h3>
-          <p style="margin-top:0;color:var(--tinta-2);font-size:13px">Os dados ficam salvos <b>só neste navegador</b>. Baixe uma cópia de vez em quando (ou para levar a outro computador).</p>
+          <p style="margin-top:0;color:var(--tinta-2);font-size:13px">${Guarda.noPrograma ? 'O programa já faz cópias sozinho (veja em <button class="link" data-acao="ir" data-pagina="computador">Este computador</button>). Aqui você baixa uma cópia avulsa, em .json.' : window.usuarioAtual ? 'Os dados ficam na nuvem, com uma cópia neste navegador. Baixe uma cópia de vez em quando, por garantia.' : 'Os dados ficam salvos <b>só neste navegador</b>. Baixe uma cópia de vez em quando (ou para levar a outro computador).'}</p>
           <div style="display:flex;flex-direction:column;gap:8px">
             <button class="btn-ver" data-acao="exportar">⬇ Baixar cópia (.json)</button>
             <button class="btn-sec" data-acao="importar">⬆ Restaurar de uma cópia</button>
@@ -2426,11 +2427,13 @@ function setoresDoItem(i) {
 }
 const setoresDoPedido = p => [...new Set((p.itens || []).flatMap(setoresDoItem))];
 // Comandas de preparo: uma por setor (ou uma só, se a configuração mandar tudo junto).
+// "destino" diz para qual impressora vai, quando o programa imprime direto (js/computador.js).
 function comandasPreparo(p) {
   const setores = setoresDoPedido(p);
-  if (!db.config.imprimirPorSetor || setores.length <= 1) return [comandaHTML(p, 'cozinha', setores.length === 1 ? setores[0] : '')];
-  return setores.map(st => comandaHTML(p, 'cozinha', st));
+  if (!db.config.imprimirPorSetor || setores.length <= 1) return [comandaDoSetor(p, setores.length === 1 ? setores[0] : '')];
+  return setores.map(st => comandaDoSetor(p, st));
 }
+const comandaDoSetor = (p, setor) => ({ html: comandaHTML(p, 'cozinha', setor), destino: setor, titulo: `Pedido ${p.numero} · ${setor || 'Preparo'}` });
 function comandaHTML(p, via, setor = '') {
   const c = p.clienteId && buscarPor('clientes', p.clienteId), e = p.endereco || {};
   const L = (a, b = '') => `<div class="l"><span>${a}</span><span>${b}</span></div>`;
@@ -2459,9 +2462,12 @@ function comandaHTML(p, via, setor = '') {
     (db.config.rodapeComanda ? `<hr><div class="c">${esc(db.config.rodapeComanda)}</div>` : '') +
     (db.config.incentivoApps && ehApp(p.tipo) && db.config.incentivoTexto ? `<hr><div class="c incentivo"><b>${esc(db.config.incentivoTexto)}</b></div>` : '');
 }
-function imprimir(html) {
+// papeis: lista de { html, destino, titulo }.
+function imprimir(papeis) {
+  // No programa, com a impressora escolhida, sai direto, sem a janela do Windows.
+  if (window.Computador && Computador.imprimir(papeis)) return;
   // Vários papéis (ex.: uma comanda por setor): cada um sai numa folha.
-  document.getElementById('impressao').innerHTML = (Array.isArray(html) ? html : [html]).map(h => `<div class="comanda ${db.config.comandaFonteGrande ? 'fonte-grande' : ''}">${h}</div>`).join('');
+  document.getElementById('impressao').innerHTML = papeis.map(x => `<div class="comanda ${db.config.comandaFonteGrande ? 'fonte-grande' : ''}">${x.html}</div>`).join('');
   window.print();
 }
 // Fechamento (ou parcial) do caixa no mesmo papel de 72 mm da comanda.
@@ -3475,6 +3481,7 @@ const ACOES = {
         Object.assign(cx, { contado, esperado, vendido: arred(soma(vendasDoCaixa(cx), v => v.valor)), fechadoEm: new Date().toISOString(), responsavelFechamento: resp, obs: document.getElementById('cxObs').value.trim() });
         estado.selecionado = { tipo: 'caixas', id: cx.id };
         salvar(); renderizar();
+        if (window.Computador) Computador.aoFecharCaixa(); // cópia de segurança
         const d = diferencaCaixa(cx);
         const dd = diferencaForma(cx, nomeDinheiro());
         avisar('Caixa fechado. ' + txtDiferenca(d) + (Math.abs(dd - d) >= 0.005 ? ` (no ${nomeDinheiro()}: ${txtDiferenca(dd).toLowerCase()})` : '') + '. Veja a conferência ao lado.', d < -0.005 || dd < -0.005);
@@ -3494,11 +3501,11 @@ const ACOES = {
       estado.selecionado = null; salvar(); renderizar(); avisar('Caixa reaberto.');
     });
   },
-  imprimirCaixa: el => { const cx = buscarPor('caixas', el.dataset.id); if (cx) imprimir(caixaHTML(cx)); },
+  imprimirCaixa: el => { const cx = buscarPor('caixas', el.dataset.id); if (cx) imprimir([{ html: caixaHTML(cx), destino: '@caixa', titulo: 'Caixa de ' + dataBR(cx.data) }]); },
   imprimirPedido: el => {
     const p = buscarPor('pedidos', el.dataset.id); if (!p) return;
-    if (el.dataset.via === 'cozinha') imprimir(el.dataset.setor ? [comandaHTML(p, 'cozinha', el.dataset.setor)] : comandasPreparo(p));
-    else imprimir(Array(Math.min(3, Math.max(1, Number(db.config.comandaVias) || 1))).fill(comandaHTML(p, el.dataset.via)));
+    if (el.dataset.via === 'cozinha') imprimir(el.dataset.setor ? [comandaDoSetor(p, el.dataset.setor)] : comandasPreparo(p));
+    else imprimir(Array(Math.min(3, Math.max(1, Number(db.config.comandaVias) || 1))).fill({ html: comandaHTML(p, el.dataset.via), destino: '@cliente', titulo: `Pedido ${p.numero} · Via do cliente` }));
   },
   verCarrinho: () => document.getElementById('detalhes').scrollIntoView({ behavior: 'smooth' }),
   fecharJanela: () => { aoConfirmarJanela = null; montador = null; janela.close(); },

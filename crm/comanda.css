@@ -1,0 +1,20 @@
+/* Visual do papel da comanda. Usado na impressão pelo navegador (index.html) e na direta (comanda.html). */
+.comanda { width: 72mm; font: 12px/1.35 "Courier New", monospace; color: #000; }
+.comanda hr { border: 0; border-top: 1px dashed #000; margin: 6px 0; }
+.comanda .c { text-align: center; }
+.comanda .grande { font-size: 16px; font-weight: 700; margin: 4px 0; }
+.comanda .l { display: flex; justify-content: space-between; gap: 8px; }
+.comanda .item { margin-bottom: 4px; font-size: 13px; }
+.comanda.fonte-grande { font-size: 15px; }
+.comanda.fonte-grande .item { font-size: 16px; }
+.comanda.fonte-grande .grande { font-size: 20px; }
+.comanda .incentivo { font-size: 13px; padding: 4px 0; }
+.comanda.fonte-grande .incentivo { font-size: 15px; }
+.comanda + .comanda { break-before: page; }
+.comanda { overflow-wrap: anywhere; }
+.comanda .l span:last-child { flex: none; max-width: 70%; text-align: right; }
+
+/* Impressão direta: a folha tem a largura do papel e a comanda fica no meio, na área que a impressora alcança. */
+.folha { margin: 0; background: #fff; }
+.folha .comanda { box-sizing: content-box; width: 72mm; padding: 1mm 4mm 0; }
+.folha .comanda[data-largura="58"] { width: 48mm; padding: 1mm 5mm 0; }

@@ -63,7 +63,9 @@ export function ligarPonte({ banco, copias, impressao, pins }: Partes): void {
   atender('pin:manterSo', (_e, restaurante: string, pessoas: string[]) => pins.manterSo(restaurante, pessoas));
   atender('pin:esquecer', (_e, restaurante: string, pessoa: string) => pins.esquecer(restaurante, pessoa));
 
-  atender('copias:situacao', () => ({ ...copias.situacao(), arquivo: banco.arquivo, tamanho: statSync(banco.arquivo).size, versao: app.getVersion() }));
+  // O SQLite grava primeiro num arquivo ao lado (-wal) e depois junta: os dois contam no tamanho.
+  const tamanho = () => ['', '-wal'].reduce((n, fim) => n + (statSync(banco.arquivo + fim, { throwIfNoEntry: false })?.size ?? 0), 0);
+  atender('copias:situacao', () => ({ ...copias.situacao(), arquivo: banco.arquivo, tamanho: tamanho(), versao: app.getVersion() }));
   atender('copias:fazer', async () => { await copias.fazer(); return copias.situacao(); });
   atender('copias:ler', (_e, nome: string, restaurante: string) => copias.ler(nome, restaurante));
   atender('copias:abrirPasta', () => { mkdirSync(copias.pasta, { recursive: true }); return shell.openPath(copias.pasta); });

@@ -530,17 +530,6 @@ a.btn-ver, a.btn-sec, a.btn-pri { text-decoration: none; }
   body { background: #fff !important; }
   .app, .janela, .aviso, .dica, .fundo-menu { display: none !important; }
   #impressao { display: block; }
-  .comanda { width: 72mm; font: 12px/1.35 "Courier New", monospace; color: #000; }
-  .comanda hr { border: 0; border-top: 1px dashed #000; margin: 6px 0; }
-  .comanda .c { text-align: center; }
-  .comanda .grande { font-size: 16px; font-weight: 700; margin: 4px 0; }
-  .comanda .l { display: flex; justify-content: space-between; gap: 8px; }
-  .comanda .item { margin-bottom: 4px; font-size: 13px; }
-  .comanda.fonte-grande { font-size: 15px; }
-  .comanda.fonte-grande .item { font-size: 16px; }
-  .comanda.fonte-grande .grande { font-size: 20px; }
-  .comanda .incentivo { font-size: 13px; padding: 4px 0; }
-  .comanda.fonte-grande .incentivo { font-size: 15px; }
 }
 
 /* ---------- Caixa do dia ---------- */
@@ -583,7 +572,6 @@ fieldset.campo.lista legend { font-size: 12.5px; font-weight: 600; padding: 0 4p
   .tab-lista td:first-child { grid-column: 1 / -1; }
 }
 .setores-impressao { font-size: 12px; color: var(--tinta-2); margin-top: 6px; text-align: center; }
-@media print { .comanda + .comanda { break-before: page; } }
 .grupo-montador { grid-column: 1 / -1; }
 .grupo-montador .regra { margin: -2px 0 4px; font-size: 12px; color: var(--tinta-3); }
 .rodape-montador { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; }
@@ -680,3 +668,12 @@ fieldset.campo.lista legend { font-size: 12.5px; font-weight: 600; padding: 0 4p
 .balcao-teclado button { background: var(--branco); border: 1px solid var(--bege); border-radius: 10px; padding: 12px 0; font: inherit; font-weight: 600; font-size: 17px; cursor: pointer; }
 .balcao-teclado button:active { background: var(--verde-claro); }
 tr.inativo td { opacity: .55; }
+
+/* ---------- Este computador (só no programa) ---------- */
+.aviso-impressao { border: 0; cursor: pointer; font: inherit; font-size: 12.5px; font-weight: 600; padding: 6px 12px; border-radius: 999px; background: var(--vermelho); color: #fff; }
+.lista-papeis { display: grid; gap: 10px; }
+.lista-papeis > div { border: 1px solid var(--linha); border-radius: 10px; padding: 10px 12px; font-size: 13px; }
+.lista-papeis p { margin: 4px 0 8px; color: var(--vermelho); }
+.lista-papeis .botoes { display: flex; flex-wrap: wrap; gap: 8px; }
+.impressoras-grade select { max-width: 260px; width: 100%; }
+.caminho { word-break: break-all; font-size: 12px; color: var(--tinta-2); }
