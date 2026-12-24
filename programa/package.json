@@ -1,0 +1,68 @@
+{
+  "name": "crm-restaurante",
+  "productName": "CRM do restaurante",
+  "version": "0.1.0",
+  "description": "O CRM do restaurante como programa de computador, funcionando sem internet",
+  "author": "MantuanoBruno",
+  "license": "UNLICENSED",
+  "private": true,
+  "main": "compilado/principal.js",
+  "scripts": {
+    "compilar": "tsc",
+    "abrir": "npm run compilar && electron .",
+    "testar": "npm run compilar && node --test testes/*.test.mjs",
+    "instalador": "npm run compilar && electron-builder --win --x64"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "playwright-core": "^1.66.1",
+    "typescript": "^7.1.2"
+  },
+  "build": {
+    "appId": "br.com.crmrestaurante.caixa",
+    "directories": {
+      "output": "instalador",
+      "buildResources": "icone"
+    },
+    "files": [
+      "compilado/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../crm",
+        "to": "crm",
+        "filter": [
+          "**/*",
+          "!*.png"
+        ]
+      }
+    ],
+    "electronLanguages": [
+      "pt-BR",
+      "en-US"
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "icone/icone.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": false,
+      "selectPerMachineByDefault": false,
+      "language": "1046",
+      "installerLanguages": [
+        "pt_BR"
+      ],
+      "createDesktopShortcut": true,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "Instalar-CRM-${version}.${ext}"
+    },
+    "publish": null
+  }
+}

@@ -1,0 +1,128 @@
+/* =====================================================================
+   principal.ts  ·  Começo do programa do caixa
+   ---------------------------------------------------------------------
+   O Electron junta duas coisas: um navegador (que mostra as telas) e o
+   Node.js (que conversa com o computador). Este arquivo roda na parte do
+   Node.js: abre a janela, entrega as telas e decide o que a página pode fazer.
+   ===================================================================== */
+import { app, BrowserWindow, Menu, protocol, session, shell } from 'electron';
+import path from 'node:path';
+import { ESQUEMA, ORIGEM, responder } from './arquivos';
+
+// No programa instalado, as telas ficam em resources/crm. Durante o desenvolvimento, na pasta crm/ do projeto.
+const PASTA_CRM = app.isPackaged ? path.join(process.resourcesPath, 'crm') : path.join(__dirname, '..', '..', 'crm');
+
+let janela: BrowserWindow | null = null;
+
+// Precisa vir antes de o programa ficar pronto: faz o app:// se comportar como um site seguro
+// (é isso que dá à página um lugar próprio para guardar dados e o login).
+protocol.registerSchemesAsPrivileged([
+  { scheme: ESQUEMA, privileges: { standard: true, secure: true, supportFetchAPI: true } },
+]);
+
+const ehDoPrograma = (endereco: string) => endereco.startsWith(ORIGEM + '/');
+
+// Links de fora (WhatsApp, mapa) abrem no navegador do computador, nunca dentro do programa.
+function abrirFora(endereco: string): void {
+  try {
+    if (new URL(endereco).protocol === 'https:') void shell.openExternal(endereco);
+  } catch { /* endereço inválido: ignora */ }
+}
+
+function criarJanela(): void {
+  janela = new BrowserWindow({
+    width: 1366,
+    height: 768,
+    minWidth: 380,
+    minHeight: 500,
+    show: false,
+    autoHideMenuBar: true,
+    backgroundColor: '#f7f1e8',
+    webPreferences: {
+      // A página não tem acesso direto ao computador (padrões seguros do Electron, escritos para ficar claro).
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      // Com a janela minimizada, o CRM continua enviando os dados no ritmo normal.
+      backgroundThrottling: false,
+      spellcheck: false,
+    },
+  });
+  const pagina = janela.webContents;
+
+  pagina.setWindowOpenHandler(({ url }) => {
+    abrirFora(url);
+    return { action: 'deny' };
+  });
+  pagina.on('will-navigate', (evento) => {
+    if (ehDoPrograma(evento.url)) return;
+    evento.preventDefault();
+    abrirFora(evento.url);
+  });
+  // No navegador, o CRM pergunta "Sair do site?" quando falta enviar algo. Aqui pode fechar: o que falta
+  // enviar já está gravado neste computador e segue para a nuvem na próxima vez que o programa abrir.
+  pagina.on('will-prevent-unload', (evento) => evento.preventDefault());
+
+  janela.once('ready-to-show', () => {
+    janela?.maximize();
+    janela?.show();
+  });
+  janela.on('closed', () => { janela = null; });
+  void janela.loadURL(`${ORIGEM}/index.html`);
+}
+
+// O menu fica escondido (aparece com a tecla Alt), mas mantém os atalhos funcionando.
+function criarMenu(): void {
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    {
+      label: 'Programa',
+      submenu: [
+        { label: 'Recarregar', role: 'reload' },
+        { label: 'Tela cheia', role: 'togglefullscreen' },
+        { type: 'separator' },
+        { label: 'Sair', role: 'quit' },
+      ],
+    },
+    {
+      label: 'Editar',
+      submenu: [
+        { label: 'Desfazer', role: 'undo' },
+        { label: 'Recortar', role: 'cut' },
+        { label: 'Copiar', role: 'copy' },
+        { label: 'Colar', role: 'paste' },
+        { label: 'Selecionar tudo', role: 'selectAll' },
+      ],
+    },
+    {
+      label: 'Zoom',
+      submenu: [
+        { label: 'Aumentar', role: 'zoomIn', accelerator: 'CommandOrControl+=' },
+        { label: 'Diminuir', role: 'zoomOut' },
+        { label: 'Tamanho normal', role: 'resetZoom' },
+      ],
+    },
+    { label: 'Suporte', submenu: [{ label: 'Ferramentas de desenvolvedor', role: 'toggleDevTools' }] },
+  ]));
+}
+
+// Só um programa aberto por vez: dois abertos gravariam por cima um do outro.
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!janela) return;
+    if (janela.isMinimized()) janela.restore();
+    janela.focus();
+  });
+  void app.whenReady().then(() => {
+    protocol.handle(ESQUEMA, (pedido) => responder(PASTA_CRM, pedido.url));
+    // Sem corretor ortográfico: ele tentaria baixar um dicionário da internet.
+    session.defaultSession.setSpellCheckerEnabled(false);
+    // Câmera, microfone, localização etc.: o CRM não usa, então nada é permitido.
+    session.defaultSession.setPermissionRequestHandler((_pagina, _permissao, resposta) => resposta(false));
+    session.defaultSession.setPermissionCheckHandler(() => false);
+    criarMenu();
+    criarJanela();
+  });
+  app.on('window-all-closed', () => app.quit());
+}
