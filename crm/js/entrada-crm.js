@@ -31,12 +31,9 @@
   const quem = await Sessao.exigirLogin();
   if (!quem) return; // foi para a tela de entrar
 
-  // Sem internet ao abrir: tenta a cópia do último restaurante usado neste aparelho.
-  const empresaId = quem.offline ? Sessao.empresaEscolhida() : quem.empresaId;
-  if (!empresaId) { location.replace('entrar.html'); return; }
-
+  // Sem internet ao abrir (quem.offline): usa a cópia dos dados guardada neste aparelho.
   let resultado;
-  try { resultado = await Nuvem.preparar(empresaId); }
+  try { resultado = await Nuvem.preparar(quem.empresaId, { semInternet: !!quem.offline }); }
   catch (e) {
     painel(`<h2>Não foi possível abrir os dados</h2><p>${esc(Sessao.traduzirErro(e))}</p>
       <div class="painel-entrada-botoes"><button class="btn-pri" onclick="location.reload()">Tentar de novo</button></div>`);
@@ -57,17 +54,40 @@
     if (!ok) return;
   }
 
-  if (!quem.offline) {
-    window.usuarioAtual = quem;
-    montarCartaoPerfil(quem);
-  }
+  window.usuarioAtual = quem;
+  montarCartaoPerfil(quem);
   iniciarCRM();
   if (typeof atualizarMarca === 'function') atualizarMarca();
   if (window.atualizarCartaoPerfil) atualizarCartaoPerfil();
   Nuvem.mostrarStatus();
   mostrar();
+  if (quem.offline) conferirQuandoVoltar();
   // Modo balcão (js/acessos.js): pede o PIN de quem vai usar este computador.
   if (window.Balcao && Balcao.ligado()) { Balcao.vigiar(); Balcao.pedirPin(); }
+
+  /* ---------- Abriu sem internet: confere o acesso assim que ela voltar ---------- */
+  // O papel pode ter mudado, ou a pessoa pode ter saído da equipe, enquanto o aparelho estava sem internet.
+  function conferirQuandoVoltar() {
+    let conferindo = false;
+    const conferir = async () => {
+      if (conferindo || !navigator.onLine) return;
+      conferindo = true;
+      try {
+        if (!(await Sessao.temSessao())) return; // ainda sem falar com o servidor: tenta de novo depois
+        const atual = (await Sessao.minhasEmpresas()).find(x => x.empresaId === quem.empresaId);
+        clearInterval(timer);
+        window.removeEventListener('online', conferir);
+        if (!atual) { location.replace('entrar.html'); return; }
+        const mudouPapel = atual.papel !== quem.papel;
+        window.usuarioAtual = atual;
+        if (mudouPapel) { location.reload(); return; } // recarrega com os menus do papel novo
+        if (window.atualizarCartaoPerfil) atualizarCartaoPerfil();
+      } catch (e) { /* continua sem internet: tenta de novo depois */ }
+      finally { conferindo = false; }
+    };
+    const timer = setInterval(conferir, 15000);
+    window.addEventListener('online', conferir);
+  }
 
   /* ---------- Primeira vez: o banco do restaurante está vazio ---------- */
   async function primeiraVez(quem) {

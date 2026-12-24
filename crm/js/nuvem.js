@@ -125,6 +125,13 @@ window.Nuvem = (function () {
 
   const ehErroDeRede = e => !e || /fetch|network|Failed|timeout|aborted/i.test(e.message || String(e)) || e.code === '' || e.status === 0;
 
+  // Só fala com o banco se o login estiver valendo. Sem internet, o login pode vencer e não ser renovado;
+  // aí o banco recusaria os dados como se fosse falta de permissão, e a mudança se perderia.
+  async function temLogin() {
+    try { const { data } = await cliente().auth.getSession(); return !!data.session; }
+    catch (e) { return false; }
+  }
+
   /* ---------- Enviar ---------- */
   async function enviar() {
     if (!ativo) return;
@@ -133,6 +140,12 @@ window.Nuvem = (function () {
     pendentes = lista.length;
     if (!lista.length) { atualizarStatus(); return; }
     enviando = true; atualizarStatus();
+    if (!navigator.onLine || !(await temLogin())) {
+      enviando = false; repetirEnvio = false; semInternet = true;
+      atualizarStatus();
+      clearTimeout(timerRetentar); timerRetentar = setTimeout(enviar, 15000);
+      return;
+    }
     // Um envio por lista: se faltar permissão numa lista, as outras vão mesmo assim.
     const porTipo = {};
     lista.forEach(l => { (porTipo[l.tipo] = porTipo[l.tipo] || []).push(l); });
@@ -170,6 +183,7 @@ window.Nuvem = (function () {
   /* ---------- Receber o que mudou em outros aparelhos ---------- */
   async function buscarNovidades() {
     if (!ativo || enviando || document.hidden) return;
+    if (!navigator.onLine || !(await temLogin())) { semInternet = true; atualizarStatus(); return; }
     // Volta 5 segundos para não perder nada que foi gravado "ao mesmo tempo".
     const desde = ultimo ? new Date(new Date(ultimo).getTime() - 5000).toISOString() : '1970-01-01T00:00:00Z';
     const data = [];
@@ -253,12 +267,22 @@ window.Nuvem = (function () {
     //   'ok'      dados baixados (ou cópia local, se sem internet)
     //   'vazio'   o restaurante ainda não tem nada no banco (primeira vez)
     //   'sem-dados' sem internet e sem cópia neste aparelho
-    async preparar(empresa) {
+    // Com { semInternet: true } nem tenta falar com o banco: abre logo com a cópia deste aparelho.
+    async preparar(empresa, opcoes = {}) {
       empresaId = empresa;
       CHAVE = 'crm-nuvem-' + empresaId; // a cópia local de cada restaurante fica separada
       const temMarcas = lerMarcas();
       let local = null;
       try { local = JSON.parse(localStorage.getItem(CHAVE) || 'null'); } catch (e) { /* ignora */ }
+
+      if (opcoes.semInternet) {
+        semInternet = true;
+        if (!local) return 'sem-dados';
+        db = local; ativo = true;
+        pendentes = diferencas(db).length;
+        comecarBuscas();
+        return 'ok';
+      }
 
       // 1) Sobrou mudança deste aparelho sem enviar (ex.: a internet caiu)? Envia primeiro.
       if (local && temMarcas) {

@@ -9,10 +9,14 @@
    Guarda no navegador (localStorage):
      crm-lembrar  '1' = continuar conectado; '0' = sai ao fechar o navegador
      crm-empresa  id do restaurante escolhido (para quem tem mais de um)
+     crm-perfil   nome, papel e restaurantes da última entrada com internet
+                  (para saber quem está usando quando a internet cair)
    ===================================================================== */
 (function () {
   const CHAVE_LEMBRAR = 'crm-lembrar';
   const CHAVE_EMPRESA = 'crm-empresa';
+  const CHAVE_PERFIL = 'crm-perfil';
+  const ESPERA_LOGIN = 6000; // sem resposta do servidor nesse tempo (ms), segue com o que está guardado aqui
 
   // Nomes dos papéis como aparecem na tela.
   const NOMES_PAPEL = {
@@ -34,6 +38,37 @@
   // Se a biblioteca não carregou, as telas mostram o aviso de "sem conexão".
   let cliente = window.supabase ? criarCliente() : null;
 
+  const erroDeRede = e => !!e && (/fetch|network|timeout|aborted|sem resposta/i.test(e.message || String(e)) ||
+    e.name === 'AuthRetryableFetchError' || e.status === 0 || e.status >= 500);
+
+  // Espera no máximo "ms" por uma resposta do servidor.
+  function comLimite(promessa, ms) {
+    let t;
+    return Promise.race([
+      promessa,
+      new Promise((_, falhar) => { t = setTimeout(() => falhar(new Error('Failed to fetch (sem resposta do servidor)')), ms); })
+    ]).finally(() => clearTimeout(t));
+  }
+
+  // Lê o login guardado neste aparelho sem falar com a internet. Devolve o id da pessoa, ou null.
+  // (O Supabase guarda a sessão na chave "sb-<projeto>-auth-token".)
+  function usuarioGuardado() {
+    try {
+      const chave = 'sb-' + new URL(window.CRM_SUPABASE.url).hostname.split('.')[0] + '-auth-token';
+      const s = JSON.parse((lembrar() ? localStorage : sessionStorage).getItem(chave) || 'null');
+      return (s && s.refresh_token && s.user && s.user.id) || null;
+    } catch (e) { return null; }
+  }
+
+  // Quem estava usando na última vez com internet. Só vale se o login guardado for da mesma pessoa.
+  function perfilGuardado() {
+    try {
+      const p = JSON.parse(localStorage.getItem(CHAVE_PERFIL) || 'null');
+      const id = usuarioGuardado();
+      return p && id && p.usuarioId === id && Array.isArray(p.lista) ? p.lista : null;
+    } catch (e) { return null; }
+  }
+
   // Traduz as mensagens de erro do Supabase (vêm em inglês).
   function traduzirErro(erro) {
     const m = (erro && (erro.message || erro.error_description || String(erro))) || '';
@@ -49,21 +84,27 @@
 
   // Lista os restaurantes em que a pessoa logada trabalha (só os ativos).
   async function minhasEmpresas() {
-    const { data: { user } } = await cliente.auth.getUser();
-    if (!user) return [];
+    const { data: { user }, error: erroUsuario } = await cliente.auth.getUser();
+    if (!user) {
+      if (erroDeRede(erroUsuario)) throw erroUsuario; // sem internet não é o mesmo que "sem acesso"
+      return [];
+    }
     const { data, error } = await cliente
       .from('membros')
       .select('id, nome, papel, equipe_id, empresa_id, empresas(nome, cidade, config)')
       .eq('usuario_id', user.id)
       .eq('ativo', true);
     if (error) throw error;
-    return (data || []).map(m => ({
+    const lista = (data || []).map(m => ({
       membroId: m.id, nome: m.nome, papel: m.papel, nomePapel: NOMES_PAPEL[m.papel] || m.papel,
       equipeId: m.equipe_id, empresaId: m.empresa_id,
       empresa: (m.empresas && m.empresas.nome) || 'Restaurante',
       cidade: (m.empresas && m.empresas.cidade) || '',
       configEmpresa: (m.empresas && m.empresas.config) || {}
     }));
+    try { localStorage.setItem(CHAVE_PERFIL, JSON.stringify({ usuarioId: user.id, lista })); }
+    catch (e) { console.warn('Não foi possível guardar o perfil para uso sem internet', e); }
+    return lista;
   }
 
   window.Sessao = {
@@ -81,11 +122,12 @@
     async sair() {
       try { await cliente.auth.signOut(); } catch (e) { /* mesmo sem internet, limpa abaixo */ }
       localStorage.removeItem(CHAVE_EMPRESA);
+      localStorage.removeItem(CHAVE_PERFIL);
       location.replace('entrar.html');
     },
 
     async pedirNovaSenha(email) {
-      const destino = new URL('nova-senha.html', location.href).href;
+      const destino = this.enderecoNovaSenha();
       const { error } = await cliente.auth.resetPasswordForEmail(email, { redirectTo: destino });
       if (error) throw error;
     },
@@ -93,6 +135,12 @@
     async trocarSenha(senha) {
       const { error } = await cliente.auth.updateUser({ password: senha });
       if (error) throw error;
+    },
+
+    // No site, usa o próprio endereço. No programa instalado (app://), usa o endereço do CRM na internet.
+    enderecoNovaSenha() {
+      const base = /^https?:$/.test(location.protocol) ? location.href : window.CRM_SUPABASE.enderecoCrm;
+      return new URL('nova-senha.html', base).href;
     },
 
     async temSessao() {
@@ -106,11 +154,29 @@
 
     // Usada no index.html (o CRM): sem login → tela de entrar.
     // Devolve {nome, papel, empresa, ...} de quem está usando.
+    // Sem internet, usa o login e o perfil guardados neste aparelho e devolve também offline: true.
     async exigirLogin() {
-      if (!(await this.temSessao())) { location.replace('entrar.html'); return null; }
+      const semRede = () => {
+        const p = (perfilGuardado() || []).find(x => x.empresaId === this.empresaEscolhida());
+        return p ? { ...p, offline: true } : null;
+      };
       let lista;
-      try { lista = await minhasEmpresas(); }
-      catch (e) { console.warn('Não foi possível ler os dados do login', e); return { offline: true }; }
+      try {
+        if (!navigator.onLine) throw new Error('Failed to fetch (sem internet)');
+        lista = await comLimite((async () => {
+          const { data, error } = await cliente.auth.getSession();
+          if (data.session) return minhasEmpresas();
+          if (erroDeRede(error)) throw error;
+          return null; // ninguém logado
+        })(), ESPERA_LOGIN);
+      } catch (e) {
+        console.warn('Sem falar com o servidor de login: usando o perfil guardado', e);
+        const guardado = semRede();
+        if (guardado) return guardado;
+        location.replace('entrar.html');
+        return null;
+      }
+      if (!lista) { location.replace('entrar.html'); return null; }
       const escolhida = lista.find(x => x.empresaId === this.empresaEscolhida());
       if (escolhida) return escolhida;
       if (lista.length === 1) { this.escolherEmpresa(lista[0].empresaId); return lista[0]; }

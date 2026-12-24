@@ -179,7 +179,7 @@
     let data, error;
     try {
       ({ data, error } = await Sessao.cliente.functions.invoke('convidar-membro', {
-        body: { ...corpo, empresa_id: empresaId(), redirectTo: new URL('nova-senha.html', location.href).href }
+        body: { ...corpo, empresa_id: empresaId(), redirectTo: Sessao.enderecoNovaSenha() }
       }));
     } catch (e) { error = e; } // falha de rede que "estoura" em vez de voltar como erro
     if (!error) return data || { ok: false, erro: 'Resposta vazia do servidor.' };

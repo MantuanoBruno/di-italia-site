@@ -7,5 +7,8 @@
    ===================================================================== */
 window.CRM_SUPABASE = {
   url: 'https://duloenrergkahftlkgks.supabase.co',
+  // Endereço do CRM na internet. O programa instalado usa nos links dos e-mails (convite e senha),
+  // porque quem recebe o e-mail abre o link no navegador, e não no programa.
+  enderecoCrm: 'https://diitalia-itaipuacu.netlify.app/crm/',
   chavePublica: 'sb_publishable_8IJjcagQieUEzRngVs4MtQ_agd6IIVi'
 };
