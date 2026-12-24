@@ -33,7 +33,7 @@ comPrograma('mudança do dono sem internet não se perde quando um atendente ent
   await entrar(tela);
   await mudarInternet(false);
   await tela.evaluate(() => { db.cardapio[0].preco = 60; salvar(); });
-  await tela.evaluate(() => Sessao.sair());
+  await tela.evaluate(() => { void Sessao.sair(); });
   await tela.waitForURL(/entrar\.html/);
   await mudarInternet(true);
 
@@ -41,7 +41,7 @@ comPrograma('mudança do dono sem internet não se perde quando um atendente ent
   banco.recusar = l => l.tipo === 'cardapio' && banco.papel === 'atendente';
   await entrar(tela);
   assert.equal(await tela.evaluate(() => db.cardapio[0].preco), 50);
-  await tela.evaluate(() => Sessao.sair());
+  await tela.evaluate(() => { void Sessao.sair(); });
 
   banco.papel = 'dono';
   await entrar(tela);
@@ -73,7 +73,7 @@ comPrograma('a rede cai logo depois de outra pessoa entrar: não mostra os dados
   banco.gravar('contas', 'c1', { id: 'c1', descricao: 'Aluguel', valor: 5000 });
   const { tela } = await abrir();
   await entrar(tela);
-  await tela.evaluate(() => Sessao.sair());
+  await tela.evaluate(() => { void Sessao.sair(); });
   banco.papel = 'atendente';
   await tela.waitForURL(/entrar\.html/);
   banco.regra = p => p.caminho.endsWith('/registros') ? 502 : null;
@@ -88,7 +88,7 @@ comPrograma('"Sair" sem internet sai de verdade', async ({ abrir }) => {
   const { tela, mudarInternet } = await abrir();
   await entrar(tela);
   await mudarInternet(false);
-  await tela.evaluate(() => Sessao.sair());
+  await tela.evaluate(() => { void Sessao.sair(); });
   await tela.waitForURL(/entrar\.html/);
   await mudarInternet(true);
   await tela.goto('app://crm/index.html', { waitUntil: 'commit', timeout: 5000 }).catch(() => {});

@@ -10,7 +10,8 @@
   "scripts": {
     "compilar": "tsc",
     "abrir": "npm run compilar && electron .",
-    "testar": "npm run compilar && node --test testes/*.test.mjs",
+    "baixar-electron": "node -e \"require('electron')\"",
+    "testar": "npm run compilar && npm run baixar-electron && node --test testes/*.test.mjs",
     "instalador": "npm run compilar && electron-builder --win --x64"
   },
   "devDependencies": {

@@ -103,7 +103,7 @@ comPrograma('quem perdeu o acesso sai do CRM quando a internet volta', async ({ 
 comPrograma('depois de sair, não abre os dados sem internet', async ({ banco, abrir }) => {
   const a = await abrir();
   await entrar(a.tela);
-  await a.tela.evaluate(() => Sessao.sair());
+  await a.tela.evaluate(() => { void Sessao.sair(); });
   await a.tela.waitForURL(/entrar\.html/);
   await a.fechar();
   banco.internet = false;
