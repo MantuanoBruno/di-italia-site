@@ -43,7 +43,6 @@ di-italia-site/
 └── README.md    # apresentação do projeto para quem visita o repositório
 ```
 
-- **Arquivo único**: todo o site está em `index.html`.
 - **Imagens embutidas**: as fotos estão dentro do HTML em formato *data URI* (`data:image/...;base64,...`).
   Por isso o arquivo é grande (~850 KB). Cuidado ao abrir/editar: procure pelo texto, não role o arquivo.
   Se for adicionar muitas imagens novas, considere criar uma pasta `img/` e usar arquivos separados.
@@ -77,11 +76,10 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
 
 - **Dados no banco online** (Supabase, tabela `registros`): `js/nuvem.js` baixa tudo ao abrir, envia só o que
   mudou após cada `salvar()` (compara "impressões digitais" de cada item) e busca novidades a cada 10 s.
-  Cópia local por restaurante em `localStorage` (`crm-nuvem-<empresa>`; `CHAVE` vira essa) para abrir rápido
-  e funcionar sem internet. Dados antigos (`diitalia-crm-v1`) são oferecidos na 1ª entrada do dono (migração,
+  Cópia local por restaurante (`crm-nuvem-<empresa>`; `CHAVE` vira essa) para abrir rápido e funcionar sem internet.
+  Dados do restaurante só passam por `Guarda` (`js/guarda.js`): SQLite no programa, `localStorage` no navegador. Dados antigos (`diitalia-crm-v1`) são oferecidos na 1ª entrada do dono (migração,
   com cópia .json automática). Sem login/biblioteca, o app volta ao modo local antigo.
-- Na primeira abertura o app cria **dados de exemplo** (Configurações > "Apagar todos os dados" limpa).
-- Layout em 3 colunas como a referência do Bruno: menu verde, centro, painel "Detalhes" à direita.
+- A primeira abertura cria **dados de exemplo**. Layout em 3 colunas: menu verde, centro, painel "Detalhes" à direita.
 - `app.js`: cada cadastro é descrito no objeto `ENT` (campos + validações); cada página é uma função
   em `PAGINAS`; botões usam `data-acao` e as ações ficam em `ACOES`. Para um campo novo, edite `ENT`.
 - **Produto geral**: o CRM vai servir a vários restaurantes. Nada fixo no padrão do Di Itália:
@@ -120,7 +118,9 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
   Nuvem: só o erro 42501 é "sem permissão"; qualquer outro deixa a mudança pendente. `config` é juntada campo a campo.
   Sem rede, `Sessao.exigirLogin()` devolve o perfil guardado (`crm-perfil`) com `offline: true`; `Nuvem` só envia com login válido.
   As telas não podem depender da internet: fontes em `crm/fontes/`, bibliotecas em `js/vendor/`. Recurso externo novo é
-  bloqueado pela regra de segurança em `programa/src/arquivos.ts`.
+  bloqueado pela regra de segurança em `programa/src/arquivos.ts`. A página fala com o computador só por `window.programa`.
+  Tela `#computador` (`js/computador.js`): impressoras por setor (`imprimir()` recebe `{html, destino, titulo}`), papéis que
+  não saíram, cópias de segurança. Se um cadastro de `VALE_O_DA_NUVEM` mudou nos dois lados, fica o da nuvem.
 
 ### Pedidos e entregas (substitui o Saipos no delivery e balcão)
 
@@ -136,7 +136,7 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
 - Taxa do bairro: o cliente paga `taxa`; o entregador recebe `entregador` (0 = fica com a taxa toda).
 - Acerto: entregas + diárias (só Prestador, por dia trabalhado e não pago) − dinheiro em mãos.
 - Impressão: `comandaHTML()` monta a comanda de 72 mm em `#impressao` (só ela aparece no `@media print`).
-- localStorage tem limite (~5 MB): Configurações tem "Arquivar pedidos antigos" (baixa .json e remove do app).
+- No navegador, o limite é ~5 MB: Configurações tem "Arquivar pedidos antigos" (baixa .json e remove do app).
 - **Canais** (`db.canais`, página `#canais`): de onde veio o pedido (Telefone, WhatsApp, Site, Brendi...),
   com `usos` e `comissao` (%) para o relatório. iFood/99Food são o próprio tipo. Pedido guarda `canal`.
 - **Senha do gerente** (`config.pinGerente`, 4 a 8 números): pedida para cancelar, reabrir cancelado,
