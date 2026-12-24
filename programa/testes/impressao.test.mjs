@@ -87,6 +87,25 @@ comPrograma('impressora com problema: o papel fica guardado e sai depois, até e
   assert.equal(await b.tela.locator('#avisoImpressao').count(), 0);
 });
 
+comPrograma('impressora travada não segura as outras, e pedido agendado imprime na hora', async ({ abrir }) => {
+  const a = await abrir();
+  await entrar(a.tela);
+  await impressorasDeMentira(a, ['trava:Bar POS-58']);
+  await lancar(a.tela);
+  await escolher(a.tela, { '': { impressora: 'Cozinha POS-80', largura: 80 }, Bar: { impressora: 'Bar POS-58', largura: 58 } });
+  await a.tela.evaluate(() => { for (const destino of ['Bar', 'Bar', 'Cozinha']) imprimir([{ html: destino, destino, titulo: destino }]); });
+  await esperar(async () => (await saida(a)).length === 1, 5000);
+  await a.tela.waitForSelector('#avisoImpressao:has-text("2 papéis não saíram")', { timeout: 40000 });
+  await a.tela.evaluate(p => {
+    db.config.imprimirAoConfirmar = true;
+    db.pedidos.push({ ...p, id: 'ag', numero: 8, itens: [p.itens[0]], horarios: {}, agendadoPara: new Date(Date.now() + 60000).toISOString() }); salvar();
+  }, pedido);
+  await esperar(async () => (await saida(a)).length === 2, 30000);
+  assert.match((await saida(a))[1].texto, /AGENDADO/);
+  await new Promise(r => setTimeout(r, 21000));
+  assert.equal((await saida(a)).length, 2); // uma vez só
+});
+
 comPrograma('sem impressora escolhida, continua abrindo a janela do Windows', async ({ abrir }) => {
   const a = await abrir();
   await entrar(a.tela);

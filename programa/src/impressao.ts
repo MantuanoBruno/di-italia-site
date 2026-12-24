@@ -25,11 +25,14 @@ export type Papel = {
 };
 export type Falha = { id: number; titulo: string; destino: string; impressora: string; erro: string; em: string };
 
-export class Impressao {
-  private janela: BrowserWindow | null = null;
-  private fila: Promise<unknown> = Promise.resolve();
+// Cada impressora tem a sua fila e a sua janela escondida: se a do bar travar, a da cozinha continua.
+type Fila = { vez: Promise<unknown>; janela: BrowserWindow | null; travouEm: number };
 
-  constructor(private readonly banco: Banco) {
+export class Impressao {
+  private readonly filas = new Map<string, Fila>();
+
+  /** "aoMudar" é chamado quando a lista de papéis que não saíram pode ter mudado. */
+  constructor(private readonly banco: Banco, private readonly aoMudar: () => void) {
     // Estava imprimindo quando o programa fechou: não dá para saber se saiu.
     banco.sql.prepare("UPDATE impressoes SET erro = 'O programa fechou antes de a impressora confirmar. Confira se o papel já saiu.' WHERE erro IS NULL").run();
   }
@@ -38,23 +41,21 @@ export class Impressao {
     return (await pagina.getPrintersAsync()).map((i) => ({ nome: i.name, titulo: i.displayName || i.name }));
   }
 
-  /** Anota os papéis e imprime um de cada vez, na ordem. Devolve quantos falharam. */
+  /** Anota os papéis e imprime, na ordem, em cada impressora. Devolve quantos falharam. */
   async enviar(restaurante: string, papeis: Papel[]): Promise<number> {
     const anotar = this.banco.sql.prepare('INSERT INTO impressoes (restaurante, papel, criado_em) VALUES (?, ?, ?)');
     const agora = new Date().toISOString();
     const ids = this.banco.transacao(() => papeis.map((p) => Number(anotar.run(restaurante, JSON.stringify(p), agora).lastInsertRowid)));
-    let falhas = 0;
-    for (const id of ids) if (!(await this.tentar(id))) falhas++;
-    return falhas;
+    return (await Promise.all(ids.map((id, i) => this.tentar(id, papeis[i].impressora)))).filter((saiu) => !saiu).length;
   }
 
   /** Imprime de novo um papel que falhou. "impressora" troca a impressora (ex.: a da cozinha quebrou). */
   async repetir(id: number, novo?: Pick<Papel, 'impressora' | 'largura' | 'papelDoWindows'>): Promise<boolean> {
     const linha = this.banco.sql.prepare('SELECT papel FROM impressoes WHERE id = ? AND erro IS NOT NULL').get(id);
     if (!linha) return true;
-    const papel = { ...JSON.parse(String(linha.papel)), ...novo };
+    const papel: Papel = { ...JSON.parse(String(linha.papel)), ...novo };
     this.banco.sql.prepare('UPDATE impressoes SET erro = NULL, papel = ? WHERE id = ?').run(JSON.stringify(papel), id);
-    return this.tentar(id);
+    return this.tentar(id, papel.impressora);
   }
 
   descartar(id: number): void {
@@ -68,25 +69,33 @@ export class Impressao {
     });
   }
 
-  private tentar(id: number): Promise<boolean> {
-    const vez = this.fila.then(async () => {
+  private tentar(id: number, impressora: string): Promise<boolean> {
+    let fila = this.filas.get(impressora);
+    if (!fila) this.filas.set(impressora, fila = { vez: Promise.resolve(), janela: null, travouEm: 0 });
+    const f = fila, pedidoEm = Date.now();
+    const vez = f.vez.then(async () => {
       const linha = this.banco.sql.prepare('SELECT papel FROM impressoes WHERE id = ?').get(id);
       if (!linha) return true;
       try {
-        await this.imprimir(JSON.parse(String(linha.papel)) as Papel);
+        // Já estava na fila quando a impressora travou: não espera mais 30 segundos por cada papel.
+        if (pedidoEm <= f.travouEm) throw new Error('A impressora não está respondendo.');
+        await comLimite(this.imprimir(JSON.parse(String(linha.papel)) as Papel, f), () => {
+          f.travouEm = Date.now();
+          f.janela?.destroy(); // a próxima impressão começa numa janela nova
+        });
         this.banco.sql.prepare('DELETE FROM impressoes WHERE id = ?').run(id);
         return true;
       } catch (erro) {
         this.banco.sql.prepare('UPDATE impressoes SET erro = ? WHERE id = ?').run(erro instanceof Error ? erro.message : String(erro), id);
         return false;
-      }
+      } finally { this.aoMudar(); }
     });
-    this.fila = vez.catch(() => {});
+    f.vez = vez.catch(() => {});
     return vez;
   }
 
-  private async imprimir(papel: Papel): Promise<void> {
-    const pagina = (await this.abrirJanela()).webContents;
+  private async imprimir(papel: Papel, fila: Fila): Promise<void> {
+    const pagina = (await this.abrirJanela(fila)).webContents;
     if (!(await this.listar(pagina)).some((i) => i.nome === papel.impressora)) {
       throw new Error(`A impressora "${papel.impressora}" não está instalada neste computador.`);
     }
@@ -94,10 +103,6 @@ export class Impressao {
     const altura = await pagina.executeJavaScript(`mostrarPapel(${JSON.stringify({ html: papel.html, largura: papel.largura, fonteGrande: papel.fonteGrande })})`) as number;
     const mm = Math.ceil(altura * 25.4 / 96) + 3;
     await new Promise<void>((certo, errado) => {
-      const prazo = setTimeout(() => {
-        this.janela?.destroy(); // trava de vez? A próxima impressão começa numa janela nova.
-        errado(new Error('A impressora não respondeu. Confira se o papel saiu antes de imprimir de novo.'));
-      }, LIMITE);
       pagina.print({
         silent: true,
         deviceName: papel.impressora,
@@ -106,22 +111,32 @@ export class Impressao {
         // Folha mais larga do que alta poderia sair deitada: a altura mínima é um pouco maior que a largura.
         ...(papel.papelDoWindows ? { usePrinterDefaultPageSize: true } : { pageSize: { width: papel.largura * 1000, height: Math.max(mm, papel.largura + 2) * 1000 } }),
       }, (deuCerto, motivo) => {
-        clearTimeout(prazo);
-        if (deuCerto) certo(); else errado(new Error('O Windows não aceitou a impressão' + (motivo ? ` (${motivo}).` : '.')));
+        if (!deuCerto) console.error('Impressão recusada:', papel.impressora, motivo);
+        if (deuCerto) certo(); else errado(new Error('O Windows não aceitou a impressão. Confira se a impressora está ligada e com papel.'));
       });
     });
   }
 
-  private async abrirJanela(): Promise<BrowserWindow> {
-    if (this.janela && !this.janela.isDestroyed() && !this.janela.webContents.isCrashed()) return this.janela;
-    this.janela?.destroy();
-    const janela = new BrowserWindow({ show: false, width: 400, height: 800, webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false } });
-    await janela.loadURL(`${ORIGEM}/comanda.html`);
-    this.janela = janela;
-    return janela;
+  private async abrirJanela(fila: Fila): Promise<BrowserWindow> {
+    if (fila.janela && !fila.janela.isDestroyed() && !fila.janela.webContents.isCrashed()) return fila.janela;
+    fila.janela?.destroy();
+    fila.janela = new BrowserWindow({ show: false, width: 400, height: 800, webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false } });
+    await fila.janela.loadURL(`${ORIGEM}/comanda.html`);
+    return fila.janela;
   }
 
-  fechar(): void { this.janela?.destroy(); }
+  fechar(): void { for (const f of this.filas.values()) f.janela?.destroy(); }
+}
+
+/** Espera no máximo LIMITE. Passou disso, chama "aoTravar" e conta como falha. */
+async function comLimite<T>(tarefa: Promise<T>, aoTravar: () => void): Promise<T> {
+  let relogio: NodeJS.Timeout | undefined;
+  tarefa.catch(() => {}); // se falhar depois do prazo, já foi tratada
+  try {
+    return await Promise.race([tarefa, new Promise<never>((_certo, errado) => {
+      relogio = setTimeout(() => { aoTravar(); errado(new Error('A impressora não respondeu. Confira se o papel saiu antes de imprimir de novo.')); }, LIMITE);
+    })]);
+  } finally { clearTimeout(relogio); }
 }
 
 /**

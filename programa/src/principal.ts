@@ -134,7 +134,8 @@ function criarMenu(): void {
         { label: 'Tamanho normal', role: 'resetZoom' },
       ],
     },
-    { label: 'Suporte', submenu: [{ label: 'Ferramentas de desenvolvedor', role: 'toggleDevTools' }] },
+    // Ferramentas de desenvolvedor pulariam o PIN. No programa instalado, só abrindo com --suporte.
+    ...(app.isPackaged && !app.commandLine.hasSwitch('suporte') ? [] : [{ label: 'Suporte', submenu: [{ label: 'Ferramentas de desenvolvedor', role: 'toggleDevTools' as const }] }]),
   ]));
 }
 
@@ -148,7 +149,7 @@ function ligarBanco(): boolean {
     dialog.showErrorBox('Não foi possível abrir os dados', `${erro instanceof Error ? erro.message : erro}\n\nSe o disco estiver cheio, libere espaço e abra o programa de novo.`);
     return false;
   }
-  const copias = new Copias(banco, pastaCopias), impressao = new Impressao(banco);
+  const copias = new Copias(banco, pastaCopias), impressao = new Impressao(banco, () => janela?.webContents.send('impressao:mudou'));
   ligarPonte({ banco, copias, impressao, pins: new Pins(banco) });
   copias.vigiar();
   fecharImpressao = () => impressao.fechar();

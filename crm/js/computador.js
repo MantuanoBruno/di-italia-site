@@ -32,12 +32,12 @@
     ...[...new Set(db.categorias.map(c => c.setor || 'Cozinha'))].sort().map(s => [s, s, 'comanda de preparo']),
     ['@cliente', 'Cliente e entregador', 'via que vai com o pedido'], ['@caixa', 'Caixa', 'fechamento e parcial']];
 
-  // Devolve false quando falta escolher a impressora: aí o app.js usa a janela do Windows, como antes.
+  // Devolve os papéis sem impressora escolhida: esses o app.js manda para a janela do Windows, como antes.
   function imprimir(papeis) {
-    const c = lerConfig();
-    if (!papeis.every(p => impressoraDe(p.destino, c))) return false;
-    enviar(papeis.map(p => ({ html: p.html, titulo: p.titulo, destino: p.destino, fonteGrande: !!db.config.comandaFonteGrande, ...impressoraDe(p.destino, c) })));
-    return true;
+    const c = lerConfig(), sem = papeis.filter(p => !impressoraDe(p.destino, c)), com = papeis.filter(p => !sem.includes(p));
+    if (com.length) enviar(com.map(p => ({ html: p.html, titulo: p.titulo, destino: p.destino, fonteGrande: !!db.config.comandaFonteGrande, ...impressoraDe(p.destino, c) })));
+    if (com.length && sem.length) avisar(`Sem impressora escolhida para: ${sem.map(p => p.destino || 'Preparo').join(', ')}. Escolha em "Este computador".`, true);
+    return sem;
   }
   async function enviar(papeis) {
     let falhas;
@@ -66,7 +66,7 @@
         const topo = document.querySelector('.topo');
         topo.insertBefore(el, topo.querySelector('.btn-paleta'));
       }
-      el.textContent = T.falhas.length === 1 ? '🖨 1 papel não saiu' : `🖨 ${T.falhas.length} papéis não saíram`;
+      el.innerHTML = T.falhas.length === 1 ? '🖨 1<span> papel não saiu</span>' : `🖨 ${T.falhas.length}<span> papéis não saíram</span>`;
     }
     const lista = document.getElementById('listaFalhas');
     if (lista) lista.innerHTML = listaFalhas();
@@ -98,7 +98,7 @@
     const lista = [...T.impressoras, ...(x.impressora && !T.impressoras.some(i => i.nome === x.impressora) ? [{ nome: x.impressora, titulo: x.impressora + ' (não encontrada)' }] : [])];
     const opcao = i => `<option value="${esc(i.nome)}" ${i.nome === x.impressora ? 'selected' : ''}>${esc(i.titulo)}${T.desligadas.includes(i.nome) ? ' (desligada)' : ''}</option>`;
     return `<tr><td><b>${esc(nome)}</b><small>${ajuda}</small></td>
-      <td><select data-impressora="${esc(id)}" data-campo="impressora" aria-label="Impressora: ${esc(nome)}"><option value="">${id ? 'A mesma da principal' : 'Nenhuma (abre a janela do Windows)'}</option>${lista.map(opcao).join('')}</select></td>
+      <td><select data-impressora="${esc(id)}" data-campo="impressora" aria-label="Impressora: ${esc(nome)}"><option value="">${id ? 'A mesma da principal' : 'Nenhuma'}</option>${lista.map(opcao).join('')}</select></td>
       <td>${x.impressora ? `<select data-impressora="${esc(id)}" data-campo="largura" aria-label="Largura do papel: ${esc(nome)}"><option value="80" ${x.largura !== 58 ? 'selected' : ''}>80 mm</option><option value="58" ${x.largura === 58 ? 'selected' : ''}>58 mm</option></select>
         <label class="check-linha" style="margin-top:6px" title="Marque se o papel sair cortado ou sobrar muito em branco. Aí vale o tamanho configurado na impressora, no Windows."><input type="checkbox" data-impressora="${esc(id)}" data-campo="papelDoWindows" ${x.papelDoWindows ? 'checked' : ''}> Usar o tamanho do Windows</label>` : ''}</td>
       <td class="acoes">${usada ? `<button class="btn-ver" data-acao="testarImpressora" data-destino="${esc(id)}">Testar</button>` : ''}</td></tr>`;
@@ -111,7 +111,7 @@
     const setores = destinos().length - 3;
     return titulo + `
       <div class="caixa" style="margin-bottom:16px"><h3>Impressoras</h3>
-        <p style="margin-top:0;color:var(--tinta-2);font-size:13px">Aparecem aqui as impressoras instaladas no Windows, de qualquer marca. Escolha a principal; se um setor tiver a sua, escolha também. Depois, clique em <b>Testar</b>.</p>
+        <p style="margin-top:0;color:var(--tinta-2);font-size:13px">Aparecem aqui as impressoras instaladas no Windows, de qualquer marca. Escolha a principal; se um setor tiver a sua, escolha também. Sem nenhuma, abre a janela de impressão do Windows. Depois, clique em <b>Testar</b>.</p>
         ${T.impressoras.length ? `<div class="impressoras-grade">${tabela(['Comanda', 'Impressora', 'Largura do papel', ''], destinos().map(d => linhaImpressora(d, c)))}</div>`
           : '<p class="vazio">Nenhuma impressora instalada no Windows. Instale a impressora (com o programa que veio com ela) e volte aqui.</p>'}
         ${setores > 1 && !db.config.imprimirPorSetor && podeRestaurar() ? '<label class="check-linha"><input type="checkbox" data-config-check="imprimirPorSetor"> Ligar uma comanda por setor. Sem isso, o pedido inteiro sai na impressora principal (vale para o restaurante todo).</label>' : ''}
@@ -123,7 +123,7 @@
           <p style="color:var(--tinta-2);font-size:13px">O programa faz uma cópia ao abrir, a cada hora com movimento e ao fechar o caixa.</p>
           <div style="display:flex;flex-direction:column;gap:8px">
             <button class="btn-pri" data-acao="fazerCopia" style="justify-content:center">Fazer uma cópia agora</button>
-            <button class="btn-sec" data-acao="abrirPastaCopias">Abrir a pasta das cópias</button></div>
+            ${podeRestaurar() ? '<button class="btn-sec" data-acao="abrirPastaCopias">Abrir a pasta das cópias</button>' : ''}</div>
           <h4 style="margin:16px 0 4px">Segunda cópia (recomendado)</h4>
           ${s.pastaExtra ? `<p class="caminho">${esc(s.pastaExtra)}</p>${s.erroExtra ? `<p class="aviso-sem-pin">⚠ A última cópia não foi para lá: ${esc(s.erroExtra)}.</p>` : ''}`
             : '<p style="margin:0 0 8px;color:var(--tinta-2);font-size:13px">Se este computador quebrar, a cópia que está nele vai junto. Escolha um pendrive ou outro disco. Ela contém dados dos clientes: guarde num lugar seguro.</p>'}
@@ -142,7 +142,7 @@
             <div><span>Esperando para ir à nuvem</span><span>${Nuvem.pendentes || 'nada'}</span></div>
             <div><span>Papéis que não saíram</span><span>${T.falhas.length || 'nenhum'}</span></div>
             <div><span>Versão do programa</span><span>${esc(s.versao)}</span></div></div>
-          <p class="caminho">${esc(s.arquivo)}</p>
+          ${podeRestaurar() ? `<p class="caminho">${esc(s.arquivo)}</p>` : ''}
         </div>
       </div>`;
   };
@@ -200,6 +200,10 @@
     },
     verFalhasImpressao: () => {
       janelaPersonalizada('Papéis que não saíram', `<div class="lista-papeis largo" id="listaFalhas">${listaFalhas()}</div>`, 'Fechar', () => null);
+      // "Cancelar" e "Fechar" fariam a mesma coisa: esconde um deles enquanto esta janela estiver aberta.
+      const cancelar = document.querySelector('#formJanela footer .btn-sec');
+      cancelar.style.display = 'none';
+      janela.addEventListener('close', () => { cancelar.style.display = ''; }, { once: true });
     },
     repetirImpressao: tentar(async el => {
       el.disabled = true;
@@ -210,16 +214,32 @@
     }),
     descartarImpressao: tentar(async el => { await impressao.descartar(Number(el.dataset.id)); await atualizarFalhas(); }),
     fazerCopia: tentar(async () => { await mostrarSituacao(await copias.fazer()); avisar(T.situacao.erroExtra ? 'Cópia feita aqui, mas não na segunda pasta.' : 'Cópia feita.', !!T.situacao.erroExtra); }),
-    abrirPastaCopias: tentar(() => copias.abrirPasta()),
+    abrirPastaCopias: tentar(async () => { if (podeRestaurar()) await copias.abrirPasta(); }),
     escolherPastaExtra: tentar(async () => { if (!podeRestaurar()) return; const s = await copias.escolherPastaExtra(); if (s) { await mostrarSituacao(s); avisar(s.erroExtra ? 'Não foi possível copiar para lá: ' + s.erroExtra : 'Pronto: as cópias vão também para lá.', !!s.erroExtra); } }),
     tirarPastaExtra: tentar(async () => { if (!podeRestaurar()) return; await copias.tirarPastaExtra(); await mostrarSituacao({ pastaExtra: null, erroExtra: null }); }),
     restaurarCopia: tentar(async () => { if (podeRestaurar()) restaurar(await copias.ler(document.getElementById('copiaEscolhida').value, CHAVE)); }),
     restaurarArquivo: tentar(async () => { if (podeRestaurar()) restaurar(await copias.lerArquivo(CHAVE)); })
   });
 
+  // Pedido agendado: a comanda sai sozinha quando chega a hora de começar o preparo.
+  // Mais de 2 horas de atraso (programa ficou fechado): não imprime, para não soltar comanda velha.
+  function imprimirAgendados() {
+    if (!db.config.imprimirAoConfirmar || papelAtual() === 'bloqueado') return;
+    const naHora = db.pedidos.filter(p => p.agendadoPara && p.status === 'Em preparo' && !p.comandaSaiu && !pedidoAguardando(p) && Date.now() - inicioPreparo(p) < 2 * 3600000);
+    if (!naHora.length || !impressoraDe('')) return;
+    naHora.forEach(p => { p.comandaSaiu = true; });
+    salvar();
+    naHora.forEach(p => imprimir(comandasPreparo(p)));
+    avisar(`Hora de preparar: pedido nº ${naHora.map(p => p.numero).join(', ')}.`);
+  }
+
   window.Computador = {
     imprimir,
-    iniciar: () => atualizarFalhas(), // papéis que ficaram para trás da última vez
+    iniciar() {
+      atualizarFalhas(); // papéis que ficaram para trás da última vez
+      impressao.aoMudar(atualizarFalhas);
+      setInterval(imprimirAgendados, 20000);
+    },
     async aoFecharCaixa() {
       let erro;
       try { erro = (await copias.fazer()).erroExtra; } catch (e) { erro = e.message; }

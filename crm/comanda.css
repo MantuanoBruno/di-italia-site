@@ -11,8 +11,12 @@
 .comanda .incentivo { font-size: 13px; padding: 4px 0; }
 .comanda.fonte-grande .incentivo { font-size: 15px; }
 .comanda + .comanda { break-before: page; }
-.comanda { overflow-wrap: anywhere; }
-.comanda .l span:last-child { flex: none; max-width: 70%; text-align: right; }
+.comanda { overflow-wrap: break-word; }
+/* O texto quebra ao lado do valor; se não couberem juntos (58 mm, letra grande), o valor desce para a linha de baixo. */
+.comanda .l { flex-wrap: wrap; }
+.comanda .l span { max-width: 100%; }
+.comanda .l span:first-child { flex: 1 1 0; }
+.comanda .l span:last-child { margin-left: auto; text-align: right; }
 
 /* Impressão direta: a folha tem a largura do papel e a comanda fica no meio, na área que a impressora alcança. */
 .folha { margin: 0; background: #fff; }

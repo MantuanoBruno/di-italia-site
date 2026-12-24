@@ -677,3 +677,4 @@ tr.inativo td { opacity: .55; }
 .lista-papeis .botoes { display: flex; flex-wrap: wrap; gap: 8px; }
 .impressoras-grade select { max-width: 260px; width: 100%; }
 .caminho { word-break: break-all; font-size: 12px; color: var(--tinta-2); }
+@media (max-width: 760px) { .aviso-impressao span { display: none; } .aviso-impressao { padding: 6px 9px; flex: none; } }
