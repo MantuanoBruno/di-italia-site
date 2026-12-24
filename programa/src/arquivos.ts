@@ -23,6 +23,9 @@ const TIPOS: Record<string, string> = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
+// Endereço do banco online: o mesmo de crm/js/supabase-config.js. Se mudar lá, mude aqui.
+const BANCO = 'duloenrergkahftlkgks.supabase.co';
+
 // O que a página pode carregar. Só os arquivos do programa e o banco online (Supabase).
 // 'unsafe-inline' é necessário porque as telas de hoje têm scripts e estilos dentro do HTML.
 const REGRAS_DE_SEGURANCA = [
@@ -31,10 +34,11 @@ const REGRAS_DE_SEGURANCA = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self'",
-  "connect-src 'self' https://*.supabase.co wss://*.supabase.co",
+  `connect-src 'self' https://${BANCO} wss://${BANCO}`,
   "object-src 'none'",
   "frame-src 'none'",
   "base-uri 'self'",
+  "form-action 'self'",
 ].join('; ');
 
 /** Transforma o endereço pedido no caminho do arquivo. Devolve null se sair da pasta do CRM. */

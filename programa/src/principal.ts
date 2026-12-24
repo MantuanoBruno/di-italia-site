@@ -12,6 +12,14 @@ import { ESQUEMA, ORIGEM, responder } from './arquivos';
 // No programa instalado, as telas ficam em resources/crm. Durante o desenvolvimento, na pasta crm/ do projeto.
 const PASTA_CRM = app.isPackaged ? path.join(process.resourcesPath, 'crm') : path.join(__dirname, '..', '..', 'crm');
 
+// Pasta onde ficam os dados neste computador. O nome é fixo de propósito: o nome do programa pode mudar,
+// mas se esta pasta mudar junto, os dados guardados "somem". Em desenvolvimento usa outra, para não misturar.
+if (!app.commandLine.hasSwitch('user-data-dir')) {
+  app.setPath('userData', path.join(app.getPath('appData'), app.isPackaged ? 'sistema-restaurante' : 'sistema-restaurante-desenvolvimento'));
+}
+
+const GRAVAR_A_CADA = 1000; // ms
+
 let janela: BrowserWindow | null = null;
 
 // Precisa vir antes de o programa ficar pronto: faz o app:// se comportar como um site seguro
@@ -63,6 +71,15 @@ function criarJanela(): void {
   // enviar já está gravado neste computador e segue para a nuvem na próxima vez que o programa abrir.
   pagina.on('will-prevent-unload', (evento) => evento.preventDefault());
 
+  // A página travou ou caiu: abre de novo sozinha (no máximo 3 vezes por minuto, para não ficar tentando sem parar).
+  let quedas = 0;
+  pagina.on('render-process-gone', (_evento, detalhes) => {
+    if (detalhes.reason === 'clean-exit' || quedas >= 3) return;
+    quedas++;
+    setTimeout(() => { quedas--; }, 60_000);
+    pagina.reload();
+  });
+
   janela.once('ready-to-show', () => {
     janela?.maximize();
     janela?.show();
@@ -97,6 +114,10 @@ function criarMenu(): void {
       label: 'Zoom',
       submenu: [
         { label: 'Aumentar', role: 'zoomIn', accelerator: 'CommandOrControl+=' },
+        // O mesmo atalho no teclado numérico e com Shift (ficam fora do menu, mas funcionam).
+        { role: 'zoomIn', accelerator: 'CommandOrControl+numadd', visible: false },
+        { role: 'zoomIn', accelerator: 'CommandOrControl+Plus', visible: false },
+        { role: 'zoomOut', accelerator: 'CommandOrControl+numsub', visible: false },
         { label: 'Diminuir', role: 'zoomOut' },
         { label: 'Tamanho normal', role: 'resetZoom' },
       ],
@@ -123,6 +144,9 @@ if (!app.requestSingleInstanceLock()) {
     session.defaultSession.setPermissionCheckHandler(() => false);
     criarMenu();
     criarJanela();
+    // O navegador por dentro do programa demora a gravar os dados no disco. Se faltasse luz nesse intervalo,
+    // pedidos recentes sumiriam. Por isso mandamos gravar a cada segundo (só trabalha se algo mudou).
+    setInterval(() => session.defaultSession.flushStorageData(), GRAVAR_A_CADA);
   });
   app.on('window-all-closed', () => app.quit());
 }
