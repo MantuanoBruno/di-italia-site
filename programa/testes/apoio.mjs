@@ -98,9 +98,10 @@ export async function abrirPrograma(banco, dados) {
     async mudarInternet(ligada) { banco.internet = ligada; await contexto.setOffline(!ligada); },
     // Mata o programa sem aviso, como numa queda de energia.
     async matar() {
-      const fim = new Promise(r => programa.process().once('exit', r));
-      programa.process().kill('SIGKILL');
-      await fim;
+      // No Windows, programa.process() é só o terminal que abriu o programa: pergunta o número do processo de verdade.
+      const pid = await programa.evaluate(() => process.pid);
+      process.kill(pid, 'SIGKILL');
+      await esperar(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 10000);
     },
     fechar: () => programa.close()
   };
