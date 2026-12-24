@@ -78,7 +78,11 @@
     if (/rate limit|too many/i.test(m)) return 'Muitas tentativas seguidas. Espere alguns minutos e tente de novo.';
     if (/password should be at least|weak password/i.test(m)) return 'Senha fraca: use pelo menos 8 caracteres, misturando letras e números.';
     if (/same.*password|different from the old/i.test(m)) return 'A nova senha precisa ser diferente da anterior.';
-    if (/failed to fetch|network/i.test(m)) return 'Sem conexão com a internet. Confira a rede e tente de novo.';
+    if (/failed to fetch|network/i.test(m)) {
+      return navigator.onLine
+        ? 'O servidor do sistema não respondeu. Se outros sites abrem neste aparelho, o banco online pode estar pausado ou fora do ar: avise o dono do restaurante.'
+        : 'Sem conexão com a internet. Confira a rede e tente de novo.';
+    }
     if (/expired|invalid.*(token|link)|otp/i.test(m)) return 'Este link expirou ou já foi usado. Peça um novo em "Esqueci minha senha".';
     return 'Não foi possível concluir: ' + m;
   }

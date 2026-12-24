@@ -108,3 +108,19 @@ comPrograma('uma resposta atrasada do servidor não desfaz o que acabou de ser s
   await pausa(1000);
   assert.deepEqual(naNuvem(banco), ['Nome Novo']);
 });
+
+comPrograma('entrar com o servidor fora do ar: a mensagem não culpa a internet', async ({ banco, abrir }) => {
+  const { tela, mudarInternet } = await abrir();
+  await tela.waitForURL(/entrar\.html/);
+  const tentar = async () => {
+    await tela.fill('#email', 'teste@exemplo.com');
+    await tela.fill('#senha', 'senha-de-teste');
+    await tela.click('#btnEntrar');
+    await tela.waitForSelector('#btnEntrar:enabled');
+    return tela.textContent('#msgEntrar');
+  };
+  banco.internet = false; // o servidor não responde, mas o computador está conectado
+  assert.match(await tentar(), /servidor do sistema não respondeu/);
+  await mudarInternet(false);
+  assert.match(await tentar(), /Sem conexão com a internet/);
+});
