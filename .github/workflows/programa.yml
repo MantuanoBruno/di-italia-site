@@ -1,0 +1,46 @@
+# Testa o programa do caixa e gera o instalador num Windows de verdade, nos computadores do GitHub.
+# Roda em cada Pull Request que mexe no programa ou nas telas do CRM.
+# O instalador fica na página da execução, em "Artifacts".
+name: Programa do caixa
+
+on:
+  pull_request:
+    paths: ['programa/**', 'crm/**', '.github/workflows/programa.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: programa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: programa
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: programa/package-lock.json
+      - run: npm ci
+      - name: Testar o programa
+        run: npm run testar
+      - name: Gerar o instalador
+        run: npm run instalador
+      - name: Testar o programa já empacotado
+        run: npm run testar
+        env:
+          CRM_EXECUTAVEL: ${{ github.workspace }}\programa\instalador\win-unpacked\CRM do restaurante.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: instalador-windows
+          path: programa/instalador/*.exe
+          if-no-files-found: error
+          retention-days: 30

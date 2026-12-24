@@ -23,6 +23,7 @@ se um assunto crescer muito, crie um arquivo em `docs/` e apenas aponte para ele
    em linguagem simples, como para alguém que está aprendendo.
 5. **Mantenha o site simples**: HTML, CSS e JavaScript puros, sem frameworks nem etapa de build,
    a menos que o Bruno peça outra coisa.
+   Exceção: a pasta `programa/` usa TypeScript, que precisa ser compilado.
 6. **Teste antes de publicar**: abra o `index.html` no navegador (computador e celular)
    e confira se nada quebrou.
 7. **Atualize este CLAUDE.md** quando uma regra ou o funcionamento do projeto mudar.
@@ -37,6 +38,7 @@ di-italia-site/
 │   ├── style.css   # visual (mesmas cores do site)
 │   ├── app.js      # toda a lógica, comentada por seções numeradas
 │   └── img/        # imagens do CRM
+├── programa/    # o CRM como programa de computador, sem internet (Electron + TypeScript; ver programa/README.md)
 ├── CLAUDE.md    # este arquivo: regras e instruções do projeto
 └── README.md    # apresentação do projeto para quem visita o repositório
 ```
@@ -115,6 +117,11 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
   com "Verify JWT" desligado): só o dono convida; a função usa a chave secreta (nunca no site), confere o login, e liga a
   conta ao restaurante. E-mail sai pelo SMTP do Brevo (Supabase > Auth > SMTP); modelos de e-mail traduzidos no painel.
 
+- **Programa do caixa** (`programa/`): abre as mesmas telas de `crm/` por `app://crm/`, sem internet. Testes: `npm run testar`.
+  Sem rede, `Sessao.exigirLogin()` devolve o perfil guardado (`crm-perfil`) com `offline: true`; `Nuvem` só envia com login válido.
+  As telas não podem depender da internet: fontes em `crm/fontes/`, bibliotecas em `js/vendor/`. Recurso externo novo é
+  bloqueado pela regra de segurança em `programa/src/arquivos.ts`.
+
 ### Pedidos e entregas (substitui o Saipos no delivery e balcão)
 
 - Menu "Pedidos e entregas": quadro de pedidos (`#pedidos`), novo pedido (`#novoPedido`),
@@ -163,7 +170,6 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
   `resultadoDoMes()` = DRE (vendas − taxas − comissões − variáveis = margem − fixos) e ponto de equilíbrio.
   Fixo/variável vem de `tipoCusto()` (escolha da conta ou da categoria).
 - **Ctrl K** (`abrirPaleta()`): vai para telas, clientes, pedidos e pratos.
-- Próximo passo possível: banco online para usar em vários aparelhos; garçons/mesas.
 
 ### Plano para virar produto (SaaS)
 
@@ -183,15 +189,12 @@ Hoje a publicação é **manual** no Netlify:
 3. Vá na aba **Deploys** e use **"Drop new files"**, arrastando a pasta com o `index.html`.
 4. Abra https://diitalia-itaipuacu.netlify.app e confira se a mudança apareceu.
 
-> Melhoria possível: conectar o Netlify a este repositório. Assim, cada push na `main`
-> publica o site sozinho, sem precisar arrastar arquivos.
+> Melhoria possível: conectar o Netlify ao repositório, para cada push na `main` publicar sozinho.
 
 ## Comandos Git do dia a dia
 
 ```bash
-git status                      # ver o que mudou
 git add index.html              # escolher o que vai no commit
 git commit -m "Descreve a mudança"
 git push                        # enviar para o GitHub
-git log --oneline               # ver o histórico de commits
 ```
