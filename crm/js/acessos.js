@@ -24,8 +24,8 @@
     dono: TODAS,
     gerente: ['painel', 'pedidos', 'novoPedido', 'bairros', 'acerto', 'canais', 'cupons', 'relPedidos', 'clientes', 'reservas',
       'cardapio', 'categorias', 'complementos', 'estoque', 'equipe', 'faltas', 'caixa', 'faturamento', 'recebiveis', 'formas',
-      'configuracoes', 'acessos'],
-    caixa: ['pedidos', 'novoPedido', 'caixa', 'clientes', 'reservas', 'acerto'],
+      'configuracoes', 'acessos', 'computador'],
+    caixa: ['pedidos', 'novoPedido', 'caixa', 'clientes', 'reservas', 'acerto', 'computador'],
     atendente: ['pedidos', 'novoPedido', 'clientes', 'reservas'],
     cozinha: ['pedidos', 'estoque'],
     entregador: ['pedidos']
@@ -237,6 +237,7 @@
         (async () => {
           const { error } = await Sessao.cliente.rpc('definir_pin', { m: m.id, pin: p1 });
           if (error) return avisar('Não foi possível salvar o PIN: ' + error.message, true);
+          lembrarPin(m.id, p1);
           avisar('PIN salvo.'); A.lista = null; renderizar();
         })();
         return null;
@@ -249,6 +250,7 @@
       (async () => {
         const { error } = await Sessao.cliente.rpc('remover_pin', { m: el.dataset.id });
         if (error) return avisar(error.message, true);
+        esquecerPin(el.dataset.id);
         avisar('PIN removido.'); A.lista = null; renderizar();
       })();
     },
@@ -392,6 +394,12 @@
   });
 
   /* ---------- 3. Modo balcão: "Quem vai usar agora?" ---------- */
+  // No programa do caixa, o PIN também pode ser conferido sem internet (programa/src/pin.ts).
+  // Guardar o PIN localmente é um extra: se falhar, a pessoa só fica sem o PIN offline.
+  const pinLocal = window.programa ? window.programa.pin : null;
+  const lembrarPin = (pessoa, pin) => { if (pinLocal && Balcao.config().ativo) pinLocal.guardar(empresaId(), pessoa, pin).catch(e => console.warn('PIN não guardado neste computador', e)); };
+  const esquecerPin = pessoa => { if (pinLocal) pinLocal.esquecer(empresaId(), pessoa); };
+
   const Balcao = window.Balcao = {
     chave: () => 'crm-balcao-' + (empresaId() || ''),
     config() { try { return JSON.parse(Guarda.ler(this.chave()) || '{}'); } catch (e) { return {}; } },
@@ -423,9 +431,25 @@
     chaveLista: () => 'crm-balcao-pessoas-' + (empresaId() || ''),
     pessoasGuardadas() { try { return JSON.parse(Guarda.ler(this.chaveLista()) || '[]'); } catch (e) { return []; } },
 
-    // Sem internet não dá para conferir o PIN (ele fica no banco). Para a loja não parar, a pessoa toca no nome e
-    // entra só com as telas do dia a dia. Dono e gerente não aparecem: as telas deles esperam a internet voltar.
-    semInternet() {
+    // Sem internet. No programa, quem já usou o PIN neste computador digita o PIN normalmente.
+    async semInternet() {
+      if (pinLocal) {
+        let comPin = [];
+        try { comPin = await pinLocal.pessoas(empresaId()); } catch (e) { console.warn(e); }
+        const guardadas = this.pessoasGuardadas();
+        if (guardadas.some(p => comPin.includes(p.id))) {
+          return this.teclado(guardadas.map(p => ({ ...p, equipe_id: p.equipeId, livre: !comPin.includes(p.id) })).filter(p => !p.livre || !['dono', 'gerente'].includes(p.papel)), async (p, pin) => {
+            const r = await pinLocal.conferir(empresaId(), p.id, pin);
+            if (r.semPin) { Balcao.pedirPin(); return { ok: false, motivo: '' }; }
+            return r.ok ? { ...r, nome: p.nome, papel: p.papel, equipe_id: p.equipe_id } : r;
+          }, 'Sem internet. Toque no seu nome');
+        }
+      }
+      this.semPin();
+    },
+    // Sem o PIN guardado não dá para conferir quem é. Para a loja não parar, a pessoa toca no nome e entra só com
+    // as telas do dia a dia. Dono e gerente não aparecem: as telas deles esperam a internet voltar.
+    semPin() {
       let pessoas = this.pessoasGuardadas().filter(p => !['dono', 'gerente'].includes(p.papel));
       if (!pessoas.length) pessoas = [{ id: '', nome: 'Caixa', papel: 'caixa' }];
       const el = this.painel(`<h2>Quem vai usar agora?</h2>
@@ -436,9 +460,11 @@
       el.addEventListener('click', e => {
         if (e.target.closest('[data-tentar]')) return Balcao.pedirPin();
         const b = e.target.closest('.balcao-pessoa'); if (!b) return;
-        const p = pessoas[Number(b.dataset.i)];
-        Balcao.liberar({ membroId: p.id || null, nome: p.nome, papel: p.papel, nomePapel: NOMES_PAPEL[p.papel] || p.papel, equipeId: p.equipeId || null, semPin: true });
+        Balcao.entrarSemPin(pessoas[Number(b.dataset.i)]);
       });
+    },
+    entrarSemPin(p) {
+      this.liberar({ membroId: p.id || null, nome: p.nome, papel: p.papel, nomePapel: NOMES_PAPEL[p.papel] || p.papel, equipeId: p.equipeId || null, semPin: true });
     },
 
     async pedirPin() {
@@ -458,12 +484,27 @@
         avisar('Modo balcão ligado, mas ninguém tem PIN ainda. Cadastre em Equipe e acessos.', true);
         return;
       }
+      if (pinLocal) pinLocal.manterSo(empresaId(), pessoas.map(m => m.id)); // esquece quem saiu ou ficou sem PIN
+      this.teclado(pessoas, async (p, pin) => {
+        let r, erro;
+        try { ({ data: r, error: erro } = await Sessao.comLimite(Sessao.cliente.rpc('conferir_pin', { m: p.id, pin }), 10000)); }
+        catch (e) { erro = e; }
+        if (erro) return Sessao.erroDeRede(erro) ? null : { ok: false, motivo: Sessao.traduzirErro(erro) };
+        if (!r) return { ok: false, motivo: 'O servidor não respondeu. Tente de novo.' };
+        if (r.ok) lembrarPin(p.id, pin);
+        return r;
+      });
+    },
+
+    // Painel com os nomes e o teclado do PIN. "conferirPin(pessoa, pin)" devolve {ok, nome, papel, equipe_id} ou
+    // {ok: false, motivo}; null = ficou sem internet no meio. Pessoa "livre" entra sem PIN (não tem PIN neste computador).
+    teclado(pessoas, conferirPin, pedido = 'Toque no seu nome') {
       let escolhido = null, digitado = '';
       const el = this.painel(`
         <h2>Quem vai usar agora?</h2>
         <div class="balcao-pessoas">${pessoas.map(p => `<button type="button" class="balcao-pessoa" data-id="${p.id}">
           <span class="av">${esc(p.nome.charAt(0).toUpperCase())}</span>${esc(p.nome.split(' ')[0])}<small>${esc(NOMES_PAPEL[p.papel] || p.papel)}</small></button>`).join('')}</div>
-        <p class="balcao-pede" id="balcaoPede">Toque no seu nome</p>
+        <p class="balcao-pede" id="balcaoPede">${pedido}</p>
         <div class="balcao-bolas" id="balcaoBolas"></div>
         <p class="balcao-erro" id="balcaoErro" role="alert"></p>
         <div class="balcao-teclado">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '⌫', '0', 'OK'].map(t => `<button type="button" data-t="${t}">${t}</button>`).join('')}</div>`);
@@ -473,19 +514,19 @@
         if (!escolhido) { document.getElementById('balcaoErro').textContent = 'Toque no seu nome primeiro.'; return; }
         if (digitado.length < 4) { document.getElementById('balcaoErro').textContent = 'O PIN tem pelo menos 4 números.'; return; }
         const pin = digitado; digitado = ''; bolas();
-        let r, e2;
-        try { ({ data: r, error: e2 } = await Sessao.comLimite(Sessao.cliente.rpc('conferir_pin', { m: escolhido.id, pin }), 10000)); }
-        catch (e) { e2 = e; }
+        const pessoa = escolhido;
+        const r = await conferirPin(pessoa, pin);
         if (!el.isConnected) return; // o painel já foi trocado enquanto a resposta vinha
-        if (e2 && Sessao.erroDeRede(e2)) return Balcao.semInternet();
-        if (e2 || !r || !r.ok) { document.getElementById('balcaoErro').textContent = e2 ? Sessao.traduzirErro(e2) : r.motivo; return; }
-        Balcao.liberar({ membroId: escolhido.id, nome: r.nome, papel: r.papel, nomePapel: NOMES_PAPEL[r.papel] || r.papel, equipeId: r.equipe_id });
+        if (!r) return Balcao.semInternet();
+        if (!r.ok) { document.getElementById('balcaoErro').textContent = r.motivo; return; }
+        Balcao.liberar({ membroId: pessoa.id, nome: r.nome, papel: r.papel, nomePapel: NOMES_PAPEL[r.papel] || r.papel, equipeId: r.equipe_id });
         avisar(`Olá, ${r.nome.split(' ')[0]}!`);
       };
       el.addEventListener('click', e => {
         const p = e.target.closest('.balcao-pessoa');
         if (p) {
           escolhido = pessoas.find(x => x.id === p.dataset.id); digitado = ''; bolas();
+          if (escolhido.livre) return Balcao.entrarSemPin(escolhido);
           el.querySelectorAll('.balcao-pessoa').forEach(b => b.classList.toggle('sel', b === p));
           document.getElementById('balcaoPede').textContent = `${escolhido.nome.split(' ')[0]}, digite seu PIN`;
           document.getElementById('balcaoErro').textContent = '';
