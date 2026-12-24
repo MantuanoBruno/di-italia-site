@@ -103,7 +103,7 @@
     }
     // Dados de antes do banco online, guardados neste navegador.
     let antigos = null;
-    try { antigos = JSON.parse(localStorage.getItem(CHAVE_ANTIGA) || 'null'); } catch (e) { /* ignora */ }
+    try { antigos = Guarda.lerDb(CHAVE_ANTIGA); } catch (e) { /* ignora */ }
     const n = k => (antigos && Array.isArray(antigos[k]) ? antigos[k].length : 0);
     const temAntigos = antigos && antigos.versao;
 
@@ -151,11 +151,11 @@
         // Lê os dados antigos com as mesmas regras de sempre (carregar() completa o que faltar).
         const chaveNuvem = CHAVE;
         CHAVE = CHAVE_ANTIGA; carregar(); CHAVE = chaveNuvem;
-        localStorage.setItem(CHAVE, JSON.stringify(db));
+        Guarda.gravarDb(CHAVE, db);
       });
       document.getElementById('peExemplo').onclick = () => subir(() => {
         db = dadosDeExemplo();
-        localStorage.setItem(CHAVE, JSON.stringify(db));
+        Guarda.gravarDb(CHAVE, db);
       });
       document.getElementById('peSair').onclick = () => Sessao.sair();
     });

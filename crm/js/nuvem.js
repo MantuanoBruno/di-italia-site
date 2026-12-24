@@ -5,11 +5,11 @@
 
    1. AO ABRIR: baixa do banco todos os dados do restaurante e monta o
       objeto "db" que o app.js já conhece (clientes, pedidos, config...).
-      Uma cópia fica no navegador (localStorage) para abrir rápido e
+      Uma cópia fica neste aparelho (js/guarda.js) para abrir rápido e
       para continuar funcionando se a internet cair.
 
    2. AO SALVAR: o app.js continua chamando salvar() como sempre.
-      Depois de salvar no navegador, este arquivo compara cada item com a
+      Depois de salvar no aparelho, este arquivo compara cada item com a
       última versão que foi para o banco e envia SÓ o que mudou.
       Para comparar sem guardar tudo duas vezes, guardamos uma "impressão
       digital" (hash) de cada item: um número que muda se o item mudar.
@@ -36,6 +36,7 @@ window.Nuvem = (function () {
   const ESPERA_REPETIR = 15000;    // se o envio falhar, tenta de novo depois desse tempo (ms)
   const LOTE = 300;                // quantas linhas por envio
   const LIMITE_PEDIDO = 30000;     // desiste de um pedido sem resposta depois desse tempo (ms)
+  const VALE_O_DA_NUVEM = ['cardapio', 'categorias', 'grupos', 'formas', 'bairros', 'faixas', 'canais', 'cupons', 'turnos'];
   const LIMITE_ABRIR = 10000;      // ao abrir: com cópia local, espera o servidor só até aqui (ms)
 
   let ativo = false;
@@ -49,6 +50,8 @@ window.Nuvem = (function () {
   let problema = '';               // '' | 'internet' | 'servidor' | 'login' (o que está impedindo de falar com o banco)
   let papel = null, papelDaCopia = null; // papel de quem está usando e papel de quem baixou a cópia deste aparelho
   let acessoConferido = true;      // abriu sem internet? Só envia depois de conferir se a pessoa ainda tem acesso
+  let marcasGuardadas = '';        // último texto gravado por guardarMarcas (para não gravar igual de novo)
+  let recuperada = false;          // os dados voltaram de uma cópia de segurança e ainda não foram comparados com a nuvem
   let configBase = null;           // as configurações (em texto) como estavam no banco na última vez
 
   const cliente = () => window.Sessao.cliente;
@@ -63,12 +66,14 @@ window.Nuvem = (function () {
   }
 
   function guardarMarcas() {
-    try { localStorage.setItem(chaveMarcas(), JSON.stringify({ ultimo, papel: papelDaCopia, configBase, marcas: [...marcas] })); }
+    const texto = JSON.stringify({ ultimo, papel: papelDaCopia, configBase, marcas: [...marcas] });
+    if (texto === marcasGuardadas) return;
+    try { Guarda.gravar(chaveMarcas(), texto); marcasGuardadas = texto; }
     catch (e) { console.warn('Não foi possível guardar o controle de envio', e); }
   }
   function lerMarcas() {
     try {
-      const s = JSON.parse(localStorage.getItem(chaveMarcas()) || 'null');
+      const s = JSON.parse(Guarda.ler(chaveMarcas()) || 'null');
       if (s) {
         marcas = new Map(s.marcas || []); ultimo = s.ultimo || null;
         papelDaCopia = s.papel || null; configBase = s.configBase || null;
@@ -201,9 +206,63 @@ window.Nuvem = (function () {
     }
     return '';
   }
+  // Cardápio, preços e outros cadastros: se mudaram aqui (ex.: sem internet) e também na nuvem, vale o da nuvem,
+  // onde o dono e o gerente editam. Nos pedidos, clientes e caixa vale o deste aparelho.
+  async function darVezAoCardapioDaNuvem() {
+    const mudou = diferencas(db).filter(l => VALE_O_DA_NUVEM.includes(l.tipo) && marcas.has(l._k));
+    const trocados = [];
+    for (const tipo of new Set(mudou.map(l => l.tipo))) {
+      const ids = mudou.filter(l => l.tipo === tipo).map(l => l.id);
+      for (let i = 0; i < ids.length; i += 50) {
+        const { data, error, status: http } = await cliente().from('registros').select('id, dados, apagado')
+          .eq('empresa_id', empresaId).eq('tipo', tipo).in('id', ids.slice(i, i + 50)).abortSignal(prazo());
+        if (error) return tipoDeErro(error, http);
+        data.forEach(r => {
+          const k = tipo + '|' + r.id, m = r.apagado ? null : marca(JSON.stringify(r.dados));
+          if (marcas.get(k) === m) return;
+          porNoDb(db, { tipo, id: r.id, dados: r.dados, apagado: r.apagado });
+          if (m) marcas.set(k, m); else marcas.delete(k);
+          trocados.push(r.dados.nome || '');
+        });
+      }
+    }
+    if (trocados.length) {
+      guardarCopia(); redesenhar();
+      if (typeof avisar === 'function') avisar(`Outro aparelho já tinha mudado: ${trocados.filter(Boolean).slice(0, 3).join(', ') || 'um cadastro'}. Ficou o que está na nuvem.`, true);
+    }
+    return '';
+  }
   function guardarCopia() {
-    try { localStorage.setItem(CHAVE, JSON.stringify(db)); }
-    catch (e) { console.warn('Cópia local não coube no navegador', e); }
+    try { Guarda.gravarDb(CHAVE, db); }
+    catch (e) { console.warn('Não foi possível guardar a cópia local', e); }
+  }
+
+  /* ---------- Depois de voltar para uma cópia de segurança ---------- */
+  // Os dados deste computador estão "no passado". Enviar direto poderia desfazer na nuvem algo mais novo.
+  // Compara com o que está lá: só vale o daqui se, na nuvem, o item continua como estava na época da cópia.
+  async function conciliar(limite) {
+    const linhas = await baixarTudo(limite);
+    if (!linhas.length) { recuperada = false; Guarda.recuperacaoConferida(CHAVE); return; }
+    const naNuvem = new Map(linhas.map(l => [l.tipo + '|' + l.id, marca(JSON.stringify(l.dados))]));
+    const minhas = diferencas(db).filter(l => (naNuvem.get(l._k) || null) === (marcas.get(l._k) || null));
+    const d = dbDasLinhas(linhas);
+    minhas.forEach(l => porNoDb(d, l));
+    marcas = naNuvem;
+    configBase = JSON.stringify((linhas.find(l => l.tipo === 'config') || {}).dados || null);
+    ultimo = linhas.reduce((m, l) => (!m || l.atualizado_em > m ? l.atualizado_em : m), null);
+    db = d;
+    guardarCopia(); guardarMarcas();
+    recuperada = false;
+    Guarda.recuperacaoConferida(CHAVE);
+    if (typeof carregar === 'function') carregar(); // completa as listas que não vieram da nuvem
+    if (window.usuarioAtual) redesenhar();
+  }
+  // Põe (ou apaga) uma linha dentro do "db".
+  function porNoDb(d, l) {
+    if (l.tipo === 'config') { if (!l.apagado) d.config = l.dados; return; }
+    const lista = d[l.tipo] = d[l.tipo] || [], i = lista.findIndex(x => String(x.id) === l.id);
+    if (l.apagado) { if (i >= 0) lista.splice(i, 1); }
+    else if (i >= 0) lista[i] = l.dados; else lista.push(l.dados);
   }
 
   /* ---------- Enviar ---------- */
@@ -214,7 +273,7 @@ window.Nuvem = (function () {
     if (enviando) { repetirEnvio = true; return recusadas; }
     clearTimeout(timerRetentar);
     pendentes = diferencas(db).length;
-    if (!pendentes) { atualizarStatus(); return recusadas; }
+    if (!pendentes && !recuperada) { atualizarStatus(); return recusadas; }
     enviando = true; envios++;
     atualizarStatus();
     let falha = '';
@@ -235,10 +294,16 @@ window.Nuvem = (function () {
   async function enviarMudancas(recusadas) {
     let falha = await conferirLogin();
     if (falha) return falha;
+    if (recuperada) {
+      try { await conciliar(LIMITE_PEDIDO); }
+      catch (e) { return e.motivo === 'servidor' ? 'servidor' : 'internet'; }
+    }
     if (diferencas(db).some(l => l.tipo === 'config')) {
       falha = await atualizarConfigAntesDeEnviar();
       if (falha === 'internet' || falha === 'servidor') return falha;
     }
+    falha = await darVezAoCardapioDaNuvem();
+    if (falha === 'internet' || falha === 'servidor') return falha;
     // Um envio por lista: se uma lista falhar, as outras vão mesmo assim.
     const porTipo = {};
     diferencas(db).forEach(l => { (porTipo[l.tipo] = porTipo[l.tipo] || []).push(l); });
@@ -275,6 +340,7 @@ window.Nuvem = (function () {
     const enviosAntes = envios;
     const semLogin = await conferirLogin();
     if (semLogin) { problema = semLogin; atualizarStatus(); return; }
+    if (recuperada) { enviar(); return; } // antes de tudo, compara com a nuvem
     // Volta 5 segundos para não perder nada que foi gravado "ao mesmo tempo".
     const desde = ultimo ? new Date(new Date(ultimo).getTime() - 5000).toISOString() : '1970-01-01T00:00:00Z';
     const data = [];
@@ -308,15 +374,10 @@ window.Nuvem = (function () {
       const marcaLocal = local ? marca(JSON.stringify(local)) : null;
       if (marcaLocal !== (marcas.get(k) || null)) {
         if (l.tipo === 'config' && !l.apagado) { juntarConfig(l.dados); mudouAlgo = true; }
-        return;
+        if (!VALE_O_DA_NUVEM.includes(l.tipo)) return;
       }
-      if (l.tipo === 'config') { if (!l.apagado) { d.config = l.dados; configBase = JSON.stringify(l.dados); } }
-      else {
-        const lista = d[l.tipo] = d[l.tipo] || [];
-        const i = lista.findIndex(x => String(x.id) === l.id);
-        if (l.apagado) { if (i >= 0) lista.splice(i, 1); }
-        else if (i >= 0) lista[i] = l.dados; else lista.push(l.dados);
-      }
+      if (l.tipo === 'config' && !l.apagado) configBase = JSON.stringify(l.dados);
+      porNoDb(d, l);
       if (m) marcas.set(k, m); else marcas.delete(k);
       mudouAlgo = true;
     });
@@ -367,13 +428,13 @@ window.Nuvem = (function () {
   // Ex.: o dono mudou o cardápio sem internet e, depois, um atendente entrou neste computador.
   // As mudanças do dono ficam guardadas aqui e são enviadas quando alguém com o papel de dono entrar.
   function lerEspera() {
-    try { return JSON.parse(localStorage.getItem(chaveEspera()) || '[]'); } catch (e) { return []; }
+    try { return JSON.parse(Guarda.ler(chaveEspera()) || '[]'); } catch (e) { return []; }
   }
   function guardarNaEspera(linhas, doPapel, sabeVersao = true) {
     const espera = new Map(lerEspera().map(l => [l._k, l]));
     // "base" = versão que está no banco agora. Se mudar até lá, a do banco vale.
     linhas.forEach(l => espera.set(l._k, { tipo: l.tipo, id: l.id, dados: l.dados, apagado: l.apagado, _k: l._k, papel: doPapel, base: (sabeVersao && marcas.get(l._k)) || null }));
-    localStorage.setItem(chaveEspera(), JSON.stringify([...espera.values()]));
+    Guarda.gravar(chaveEspera(), JSON.stringify([...espera.values()]));
   }
   // Põe de volta no "db" as mudanças guardadas para este papel. O envio normal leva para o banco.
   function aplicarEspera() {
@@ -382,14 +443,11 @@ window.Nuvem = (function () {
     minhas.forEach(l => {
       const agora = marcas.get(l._k) || null;
       if (l.base && agora !== l.base) { console.warn('Mudança guardada ficou velha; vale a do banco', l._k); return; }
-      if (l.tipo === 'config') { db.config = l.dados; return; }
-      const lista = db[l.tipo] = db[l.tipo] || [], i = lista.findIndex(x => String(x.id) === l.id);
-      if (l.apagado) { if (i >= 0) lista.splice(i, 1); }
-      else if (i >= 0) lista[i] = l.dados; else lista.push(l.dados);
+      porNoDb(db, l);
     });
     guardarCopia();
     const resto = espera.filter(l => l.papel !== papel);
-    if (resto.length) localStorage.setItem(chaveEspera(), JSON.stringify(resto)); else localStorage.removeItem(chaveEspera());
+    if (resto.length) Guarda.gravar(chaveEspera(), JSON.stringify(resto)); else Guarda.apagar(chaveEspera());
     return true;
   }
 
@@ -408,7 +466,9 @@ window.Nuvem = (function () {
       CHAVE = 'crm-nuvem-' + empresaId; // a cópia local de cada restaurante fica separada
       const temMarcas = lerMarcas();
       let local = null;
-      try { local = JSON.parse(localStorage.getItem(CHAVE) || 'null'); } catch (e) { /* ignora */ }
+      // No programa, não conseguir ler é grave: melhor parar e avisar do que baixar da nuvem por cima do que faltava enviar.
+      try { local = Guarda.lerDb(CHAVE); } catch (e) { if (Guarda.noPrograma) throw e; }
+      recuperada = !!local && Guarda.foiRecuperado(CHAVE);
       // A cópia tem só o que o papel de quem baixou podia ver. Para outro papel, ela não serve de tela.
       const doPapel = papelDaCopia || papel;
       const copiaServe = !!local && doPapel === papel;

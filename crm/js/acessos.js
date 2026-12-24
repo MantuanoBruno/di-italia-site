@@ -394,8 +394,8 @@
   /* ---------- 3. Modo balcão: "Quem vai usar agora?" ---------- */
   const Balcao = window.Balcao = {
     chave: () => 'crm-balcao-' + (empresaId() || ''),
-    config() { try { return JSON.parse(localStorage.getItem(this.chave()) || '{}'); } catch (e) { return {}; } },
-    salvarConfig(c) { localStorage.setItem(this.chave(), JSON.stringify(c)); },
+    config() { try { return JSON.parse(Guarda.ler(this.chave()) || '{}'); } catch (e) { return {}; } },
+    salvarConfig(c) { Guarda.gravar(this.chave(), JSON.stringify(c)); },
     ligado() { return !!(window.usuarioAtual && this.config().ativo); },
 
     // Enquanto ninguém se identifica, o CRM fica travado: sem menu e sem telas de dinheiro por trás do painel.
@@ -421,7 +421,7 @@
     },
     // Lista de pessoas da última vez com internet (só nome e papel, nunca o PIN).
     chaveLista: () => 'crm-balcao-pessoas-' + (empresaId() || ''),
-    pessoasGuardadas() { try { return JSON.parse(localStorage.getItem(this.chaveLista()) || '[]'); } catch (e) { return []; } },
+    pessoasGuardadas() { try { return JSON.parse(Guarda.ler(this.chaveLista()) || '[]'); } catch (e) { return []; } },
 
     // Sem internet não dá para conferir o PIN (ele fica no banco). Para a loja não parar, a pessoa toca no nome e
     // entra só com as telas do dia a dia. Dono e gerente não aparecem: as telas deles esperam a internet voltar.
@@ -452,7 +452,7 @@
       } catch (e) { error = e; }
       if (error) { console.warn('Não foi possível carregar a equipe', error); return this.semInternet(); }
       const pessoas = (data || []).filter(m => m.ativo && m.tem_pin);
-      localStorage.setItem(this.chaveLista(), JSON.stringify(pessoas.map(m => ({ id: m.id, nome: m.nome, papel: m.papel, equipeId: m.equipe_id }))));
+      Guarda.gravar(this.chaveLista(), JSON.stringify(pessoas.map(m => ({ id: m.id, nome: m.nome, papel: m.papel, equipeId: m.equipe_id }))));
       if (!pessoas.length) {
         this.liberar(null);
         avisar('Modo balcão ligado, mas ninguém tem PIN ainda. Cadastre em Equipe e acessos.', true);

@@ -5,9 +5,14 @@
    Node.js (que conversa com o computador). Este arquivo roda na parte do
    Node.js: abre a janela, entrega as telas e decide o que a página pode fazer.
    ===================================================================== */
-import { app, BrowserWindow, Menu, protocol, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, Menu, protocol, session, shell } from 'electron';
 import path from 'node:path';
 import { ESQUEMA, ORIGEM, responder } from './arquivos';
+import { abrirOuRecuperar, type Banco } from './banco';
+import { Copias, copiarInteiro, listarCopias } from './copias';
+import { Impressao } from './impressao';
+import { Pins } from './pin';
+import { ligarPonte } from './ponte';
 
 // No programa instalado, as telas ficam em resources/crm. Durante o desenvolvimento, na pasta crm/ do projeto.
 const PASTA_CRM = app.isPackaged ? path.join(process.resourcesPath, 'crm') : path.join(__dirname, '..', '..', 'crm');
@@ -25,6 +30,7 @@ app.userAgentFallback = app.userAgentFallback.replace(/(like Gecko\)) .*?(?= Chr
 const GRAVAR_A_CADA = 1000; // ms
 
 let janela: BrowserWindow | null = null;
+let fecharImpressao = (): void => {};
 
 // Precisa vir antes de o programa ficar pronto: faz o app:// se comportar como um site seguro
 // (é isso que dá à página um lugar próprio para guardar dados e o login).
@@ -55,6 +61,7 @@ function criarJanela(): void {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
+      preload: path.join(__dirname, 'precarga.js'),
       // Com a janela minimizada, o CRM continua enviando os dados no ritmo normal.
       backgroundThrottling: false,
       spellcheck: false,
@@ -88,7 +95,8 @@ function criarJanela(): void {
     janela?.maximize();
     janela?.show();
   });
-  janela.on('closed', () => { janela = null; });
+  // A janela escondida da impressão fecha junto; senão o programa continuaria aberto sem aparecer.
+  janela.on('closed', () => { janela = null; fecharImpressao(); });
   void janela.loadURL(`${ORIGEM}/index.html`);
 }
 
@@ -130,6 +138,31 @@ function criarMenu(): void {
   ]));
 }
 
+// Abre o banco deste computador e liga tudo o que depende dele. Devolve false se não deu para abrir.
+function ligarBanco(): boolean {
+  const pasta = app.getPath('userData'), pastaCopias = path.join(pasta, 'copias');
+  let banco: Banco, recuperado: string | null;
+  try {
+    ({ banco, recuperado } = abrirOuRecuperar(path.join(pasta, 'dados', 'sistema.db'), () => listarCopias(pastaCopias), copiarInteiro));
+  } catch (erro) {
+    dialog.showErrorBox('Não foi possível abrir os dados', `${erro instanceof Error ? erro.message : erro}\n\nSe o disco estiver cheio, libere espaço e abra o programa de novo.`);
+    return false;
+  }
+  const copias = new Copias(banco, pastaCopias), impressao = new Impressao(banco);
+  ligarPonte({ banco, copias, impressao, pins: new Pins(banco) });
+  copias.vigiar();
+  fecharImpressao = () => impressao.fechar();
+  app.on('will-quit', () => banco.fechar());
+  if (recuperado !== null) {
+    void dialog.showMessageBox({
+      type: 'warning', title: 'Dados recuperados', message: 'O arquivo de dados deste computador estava estragado.',
+      detail: recuperado ? `O programa voltou para a cópia de segurança "${recuperado}". Com internet, o que já estava na nuvem volta sozinho. Confira os últimos pedidos.`
+        : 'Não havia cópia de segurança para usar. Conecte à internet: os dados que já estavam na nuvem voltam ao entrar.',
+    });
+  }
+  return true;
+}
+
 // Só um programa aberto por vez: dois abertos gravariam por cima um do outro.
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -140,6 +173,7 @@ if (!app.requestSingleInstanceLock()) {
     janela.focus();
   });
   void app.whenReady().then(() => {
+    if (!ligarBanco()) { app.quit(); return; }
     protocol.handle(ESQUEMA, (pedido) => responder(PASTA_CRM, pedido.url));
     // Sem corretor ortográfico: ele tentaria baixar um dicionário da internet.
     session.defaultSession.setSpellCheckerEnabled(false);
@@ -148,8 +182,8 @@ if (!app.requestSingleInstanceLock()) {
     session.defaultSession.setPermissionCheckHandler(() => false);
     criarMenu();
     criarJanela();
-    // O navegador por dentro do programa demora a gravar os dados no disco. Se faltasse luz nesse intervalo,
-    // pedidos recentes sumiriam. Por isso mandamos gravar a cada segundo (só trabalha se algo mudou).
+    // Os dados do restaurante ficam no SQLite (banco.ts). O login fica no navegador por dentro do programa, que
+    // demora a gravar no disco: por isso mandamos gravar a cada segundo (só trabalha se algo mudou).
     setInterval(() => session.defaultSession.flushStorageData(), GRAVAR_A_CADA);
   });
   app.on('window-all-closed', () => app.quit());

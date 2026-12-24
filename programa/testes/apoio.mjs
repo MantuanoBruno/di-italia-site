@@ -69,6 +69,8 @@ export class BancoFalso {
       let linhas = [...this.registros.values()].filter(l => !desde || l.atualizado_em >= desde);
       const tipo = url.searchParams.get('tipo');
       if (tipo) linhas = linhas.filter(l => 'eq.' + l.tipo === tipo);
+      const ids = (url.searchParams.get('id') || '').match(/^in\.\((.*)\)$/);
+      if (ids) linhas = linhas.filter(l => ids[1].replace(/"/g, '').split(',').includes(l.id));
       if (url.searchParams.get('apagado') === 'eq.false') linhas = linhas.filter(l => !l.apagado);
       const inicio = Number(url.searchParams.get('offset') || 0);
       return responder(linhas.slice(inicio, inicio + Number(url.searchParams.get('limit') || 1000)));
@@ -119,7 +121,7 @@ export function comPrograma(nome, fazer) {
   test(nome, { timeout: 120000 }, async () => {
     const pastas = [novaPasta(), novaPasta()], banco = new BancoFalso(), abertos = [];
     const abrir = async (computador = 0) => { const p = await abrirPrograma(banco, pastas[computador]); abertos.push(p); return p; };
-    try { await fazer({ banco, abrir }); }
+    try { await fazer({ banco, abrir, pastas }); }
     finally { for (const p of abertos) await p.fechar().catch(() => {}); pastas.forEach(apagarPasta); }
   });
 }

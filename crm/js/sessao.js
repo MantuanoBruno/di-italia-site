@@ -171,7 +171,7 @@
         return p ? { ...p, offline: true } : null;
       };
       // Só desiste cedo se der para trabalhar com o que está guardado aqui. Num aparelho novo com internet lenta, espera.
-      const temCopia = !!semRede() && !!localStorage.getItem('crm-nuvem-' + this.empresaEscolhida());
+      const temCopia = !!semRede() && Guarda.temDb('crm-nuvem-' + this.empresaEscolhida());
       let lista;
       try {
         if (!navigator.onLine) throw new Error('Failed to fetch (sem internet)');

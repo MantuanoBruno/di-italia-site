@@ -3,7 +3,7 @@
    ---------------------------------------------------------
    Como funciona, em poucas palavras:
    1. Todos os dados ficam num único objeto chamado `db`.
-   2. Esse objeto é salvo no navegador (localStorage), então
+   2. Esse objeto é salvo neste aparelho (js/guarda.js), então
       os dados continuam lá quando você fecha e abre a página.
    3. Cada página do menu é uma função que devolve HTML.
    4. Os botões têm um atributo `data-acao`; um único "ouvinte"
@@ -393,7 +393,7 @@ function bancoVazio() {
 }
 function carregar() {
   try {
-    const salvo = JSON.parse(localStorage.getItem(CHAVE));
+    const salvo = Guarda.lerDb(CHAVE);
     if (salvo && salvo.versao) {
       db = Object.assign(bancoVazio(), salvo);
       db.config = Object.assign(structuredClone(CONFIG_PADRAO), salvo.config || {});
@@ -420,8 +420,9 @@ function carregar() {
   salvar();
 }
 function salvar() {
-  try { localStorage.setItem(CHAVE, JSON.stringify(db)); }
-  catch (e) { if (!(window.Nuvem && Nuvem.ativo)) avisar('Não foi possível salvar no navegador: ' + e.message, true); }
+  try { Guarda.gravarDb(CHAVE, db); }
+  // No navegador com a nuvem ligada, não caber na cópia local não é problema: o banco online guarda.
+  catch (e) { if (Guarda.noPrograma || !(window.Nuvem && Nuvem.ativo)) avisar('NÃO FOI SALVO neste computador: ' + e.message, true); }
   // Com o banco online ligado, envia para a nuvem só o que mudou (js/nuvem.js).
   if (window.Nuvem) Nuvem.aposSalvar();
 }
@@ -3748,7 +3749,7 @@ document.getElementById('arquivoImportar').addEventListener('change', async e =>
     if (!dados || typeof dados !== 'object' || !listas.every(k => Array.isArray(dados[k]))) throw new Error('arquivo não parece uma cópia deste sistema');
     validarCopia(dados);
     confirmar('Restaurar cópia?', `A cópia tem ${dados.clientes.length} clientes, ${dados.reservas.length} reservas e ${dados.vendas.length} lançamentos. Ela vai <b>substituir</b> os dados atuais.`, 'Restaurar', () => {
-      localStorage.setItem(CHAVE, JSON.stringify({ ...dados, versao: dados.versao || 1 }));
+      Guarda.gravarDb(CHAVE, { ...dados, versao: dados.versao || 1 });
       carregar(); salvar(); irPara('painel'); avisar('Cópia restaurada!');
     });
   } catch (err) { avisar('Não foi possível ler o arquivo: ' + err.message, true); }
