@@ -27,6 +27,8 @@ npm run testar       # roda os testes automáticos
 npm run instalador   # gera o instalador do Windows na pasta instalador/
 ```
 
+As ferramentas de desenvolvedor só aparecem no programa instalado se ele for aberto com `--suporte`.
+
 O instalador também é gerado pelo GitHub em cada Pull Request (aba **Actions**, em **Artifacts**).
 
 ## Como funciona sem internet
@@ -58,4 +60,5 @@ Windows, de qualquer marca, com papel de 58 ou 80 mm. Sem impressora escolhida, 
   as telas do dia a dia. Uma troca de PIN feita em outro aparelho só vale aqui depois de usada com internet.
 - Se dois aparelhos mudarem o mesmo cliente ou pedido, vale o último que enviar. No cardápio e nos preços, vale o da nuvem.
 - Dois aparelhos lançando pedidos, um deles sem internet, podem repetir o número do pedido (os dois pedidos ficam guardados).
+- Se faltar espaço no disco, o aviso no topo diz que não está gravando; o que foi feito continua na tela e vai para a nuvem.
 - O instalador não é assinado: o Windows mostra um aviso na primeira vez.
