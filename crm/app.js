@@ -391,14 +391,16 @@ let db;
 function bancoVazio() {
   return { versao: 3, clientes: [], reservas: [], cardapio: [], estoque: [], equipe: [], faltas: [], vendas: [], recebiveis: [], bairros: [], faixas: [], pedidos: [], acertos: [], formas: [], caixas: [], categorias: [], grupos: [], canais: [], cupons: [], turnos: [], contas: [], fornecedores: [], custosFixos: [], config: structuredClone(CONFIG_PADRAO) };
 }
+// Põe o valor padrão nas configurações que ainda não existem (ex.: criadas numa versão nova do sistema).
+function completarConfig(c = {}) {
+  return Object.assign(structuredClone(CONFIG_PADRAO), c, { prazos: { ...CONFIG_PADRAO.prazos, ...c.prazos }, taxas: { ...CONFIG_PADRAO.taxas, ...c.taxas } });
+}
 function carregar() {
   try {
     const salvo = Guarda.lerDb(CHAVE);
     if (salvo && salvo.versao) {
       db = Object.assign(bancoVazio(), salvo);
-      db.config = Object.assign(structuredClone(CONFIG_PADRAO), salvo.config || {});
-      db.config.prazos = Object.assign({}, CONFIG_PADRAO.prazos, (salvo.config || {}).prazos);
-      db.config.taxas = Object.assign({}, CONFIG_PADRAO.taxas, (salvo.config || {}).taxas);
+      db.config = completarConfig(salvo.config);
       // Dados de antes dos pedidos (versão 1): ganham os bairros do Saipos como ponto de partida.
       if (!Array.isArray(salvo.bairros)) db.bairros = bairrosIniciais();
       if (!Array.isArray(salvo.faixas)) db.faixas = faixasIniciais();
@@ -422,7 +424,10 @@ function carregar() {
 function salvar() {
   try { Guarda.gravarDb(CHAVE, db); }
   // No navegador com a nuvem ligada, não caber na cópia local não é problema: o banco online guarda.
-  catch (e) { if (Guarda.noPrograma || !(window.Nuvem && Nuvem.ativo)) avisar('NÃO FOI SALVO neste computador: ' + e.message, true); }
+  catch (e) {
+    if (window.Nuvem) Nuvem.falhouGravar();
+    if (Guarda.noPrograma || !(window.Nuvem && Nuvem.ativo)) avisar('NÃO FOI SALVO neste computador: ' + e.message, true);
+  }
   // Com o banco online ligado, envia para a nuvem só o que mudou (js/nuvem.js).
   if (window.Nuvem) Nuvem.aposSalvar();
 }
@@ -454,7 +459,7 @@ function sincronizarRecebivel(venda) {
     vendaId: venda.id
   };
   if (existente) Object.assign(existente, dados);
-  else db.recebiveis.push({ id: novoId(), recebido: false, dataRecebido: '', ...dados });
+  else db.recebiveis.push({ id: 'r-' + venda.id, recebido: false, dataRecebido: '', ...dados });
 }
 const pendentes = () => db.recebiveis.filter(r => !r.recebido);
 // Resultado do mês (DRE simples): vendas − taxas − comissões − variáveis = margem − fixos = resultado.
@@ -1494,11 +1499,11 @@ const PAGINAS = {
     const chips = [['', 'Todos', '🍽', db.cardapio.length], ...nomesCategorias().map(c => [c, c, emojiCat(c), db.cardapio.filter(p => p.categoria === c).length])];
     const disponiveis = db.cardapio.filter(p => p.disponivel).length;
     return tituloPagina('Cardápio', `${disponiveis} de ${db.cardapio.length} pratos disponíveis hoje.`, botaoNovo('cardapio', 'Novo prato')) + abasCardapio('cardapio') +
-      `<div class="chips">${chips.map(([k, t, e, n]) => `<button class="chip ${cat === k ? 'ativo' : ''}" data-acao="filtro" data-chave="catCardapio" data-valor="${k}"><b>${e}</b>${t} <small>(${n})</small></button>`).join('')}</div>
+      `<div class="chips">${chips.map(([k, t, e, n]) => `<button class="chip ${cat === k ? 'ativo' : ''}" data-acao="filtro" data-chave="catCardapio" data-valor="${esc(k)}"><b>${esc(e)}</b>${esc(t)} <small>(${n})</small></button>`).join('')}</div>
       <div class="filtros"><div class="abas">${[['', 'Todos'], ['true', 'Disponíveis'], ['false', 'Esgotados']].map(([k, t]) => `<button class="${disp === k ? 'ativo' : ''}" data-acao="filtro" data-chave="dispCardapio" data-valor="${k}">${t}</button>`).join('')}</div></div>` +
       (lista.length ? `<div class="grade-pratos">${lista.map(p => `
         <article class="prato ${p.disponivel ? '' : 'esgotado'}">
-          <div class="selo-cat" aria-hidden="true">${emojiCat(p.categoria)}</div>
+          <div class="selo-cat" aria-hidden="true">${esc(emojiCat(p.categoria))}</div>
           <div class="corpo">
             <h3>${esc(p.nome)}</h3>
             <p>${esc(p.descricao || p.categoria)}</p>
@@ -1542,7 +1547,7 @@ const PAGINAS = {
     const semana = somaDias(h, 7);
     const linhas = lista.map(c => `<tr>
       <td><b>${esc(c.nome)}</b><small>${esc([nomeFornecedor(c.fornecedorId), c.obs].filter(Boolean).join(' · '))}</small></td>
-      <td>${esc(c.categoria)}<small>${tipoCusto(c)}</small></td>
+      <td>${esc(c.categoria)}<small>${esc(tipoCusto(c))}</small></td>
       <td>${dataBR(c.vencimento)}</td>
       <td class="num">${brl(c.valor)}</td>
       <td>${c.pago ? `<span class="tag ok">Paga</span><small>${dataBR(c.dataPagamento)}${c.forma ? ' · ' + esc(c.forma) : ''}</small>` : contaVencida(c) ? '<span class="tag ruim">Vencida</span>' : c.vencimento <= semana ? '<span class="tag atencao">Vence logo</span>' : '<span class="tag neutro">A pagar</span>'}</td>
@@ -1893,11 +1898,11 @@ const PAGINAS = {
     const editando = r.editandoId && buscarPor('pedidos', r.editandoId);
     calcularTotais(r);
     return tituloPagina(editando ? `Editar pedido nº ${editando.numero}` : 'Novo pedido', 'Clique nos pratos para colocar no pedido. O resumo fica à direita.', `<button class="btn-sec" data-acao="ir" data-pagina="pedidos">← Voltar ao quadro</button>`) + (editando ? '' : avisoCaixaHTML()) +
-      `<div class="chips">${chips.map(([k, t, e]) => `<button class="chip ${cat === k ? 'ativo' : ''}" data-acao="filtro" data-chave="npCat" data-valor="${k}"><b>${e}</b>${t}</button>`).join('')}</div>` +
+      `<div class="chips">${chips.map(([k, t, e]) => `<button class="chip ${cat === k ? 'ativo' : ''}" data-acao="filtro" data-chave="npCat" data-valor="${esc(k)}"><b>${esc(e)}</b>${esc(t)}</button>`).join('')}</div>` +
       (lista.length ? `<div class="grade-add">${lista.map(p => {
         const noPedido = soma(r.itens.filter(i => i.pratoId === p.id), i => i.qtd);
         return `<button class="prato-add" data-acao="addItem" data-id="${p.id}" ${p.disponivel ? '' : 'disabled'}>
-          <span class="selo-cat" aria-hidden="true">${emojiCat(p.categoria)}</span>
+          <span class="selo-cat" aria-hidden="true">${esc(emojiCat(p.categoria))}</span>
           <span class="info"><b>${esc(p.nome)}</b><small>${p.disponivel ? (tamanhosDe(p).length ? 'a partir de ' : '') + brl(precoAPartir(p)) + (ehCombo(p) ? ' · combo' : '') : 'Esgotado'}</small></span>
           ${noPedido ? `<span class="no-pedido">${num(noPedido)}</span>` : '<span class="mais">+</span>'}
         </button>`;
@@ -1918,7 +1923,7 @@ const PAGINAS = {
       <td class="acoes">${a.entregas ? `<button class="btn-mini" data-acao="registrarAcerto" data-id="${a.pessoa.id}" title="Registrar pagamento">${ico('ok')} Pagar</button>` : ''}</td></tr>`);
     const feitos = [...db.acertos].sort((a, b) => b.criadoEm.localeCompare(a.criadoEm)).slice(0, 50);
     const linhasFeitos = feitos.map(a => `<tr>
-      <td><b>${esc(nomePessoa(a.entregadorId))}</b><small>pago em ${dataBR(a.criadoEm.slice(0, 10))}</small></td>
+      <td><b>${esc(nomePessoa(a.entregadorId))}</b><small>pago em ${dataBR(isoDe(new Date(a.criadoEm)))}</small></td>
       <td>${a.de === a.ate ? dataBR(a.de) : `${dataCurta(a.de)} a ${dataBR(a.ate)}`}</td>
       <td class="num">${a.entregas}</td>
       <td class="num"><b>${brl(a.total)}</b></td>
@@ -2430,7 +2435,7 @@ const setoresDoPedido = p => [...new Set((p.itens || []).flatMap(setoresDoItem))
 // "destino" diz para qual impressora vai, quando o programa imprime direto (js/computador.js).
 function comandasPreparo(p) {
   const setores = setoresDoPedido(p);
-  if (!db.config.imprimirPorSetor || setores.length <= 1) return [comandaDoSetor(p, setores.length === 1 ? setores[0] : '')];
+  if (!db.config.imprimirPorSetor || setores.length <= 1) return [{ ...comandaDoSetor(p, setores.length === 1 ? setores[0] : ''), ...(db.config.imprimirPorSetor ? {} : { destino: '' }) }];
   return setores.map(st => comandaDoSetor(p, st));
 }
 const comandaDoSetor = (p, setor) => ({ html: comandaHTML(p, 'cozinha', setor), destino: setor, titulo: `Pedido ${p.numero} · ${setor || 'Preparo'}` });
@@ -2464,8 +2469,9 @@ function comandaHTML(p, via, setor = '') {
 }
 // papeis: lista de { html, destino, titulo }.
 function imprimir(papeis) {
-  // No programa, com a impressora escolhida, sai direto, sem a janela do Windows.
-  if (window.Computador && Computador.imprimir(papeis)) return;
+  // No programa, o que tem impressora escolhida sai direto. Só o resto abre a janela do Windows.
+  if (window.Computador) papeis = Computador.imprimir(papeis);
+  if (!papeis.length) return;
   // Vários papéis (ex.: uma comanda por setor): cada um sai numa folha.
   document.getElementById('impressao').innerHTML = papeis.map(x => `<div class="comanda ${db.config.comandaFonteGrande ? 'fonte-grande' : ''}">${x.html}</div>`).join('');
   window.print();
@@ -2477,7 +2483,7 @@ function caixaHTML(cx) {
   const linhas = fechado ? Object.keys(cx.esperado || {}).map(k => ({ forma: k, esperado: cx.esperado[k] })) : esperadoCaixa(cx);
   return `<div class="c"><b>${esc(nomeLoja().toUpperCase())}</b><br>${fechado ? 'FECHAMENTO DE CAIXA' : 'CAIXA PARCIAL'}</div><hr>` +
     L('Aberto', `${dataCurta(cx.data)} ${horaDe(cx.abertoEm)}`) + L('Por', esc(cx.responsavel)) +
-    (fechado ? L('Fechado', `${dataCurta(cx.fechadoEm.slice(0, 10))} ${horaDe(cx.fechadoEm)}`) + L('Por', esc(cx.responsavelFechamento || '')) : L('Impresso', horaDe(new Date().toISOString()))) + '<hr>' +
+    (fechado ? L('Fechado', `${dataCurta(isoDe(new Date(cx.fechadoEm)))} ${horaDe(cx.fechadoEm)}`) + L('Por', esc(cx.responsavelFechamento || '')) : L('Impresso', horaDe(new Date().toISOString()))) + '<hr>' +
     L('Troco inicial', brl(cx.trocoInicial)) + L('Reforços', brl(somaMov(cx, 'Reforço'))) + L('Sangrias', '- ' + brl(somaMov(cx, 'Sangria'))) +
     L('Vendido', brl(fechado ? cx.vendido : soma(vendasDoCaixa(cx), v => v.valor))) + '<hr>' +
     linhas.map(l => fechado
@@ -2563,8 +2569,9 @@ function finalizarPedido(p) {
   desfazerFinalizacao(p); // nunca lança duas vezes
   p.cashbackGanho = cashbackDoPedido(p);
   p.cashbackVence = p.cashbackGanho && Number(db.config.cashbackValidade) > 0 ? somaDias(hoje(), Number(db.config.cashbackValidade)) : '';
-  p.vendaIds = (p.pagamentos || []).filter(x => Number(x.valor) > 0).map(x => {
-    const v = { id: novoId(), criadoEm: new Date().toISOString(), data: p.data > hoje() ? hoje() : p.data, valor: arred(Number(x.valor)), canal: canalDoPedido(p), forma: x.forma, obs: `Pedido nº ${p.numero} · ${nomeDoPedido(p)}`, pedidoId: p.id, caixaId: (caixaAberto() || {}).id || '' };
+  // O id da venda vem do pedido: se dois aparelhos sem internet finalizarem o mesmo pedido, sai uma venda só.
+  p.vendaIds = (p.pagamentos || []).filter(x => Number(x.valor) > 0).map((x, i) => {
+    const v = { id: `v-${p.id}-${i + 1}`, criadoEm: new Date().toISOString(), data: p.data > hoje() ? hoje() : p.data, valor: arred(Number(x.valor)), canal: canalDoPedido(p), forma: x.forma, obs: `Pedido nº ${p.numero} · ${nomeDoPedido(p)}`, pedidoId: p.id, caixaId: (caixaAberto() || {}).id || '' };
     db.vendas.push(v);
     sincronizarRecebivel(v);
     return v.id;
@@ -2729,11 +2736,11 @@ function carrinhoHTML(r) {
         ${campo('Desconto (R$)', inp('desconto', 'number'))}
         ${campo('Acréscimo (R$)', inp('acrescimo', 'number'))}
         ${campo('Motivo do desconto ou acréscimo', inp('motivoAjuste', 'text', 'placeholder="Obrigatório se houver desconto ou acréscimo"'), 'largo')}
-        ${campo(r.forma2 ? 'Forma 1' : 'Forma de pagamento', `<select data-rasc="forma">${formas.map(x => `<option ${x === r.forma ? 'selected' : ''}>${x}</option>`).join('')}</select>`)}
+        ${campo(r.forma2 ? 'Forma 1' : 'Forma de pagamento', `<select data-rasc="forma">${formas.map(x => `<option ${x === r.forma ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>`)}
         ${db.config.caixinhaAtiva || Number(r.caixinha) ? campo('Caixinha / gorjeta (R$)', inp('caixinha', 'number')) : ''}
         ${acrescimoDaForma(r.forma) || acrescimoDaForma(r.forma2) ? `<p class="ajuda largo" style="margin:0">${r.forma2 ? `Com o pagamento dividido, o acréscimo de ${esc(acrescimoDaForma(r.forma) ? r.forma : r.forma2)} não é cobrado.` : `${esc(r.forma)} tem acréscimo de ${num(acrescimoDaForma(r.forma))}% para o cliente.`}</p>` : ''}
         ${ehDinheiro(r.forma) || ehDinheiro(r.forma2) ? campo('Troco para (R$)', inp('trocoPara', 'number', 'placeholder="Ex.: 100"')) : ''}
-        ${r.forma2 ? campo('Forma 2', `<select data-rasc="forma2">${['', ...formas].map(x => `<option value="${x}" ${x === r.forma2 ? 'selected' : ''}>${x || '(não dividir)'}</option>`).join('')}</select>`) + campo('Valor na forma 2 (R$)', inp('valor2', 'number')) : ''}
+        ${r.forma2 ? campo('Forma 2', `<select data-rasc="forma2">${['', ...formas].map(x => `<option value="${esc(x)}" ${x === r.forma2 ? 'selected' : ''}>${esc(x || '(não dividir)')}</option>`).join('')}</select>`) + campo('Valor na forma 2 (R$)', inp('valor2', 'number')) : ''}
         ${r.cupomCodigo ? `<div class="cupom-aplicado largo">🎟 Cupom <b>${esc(r.cupomCodigo)}</b> · − ${brl(r.descontoCupom)} <button class="link" data-acao="removerCupom">remover</button></div>`
           : (db.cupons || []).some(c => c.ativo) ? campo('Cupom de desconto', `<div class="linha-cupom"><input type="text" id="cupomEntrada" placeholder="Código" autocomplete="off" style="text-transform:uppercase"><button class="btn-sec" data-acao="aplicarCupom">Aplicar</button></div>`, 'largo') : ''}
         ${cashbackCarrinhoHTML(r)}
@@ -3090,10 +3097,10 @@ function abrirFormulario(tipo, item, valoresIniciais = {}, depoisDeSalvar = null
     if (novo) { registro = { id: novoId(), criadoEm: new Date().toISOString(), ...dados }; db[tipo].push(registro); }
     else { registro = Object.assign(item, dados); }
     if (def.depoisSalvar) def.depoisSalvar(registro);
-    if (depoisDeSalvar) depoisDeSalvar(registro);
+    const aviso = depoisDeSalvar && depoisDeSalvar(registro); // pode devolver um aviso próprio
     salvar();
     renderizar();
-    avisar(criouCliente ? 'Reserva e cliente novo cadastrados!' : novo ? 'Cadastrado com sucesso!' : 'Alterações salvas!');
+    avisar(typeof aviso === 'string' ? aviso : criouCliente ? 'Reserva e cliente novo cadastrados!' : novo ? 'Cadastrado com sucesso!' : 'Alterações salvas!');
     return null;
   };
   janela.showModal();
@@ -3435,7 +3442,7 @@ const ACOES = {
   abrirCaixa: () => {
     if (caixaAberto()) return irPara('caixa');
     const ult = [...db.caixas].sort((a, b) => b.abertoEm.localeCompare(a.abertoEm))[0];
-    abrirFormulario('caixas', null, { responsavel: ult ? ult.responsavel : '' }, cx => { estado.selecionado = null; avisar(`Caixa aberto com ${brl(cx.trocoInicial)} de troco.`); });
+    abrirFormulario('caixas', null, { responsavel: ult ? ult.responsavel : '' }, cx => { estado.selecionado = null; return `Caixa aberto com ${brl(cx.trocoInicial)} de troco.`; });
   },
   movCaixa: el => {
     const cx = caixaAberto(); if (!cx) return avisar(MSG_CAIXA_FECHADO, true);
@@ -3453,7 +3460,7 @@ const ACOES = {
         if (!motivo) return 'Escreva o motivo.';
         if (sangria && din && valor > din.esperado + 0.005) return db.config.fechamentoCego ? 'Esse valor é maior que o dinheiro que deveria estar no caixa.' : `Não há ${brl(valor)} em dinheiro no caixa (esperado: ${brl(din.esperado)}).`;
         cx.movimentos.push({ id: novoId(), tipo, valor, motivo, em: new Date().toISOString() });
-        salvar(); renderizar(); avisar(`${tipo} de ${brl(valor)} registrada.`);
+        salvar(); renderizar(); avisar(`${tipo} de ${brl(valor)} registrad${sangria ? 'a' : 'o'}.`);
       });
   },
   fecharCaixa: () => {
@@ -3484,13 +3491,13 @@ const ACOES = {
         if (window.Computador) Computador.aoFecharCaixa(); // cópia de segurança
         const d = diferencaCaixa(cx);
         const dd = diferencaForma(cx, nomeDinheiro());
-        avisar('Caixa fechado. ' + txtDiferenca(d) + (Math.abs(dd - d) >= 0.005 ? ` (no ${nomeDinheiro()}: ${txtDiferenca(dd).toLowerCase()})` : '') + '. Veja a conferência ao lado.', d < -0.005 || dd < -0.005);
+        avisar('Caixa fechado. ' + txtDiferenca(d) + (Math.abs(dd - d) >= 0.005 ? ` (no ${nomeDinheiro()}: ${txtDiferenca(dd).replace(/^./, x => x.toLowerCase())})` : '') + '. Veja a conferência ao lado.', d < -0.005 || dd < -0.005);
       });
   },
   excluirMov: el => {
     const cx = caixaAberto(), m = cx && (cx.movimentos || []).find(x => x.id === el.dataset.id); if (!m) return;
     confirmar(`Apagar ${m.tipo.toLowerCase()}?`, `${m.tipo} de ${brl(m.valor)} (${esc(m.motivo)}) sai do caixa. Use só se foi lançada errado.`, 'Apagar', () => {
-      cx.movimentos = cx.movimentos.filter(x => x !== m); salvar(); renderizar(); avisar(`${m.tipo} apagada.`);
+      cx.movimentos = cx.movimentos.filter(x => x !== m); salvar(); renderizar(); avisar(`${m.tipo} apagad${m.tipo === 'Sangria' ? 'a' : 'o'}.`);
     });
   },
   reabrirCaixa: el => {
@@ -3776,6 +3783,7 @@ document.addEventListener('mousemove', e => {
 
 // Atalho: tecla "/" foca a busca.
 document.addEventListener('keydown', e => {
+  if (window.papelAtual && papelAtual() === 'bloqueado') return; // esperando o PIN: nenhum atalho funciona
   // Enter ou espaço num cartão focado (ex.: pedido no quadro) funciona como clique.
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('[data-acao][tabindex]')) { e.preventDefault(); e.target.click(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); if (!janela.open) abrirPaleta(); return; }
