@@ -70,9 +70,9 @@ di-italia-site/
 - WhatsApp: `wa.me/5521989924294` (os links já levam mensagens prontas no parâmetro `?text=`).
 - Instagram: `instagram.com/ditaliaitaipuacu`.
 
-## CRM (pasta `crm/`)
-
-App interno de gestão: clientes, reservas, cardápio, estoque, funcionários e prestadores,
+## Sistema de gestão (pasta `crm/`)
+Nome temporário nas telas: "Sistema de gestão de restaurante com PDV e CRM integrado" (`js/nome-sistema.js` e `productName` em
+`programa/package.json`; pastas e chaves continuam `crm`). App interno: clientes, reservas, cardápio, estoque, funcionários e prestadores,
 faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood, 99Food).
 
 - **Dados no banco online** (Supabase, tabela `registros`): `js/nuvem.js` baixa tudo ao abrir, envia só o que
@@ -116,8 +116,8 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
 - **Convites por e-mail** (SQL `05-convites.sql` + Edge Function `supabase/functions/convidar-membro`, publicada pelo painel
   com "Verify JWT" desligado): só o dono convida; a função usa a chave secreta (nunca no site), confere o login, e liga a
   conta ao restaurante. E-mail sai pelo SMTP do Brevo (Supabase > Auth > SMTP); modelos de e-mail traduzidos no painel.
-
 - **Programa do caixa** (`programa/`): abre as mesmas telas de `crm/` por `app://crm/`, sem internet. Testes: `npm run testar`.
+  Nuvem: só o erro 42501 é "sem permissão"; qualquer outro deixa a mudança pendente. `config` é juntada campo a campo.
   Sem rede, `Sessao.exigirLogin()` devolve o perfil guardado (`crm-perfil`) com `offline: true`; `Nuvem` só envia com login válido.
   As telas não podem depender da internet: fontes em `crm/fontes/`, bibliotecas em `js/vendor/`. Recurso externo novo é
   bloqueado pela regra de segurança em `programa/src/arquivos.ts`.

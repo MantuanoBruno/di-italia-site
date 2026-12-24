@@ -383,7 +383,7 @@ function atualizarMarca() {
   const marca = document.querySelector('.marca strong'); if (marca) marca.textContent = nomeLoja();
   const perfil = document.querySelector('.cartao-perfil strong'), av = document.querySelector('.cartao-perfil .avatar'), u = ((window.operadorAtual || window.usuarioAtual) || {}).nome || db.config.nomeUsuario || 'Administrador';
   if (perfil) perfil.textContent = u; if (av) av.textContent = u.charAt(0).toUpperCase();
-  document.title = `CRM ${nomeLoja()} · Gestão do restaurante`;
+  document.title = `${nomeLoja()} · ${window.NOME_SISTEMA}`;
 }
 
 /* ---------- 4. Banco de dados no navegador ---------- */
@@ -3521,7 +3521,7 @@ const ACOES = {
   exportar: () => { baixarJSON(db, `crm-${semAcento(nomeLoja()).replace(/[^a-z0-9]+/g, '-')}-${hoje()}.json`); avisar('Cópia baixada.'); },
   arquivarPedidos: () => {
     const antigos = pedidosParaArquivar(); if (!antigos.length) return;
-    confirmar('Arquivar pedidos antigos?', `${antigos.length} pedido(s) encerrados antes de ${dataBR(inicioArquivo())} serão <b>baixados num arquivo</b> e tirados do CRM. Guarde o arquivo. O Faturamento e os acertos continuam iguais.`, 'Baixar e arquivar', () => {
+    confirmar('Arquivar pedidos antigos?', `${antigos.length} pedido(s) encerrados antes de ${dataBR(inicioArquivo())} serão <b>baixados num arquivo</b> e tirados do sistema. Guarde o arquivo. O Faturamento e os acertos continuam iguais.`, 'Baixar e arquivar', () => {
       baixarJSON({ tipo: 'arquivo-de-pedidos', geradoEm: new Date().toISOString(), pedidos: antigos }, `pedidos-arquivados-ate-${inicioArquivo()}.json`);
       const ids = new Set(antigos.map(p => p.id));
       db.pedidos = db.pedidos.filter(p => !ids.has(p.id));
@@ -3745,7 +3745,7 @@ document.getElementById('arquivoImportar').addEventListener('change', async e =>
   try {
     const dados = JSON.parse(await arq.text());
     const listas = ['clientes', 'reservas', 'cardapio', 'estoque', 'equipe', 'faltas', 'vendas', 'recebiveis'];
-    if (!dados || typeof dados !== 'object' || !listas.every(k => Array.isArray(dados[k]))) throw new Error('arquivo não parece uma cópia do CRM');
+    if (!dados || typeof dados !== 'object' || !listas.every(k => Array.isArray(dados[k]))) throw new Error('arquivo não parece uma cópia deste sistema');
     validarCopia(dados);
     confirmar('Restaurar cópia?', `A cópia tem ${dados.clientes.length} clientes, ${dados.reservas.length} reservas e ${dados.vendas.length} lançamentos. Ela vai <b>substituir</b> os dados atuais.`, 'Restaurar', () => {
       localStorage.setItem(CHAVE, JSON.stringify({ ...dados, versao: dados.versao || 1 }));

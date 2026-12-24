@@ -1,8 +1,8 @@
 {
   "name": "crm-restaurante",
-  "productName": "CRM do restaurante",
+  "productName": "Sistema de gestão de restaurante com PDV e CRM integrado",
   "version": "0.1.0",
-  "description": "O CRM do restaurante como programa de computador, funcionando sem internet",
+  "description": "Sistema de gestão de restaurante como programa de computador, funcionando sem internet",
   "author": "MantuanoBruno",
   "license": "UNLICENSED",
   "private": true,
@@ -48,6 +48,7 @@
       "target": [
         "nsis"
       ],
+      "executableName": "SistemaRestaurante",
       "icon": "icone/icone.png"
     },
     "nsis": {
@@ -61,7 +62,7 @@
       ],
       "createDesktopShortcut": true,
       "deleteAppDataOnUninstall": false,
-      "artifactName": "Instalar-CRM-${version}.${ext}"
+      "artifactName": "Instalar-Sistema-Restaurante-${version}.${ext}"
     },
     "publish": null
   }

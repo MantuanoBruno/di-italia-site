@@ -37,7 +37,7 @@ jobs:
       - name: Testar o programa já empacotado
         run: npm run testar
         env:
-          CRM_EXECUTAVEL: ${{ github.workspace }}\programa\instalador\win-unpacked\CRM do restaurante.exe
+          CRM_EXECUTAVEL: ${{ github.workspace }}\programa\instalador\win-unpacked\SistemaRestaurante.exe
       - uses: actions/upload-artifact@v7
         with:
           name: instalador-windows
