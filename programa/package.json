@@ -1,7 +1,7 @@
 {
   "name": "crm-restaurante",
   "productName": "Sistema de gestão de restaurante com PDV e CRM integrado",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Sistema de gestão de restaurante como programa de computador, funcionando sem internet",
   "author": "MantuanoBruno",
   "license": "UNLICENSED",
