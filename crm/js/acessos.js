@@ -398,41 +398,88 @@
     salvarConfig(c) { localStorage.setItem(this.chave(), JSON.stringify(c)); },
     ligado() { return !!(window.usuarioAtual && this.config().ativo); },
 
+    // Enquanto ninguém se identifica, o CRM fica travado: sem menu e sem telas de dinheiro por trás do painel.
+    travar() {
+      window.operadorAtual = { papel: 'bloqueado', nome: '', nomePapel: 'Aguardando' };
+      document.querySelector('.app').inert = true;
+      aplicarPapel();
+    },
+    liberar(operador) {
+      window.operadorAtual = operador;
+      document.querySelector('.app').inert = false;
+      document.querySelectorAll('.painel-entrada.balcao').forEach(x => x.remove());
+      Balcao.ultimoUso = Date.now();
+      aplicarPapel();
+    },
+    painel(html) {
+      document.querySelectorAll('.painel-entrada.balcao').forEach(x => x.remove());
+      const el = document.createElement('div');
+      el.className = 'painel-entrada balcao';
+      el.innerHTML = `<div class="painel-entrada-caixa balcao-caixa">${html}</div>`;
+      document.body.appendChild(el);
+      return el;
+    },
+    // Lista de pessoas da última vez com internet (só nome e papel, nunca o PIN).
+    chaveLista: () => 'crm-balcao-pessoas-' + (empresaId() || ''),
+    pessoasGuardadas() { try { return JSON.parse(localStorage.getItem(this.chaveLista()) || '[]'); } catch (e) { return []; } },
+
+    // Sem internet não dá para conferir o PIN (ele fica no banco). Para a loja não parar, a pessoa toca no nome e
+    // entra só com as telas do dia a dia. Dono e gerente não aparecem: as telas deles esperam a internet voltar.
+    semInternet() {
+      let pessoas = this.pessoasGuardadas().filter(p => !['dono', 'gerente'].includes(p.papel));
+      if (!pessoas.length) pessoas = [{ id: '', nome: 'Caixa', papel: 'caixa' }];
+      const el = this.painel(`<h2>Quem vai usar agora?</h2>
+        <p class="balcao-pede">Sem internet: toque no seu nome. O PIN volta quando a conexão voltar.</p>
+        <div class="balcao-pessoas">${pessoas.map((p, i) => `<button type="button" class="balcao-pessoa" data-i="${i}">
+          <span class="av">${esc(p.nome.charAt(0).toUpperCase())}</span>${esc(p.nome.split(' ')[0])}<small>${esc(NOMES_PAPEL[p.papel] || p.papel)}</small></button>`).join('')}</div>
+        <button type="button" class="btn-sec" data-tentar>Tentar com PIN</button>`);
+      el.addEventListener('click', e => {
+        if (e.target.closest('[data-tentar]')) return Balcao.pedirPin();
+        const b = e.target.closest('.balcao-pessoa'); if (!b) return;
+        const p = pessoas[Number(b.dataset.i)];
+        Balcao.liberar({ membroId: p.id || null, nome: p.nome, papel: p.papel, nomePapel: NOMES_PAPEL[p.papel] || p.papel, equipeId: p.equipeId || null, semPin: true });
+      });
+    },
+
     async pedirPin() {
       if (!this.ligado()) return;
-      const { data, error } = await Sessao.cliente.rpc('equipe_acessos', { e: empresaId() });
+      this.travar();
+      this.painel('<h2>Quem vai usar agora?</h2><p class="balcao-pede">Carregando...</p>');
+      let data, error;
+      try {
+        if (!navigator.onLine) throw new Error('Failed to fetch');
+        ({ data, error } = await Sessao.comLimite(Sessao.cliente.rpc('equipe_acessos', { e: empresaId() }), 6000));
+      } catch (e) { error = e; }
+      if (error) { console.warn('Não foi possível carregar a equipe', error); return this.semInternet(); }
       const pessoas = (data || []).filter(m => m.ativo && m.tem_pin);
-      if (error || !pessoas.length) {
-        avisar(error ? 'Não foi possível carregar a equipe: ' + Sessao.traduzirErro(error)
-          : 'Modo balcão ligado, mas ninguém tem PIN ainda. Cadastre em Equipe e acessos.', true);
+      localStorage.setItem(this.chaveLista(), JSON.stringify(pessoas.map(m => ({ id: m.id, nome: m.nome, papel: m.papel, equipeId: m.equipe_id }))));
+      if (!pessoas.length) {
+        this.liberar(null);
+        avisar('Modo balcão ligado, mas ninguém tem PIN ainda. Cadastre em Equipe e acessos.', true);
         return;
       }
       let escolhido = null, digitado = '';
-      const el = document.createElement('div');
-      el.className = 'painel-entrada balcao';
-      el.innerHTML = `<div class="painel-entrada-caixa balcao-caixa">
+      const el = this.painel(`
         <h2>Quem vai usar agora?</h2>
         <div class="balcao-pessoas">${pessoas.map(p => `<button type="button" class="balcao-pessoa" data-id="${p.id}">
           <span class="av">${esc(p.nome.charAt(0).toUpperCase())}</span>${esc(p.nome.split(' ')[0])}<small>${esc(NOMES_PAPEL[p.papel] || p.papel)}</small></button>`).join('')}</div>
         <p class="balcao-pede" id="balcaoPede">Toque no seu nome</p>
         <div class="balcao-bolas" id="balcaoBolas"></div>
         <p class="balcao-erro" id="balcaoErro" role="alert"></p>
-        <div class="balcao-teclado">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '⌫', '0', 'OK'].map(t => `<button type="button" data-t="${t}">${t}</button>`).join('')}</div>
-      </div>`;
-      document.querySelectorAll('.painel-entrada.balcao').forEach(x => x.remove());
-      document.body.appendChild(el);
+        <div class="balcao-teclado">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '⌫', '0', 'OK'].map(t => `<button type="button" data-t="${t}">${t}</button>`).join('')}</div>`);
       const bolas = () => { document.getElementById('balcaoBolas').innerHTML = Array.from({ length: Math.max(4, digitado.length) }, (_, i) => `<i class="${i < digitado.length ? 'ch' : ''}"></i>`).join(''); };
       bolas();
       const conferir = async () => {
         if (!escolhido) { document.getElementById('balcaoErro').textContent = 'Toque no seu nome primeiro.'; return; }
         if (digitado.length < 4) { document.getElementById('balcaoErro').textContent = 'O PIN tem pelo menos 4 números.'; return; }
         const pin = digitado; digitado = ''; bolas();
-        const { data: r, error: e2 } = await Sessao.cliente.rpc('conferir_pin', { m: escolhido.id, pin });
+        let r, e2;
+        try { ({ data: r, error: e2 } = await Sessao.comLimite(Sessao.cliente.rpc('conferir_pin', { m: escolhido.id, pin }), 10000)); }
+        catch (e) { e2 = e; }
+        if (!el.isConnected) return; // o painel já foi trocado enquanto a resposta vinha
+        if (e2 && Sessao.erroDeRede(e2)) return Balcao.semInternet();
         if (e2 || !r || !r.ok) { document.getElementById('balcaoErro').textContent = e2 ? Sessao.traduzirErro(e2) : r.motivo; return; }
-        window.operadorAtual = { membroId: escolhido.id, nome: r.nome, papel: r.papel, nomePapel: NOMES_PAPEL[r.papel] || r.papel, equipeId: r.equipe_id };
-        el.remove();
-        Balcao.ultimoUso = Date.now();
-        aplicarPapel();
+        Balcao.liberar({ membroId: escolhido.id, nome: r.nome, papel: r.papel, nomePapel: NOMES_PAPEL[r.papel] || r.papel, equipeId: r.equipe_id });
         avisar(`Olá, ${r.nome.split(' ')[0]}!`);
       };
       el.addEventListener('click', e => {
@@ -467,8 +514,10 @@
       setInterval(() => {
         const min = Number(Balcao.config().minutos) || 0;
         if (!Balcao.ligado() || !min || !window.operadorAtual || document.querySelector('.painel-entrada.balcao')) return;
-        if (Date.now() - Balcao.ultimoUso > min * 60000) { window.operadorAtual = null; aplicarPapel(); Balcao.pedirPin(); }
+        if (Date.now() - Balcao.ultimoUso > min * 60000) Balcao.pedirPin();
       }, 20000);
+      // A internet voltou: quem entrou sem PIN precisa se identificar.
+      window.addEventListener('online', () => { if (Balcao.ligado() && window.operadorAtual && operadorAtual.semPin) Balcao.pedirPin(); });
     }
   };
 

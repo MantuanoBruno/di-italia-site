@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Entrar · CRM do restaurante</title>
+  <title>Entrar</title>
+  <script src="js/nome-sistema.js"></script>
   <meta name="robots" content="noindex, nofollow">
   <link rel="stylesheet" href="fontes/fontes.css">
   <link rel="stylesheet" href="style.css">
@@ -41,6 +42,7 @@
           <label><input type="checkbox" id="lembrar" checked> Continuar conectado neste aparelho</label>
           <button type="button" class="link" id="irEsqueci">Esqueci minha senha</button>
         </div>
+        <p class="msg" id="avisoLembrar" hidden>Sem essa opção, o sistema não abre quando faltar internet.</p>
         <button type="submit" class="btn-login" id="btnEntrar">Entrar</button>
         <p class="login-rodape">Ainda não tem acesso? Peça um convite ao dono do restaurante.</p>
       </form>
@@ -85,13 +87,14 @@
     const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
     // Depois do login: decide se vai direto para o CRM ou se precisa escolher o restaurante.
+    const querTrocar = new URLSearchParams(location.search).has('trocar'); // veio do botão "Trocar restaurante"
     async function seguir() {
-      let lista;
-      try { lista = await Sessao.minhasEmpresas(); }
+      let lista = querTrocar ? Sessao.empresasGuardadas() : []; // a lista guardada abre mesmo sem internet
+      try { if (!lista.length) lista = await Sessao.minhasEmpresas(); }
       catch (e) { mostrarTela('formEntrar'); return mensagem($('msgEntrar'), Sessao.traduzirErro(e), 'erro'); }
       if (!lista.length) return mostrarTela('telaSemAcesso');
       const escolhida = lista.find(x => x.empresaId === Sessao.empresaEscolhida());
-      if (escolhida) return location.replace('index.html');
+      if (escolhida && !querTrocar) return location.replace('index.html');
       if (lista.length === 1) { Sessao.escolherEmpresa(lista[0].empresaId); return location.replace('index.html'); }
       $('olaNome').textContent = 'Olá, ' + lista[0].nome.split(' ')[0];
       $('listaRestaurantes').innerHTML = lista.map(x => `
@@ -125,6 +128,7 @@
       $('btnEntrar').disabled = false; $('btnEntrar').textContent = 'Entrar';
     });
 
+    $('lembrar').addEventListener('change', () => { $('avisoLembrar').hidden = $('lembrar').checked; });
     $('irEsqueci').addEventListener('click', () => { $('emailEsqueci').value = $('email').value; mensagem($('msgEsqueci'), ''); mostrarTela('formEsqueci'); });
     $('voltarEntrar').addEventListener('click', () => mostrarTela('formEntrar'));
     $('formEsqueci').addEventListener('submit', async e => {
@@ -143,7 +147,12 @@
     // Já está logado neste aparelho? Pula direto.
     (async () => {
       if (!window.supabase) return mensagem($('msgEntrar'), 'Sem conexão com a internet. Confira a rede e recarregue a página.', 'erro');
-      if (await Sessao.temSessao()) seguir();
+      if (querTrocar && Sessao.empresasGuardadas().length) return seguir();
+      if (await Sessao.temSessao()) return seguir();
+      if (!navigator.onLine) {
+        mensagem($('msgEntrar'), 'Sem internet. Para trabalhar sem ela, é preciso entrar uma vez neste aparelho com internet.', 'erro');
+        window.addEventListener('online', async () => { mensagem($('msgEntrar'), ''); if (await Sessao.temSessao()) seguir(); });
+      }
     })();
   </script>
 </body>

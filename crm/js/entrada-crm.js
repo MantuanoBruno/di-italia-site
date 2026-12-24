@@ -33,7 +33,7 @@
 
   // Sem internet ao abrir (quem.offline): usa a cópia dos dados guardada neste aparelho.
   let resultado;
-  try { resultado = await Nuvem.preparar(quem.empresaId, { semInternet: !!quem.offline }); }
+  try { resultado = await Nuvem.preparar(quem.empresaId, { papel: quem.papel, semInternet: !!quem.offline }); }
   catch (e) {
     painel(`<h2>Não foi possível abrir os dados</h2><p>${esc(Sessao.traduzirErro(e))}</p>
       <div class="painel-entrada-botoes"><button class="btn-pri" onclick="location.reload()">Tentar de novo</button></div>`);
@@ -44,7 +44,8 @@
   if (resultado === 'sem-dados') {
     painel(`<h2>Sem internet</h2><p>Este aparelho ainda não tem uma cópia dos dados do restaurante.
       Conecte à internet e tente de novo.</p>
-      <div class="painel-entrada-botoes"><button class="btn-pri" onclick="location.reload()">Tentar de novo</button></div>`);
+      <div class="painel-entrada-botoes"><button class="btn-pri" onclick="location.reload()">Tentar de novo</button>
+        ${Sessao.empresasGuardadas().length > 1 ? '<button class="btn-sec" onclick="location.href=\'entrar.html?trocar=1\'">Trocar restaurante</button>' : ''}</div>`);
     document.getElementById('painelEntrada').style.visibility = 'visible';
     return;
   }
@@ -74,7 +75,7 @@
       conferindo = true;
       try {
         if (!(await Sessao.temSessao())) return; // ainda sem falar com o servidor: tenta de novo depois
-        const atual = (await Sessao.minhasEmpresas()).find(x => x.empresaId === quem.empresaId);
+        const atual = (await Sessao.comLimite(Sessao.minhasEmpresas(), 30000)).find(x => x.empresaId === quem.empresaId);
         clearInterval(timer);
         window.removeEventListener('online', conferir);
         if (!atual) { location.replace('entrar.html'); return; }
@@ -82,6 +83,7 @@
         window.usuarioAtual = atual;
         if (mudouPapel) { location.reload(); return; } // recarrega com os menus do papel novo
         if (window.atualizarCartaoPerfil) atualizarCartaoPerfil();
+        Nuvem.liberarEnvio();
       } catch (e) { /* continua sem internet: tenta de novo depois */ }
       finally { conferindo = false; }
     };
@@ -115,7 +117,7 @@
       ${temAntigos ? `<p>Encontramos dados salvos <b>neste computador</b>:</p>${resumo}
         <p class="painel-entrada-dica">Antes de enviar, vamos baixar uma cópia de segurança (.json) para o seu computador.
         Só faça isso no computador que tem os dados <b>de verdade</b> (o do caixa).</p>`
-      : '<p>Este computador não tem dados salvos do CRM.</p>'}
+      : '<p>Este computador não tem dados salvos do sistema.</p>'}
       <p class="msg-progresso" id="peProgresso" role="status"></p>
       <div class="painel-entrada-botoes">
         ${temAntigos ? '<button class="btn-pri" id="peEnviar">Enviar estes dados para a nuvem</button>' : ''}
@@ -169,16 +171,23 @@
     sair.className = 'btn-claro btn-sair';
     sair.type = 'button';
     sair.textContent = 'Sair';
-    sair.addEventListener('click', () => Sessao.sair());
+    sair.addEventListener('click', confirmarSaida);
     cartao.appendChild(sair);
-    Sessao.minhasEmpresas().then(lista => {
-      if (lista.length < 2) return;
+    if (Sessao.empresasGuardadas().length > 1) {
       const trocar = document.createElement('button');
       trocar.className = 'btn-claro btn-sair';
       trocar.type = 'button';
       trocar.textContent = 'Trocar restaurante';
-      trocar.addEventListener('click', () => { localStorage.removeItem('crm-empresa'); location.href = 'entrar.html'; });
+      trocar.addEventListener('click', () => { location.href = 'entrar.html?trocar=1'; });
       cartao.appendChild(trocar);
-    }).catch(() => {});
+    }
+  }
+
+  // Sair sem internet deixa a pessoa de fora até a conexão voltar: avisa antes.
+  function confirmarSaida() {
+    const n = Nuvem.pendentes, avisos = [];
+    if (n) avisos.push(`Alterações que ainda não foram para a nuvem: ${n}. Elas ficam guardadas neste aparelho e são enviadas quando alguém entrar com internet.`);
+    if (!navigator.onLine) avisos.push('Você está sem internet: depois de sair, só dá para entrar de novo quando ela voltar.');
+    if (!avisos.length || confirm(avisos.join('\n\n') + '\n\nSair mesmo assim?')) Sessao.sair();
   }
 })();

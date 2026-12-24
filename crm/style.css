@@ -640,6 +640,7 @@ fieldset.campo.lista legend { font-size: 12.5px; font-weight: 600; padding: 0 4p
   font-size: 12px; font-weight: 600; padding: 5px 10px; border-radius: 20px; white-space: nowrap;
   background: var(--verde-claro); color: var(--verde);
 }
+.status-nuvem.clicavel { cursor: pointer; text-decoration: underline; }
 .status-nuvem::before { content: "☁ "; }
 .status-nuvem[data-tipo="enviando"] { background: var(--ouro-claro); color: var(--tinta-2); }
 .status-nuvem[data-tipo="erro"] { background: var(--vermelho-claro); color: var(--vermelho); }

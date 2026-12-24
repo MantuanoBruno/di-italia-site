@@ -17,6 +17,7 @@
   const CHAVE_EMPRESA = 'crm-empresa';
   const CHAVE_PERFIL = 'crm-perfil';
   const ESPERA_LOGIN = 6000; // sem resposta do servidor nesse tempo (ms), segue com o que está guardado aqui
+  const ESPERA_LONGA = 60000; // sem nada guardado neste aparelho, só resta esperar mais
 
   // Nomes dos papéis como aparecem na tela.
   const NOMES_PAPEL = {
@@ -110,6 +111,8 @@
   window.Sessao = {
     NOMES_PAPEL,
     traduzirErro,
+    erroDeRede,
+    comLimite,
     get cliente() { return cliente; },
 
     async entrar(email, senha, continuarConectado) {
@@ -120,7 +123,8 @@
     },
 
     async sair() {
-      try { await cliente.auth.signOut(); } catch (e) { /* mesmo sem internet, limpa abaixo */ }
+      // 'local' apaga o login deste aparelho na hora, mesmo sem internet, e não derruba os outros aparelhos da pessoa.
+      try { await comLimite(cliente.auth.signOut({ scope: 'local' }), ESPERA_LOGIN); } catch (e) { /* o login daqui já foi apagado */ }
       localStorage.removeItem(CHAVE_EMPRESA);
       localStorage.removeItem(CHAVE_PERFIL);
       location.replace('entrar.html');
@@ -149,6 +153,8 @@
     },
 
     minhasEmpresas,
+    // Restaurantes da pessoa, lidos deste aparelho (servem para trocar de restaurante sem internet).
+    empresasGuardadas() { return perfilGuardado() || []; },
     escolherEmpresa(id) { localStorage.setItem(CHAVE_EMPRESA, id); },
     empresaEscolhida() { return localStorage.getItem(CHAVE_EMPRESA); },
 
@@ -160,6 +166,8 @@
         const p = (perfilGuardado() || []).find(x => x.empresaId === this.empresaEscolhida());
         return p ? { ...p, offline: true } : null;
       };
+      // Só desiste cedo se der para trabalhar com o que está guardado aqui. Num aparelho novo com internet lenta, espera.
+      const temCopia = !!semRede() && !!localStorage.getItem('crm-nuvem-' + this.empresaEscolhida());
       let lista;
       try {
         if (!navigator.onLine) throw new Error('Failed to fetch (sem internet)');
@@ -168,7 +176,7 @@
           if (data.session) return minhasEmpresas();
           if (erroDeRede(error)) throw error;
           return null; // ninguém logado
-        })(), ESPERA_LOGIN);
+        })(), temCopia ? ESPERA_LOGIN : ESPERA_LONGA);
       } catch (e) {
         console.warn('Sem falar com o servidor de login: usando o perfil guardado', e);
         const guardado = semRede();
