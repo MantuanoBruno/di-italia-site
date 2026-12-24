@@ -18,6 +18,10 @@ if (!app.commandLine.hasSwitch('user-data-dir')) {
   app.setPath('userData', path.join(app.getPath('appData'), app.isPackaged ? 'sistema-restaurante' : 'sistema-restaurante-desenvolvimento'));
 }
 
+// Em cada pedido à internet, o programa se identifica com um texto que inclui o nome dele. Acentos nesse texto chegam
+// estragados ao servidor, e o Supabase recusa o login ("Database error granting user"). Por isso vai um nome sem acento.
+app.userAgentFallback = app.userAgentFallback.replace(/(like Gecko\)) .*?(?= Chrome\/)/, `$1 SistemaRestaurante/${app.getVersion()}`);
+
 const GRAVAR_A_CADA = 1000; // ms
 
 let janela: BrowserWindow | null = null;

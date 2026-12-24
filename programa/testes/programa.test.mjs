@@ -123,3 +123,11 @@ comPrograma('links de fora não abrem dentro do programa e o e-mail aponta para 
   assert.equal(await tela.evaluate(() => Sessao.enderecoNovaSenha()), 'https://diitalia-itaipuacu.netlify.app/crm/nova-senha.html');
   assert.equal(await tela.evaluate(() => typeof require + typeof process), 'undefinedundefined');
 });
+
+comPrograma('o programa se identifica para o servidor sem acentos, seja qual for o nome dele', async ({ abrir }) => {
+  const { programa, tela } = await abrir();
+  const texto = await tela.evaluate(() => navigator.userAgent);
+  assert.match(texto, /^[\x20-\x7e]+$/);
+  assert.match(texto, / SistemaRestaurante\/[\d.]+ Chrome\//);
+  assert.equal(await programa.evaluate(({ session }) => session.defaultSession.getUserAgent()), texto);
+});
