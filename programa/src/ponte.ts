@@ -28,7 +28,7 @@ export function ligarPonte({ banco, copias, impressao, pins }: Partes): void {
     apagar: (chave: string) => { banco.apagarGuardado(chave); },
     temRegistros: (restaurante: string) => banco.temRegistros(restaurante),
     lerRegistros: (restaurante: string) => banco.lerRegistros(restaurante),
-    gravarRegistros: (restaurante: string, mudancas: Mudanca[]) => { banco.gravarRegistros(restaurante, mudancas); },
+    gravarRegistros: (restaurante: string, mudancas: Mudanca[], anotacao?: { chave: string; texto: string }) => { banco.gravarRegistros(restaurante, mudancas, anotacao); },
     // Dados da versão antiga do programa, antes do banco: ficam num arquivo, por garantia.
     guardarAntigo: (chave: string, texto: string) => {
       mkdirSync(copias.pasta, { recursive: true });
@@ -51,7 +51,10 @@ export function ligarPonte({ banco, copias, impressao, pins }: Partes): void {
   const janelaDe = (evento: IpcMainInvokeEvent) => BrowserWindow.fromWebContents(evento.sender)!;
 
   atender('impressao:listar', (evento) => impressao.listar(evento.sender));
-  atender('impressao:enviar', (_e, restaurante: string, papeis: Papel[]) => impressao.enviar(restaurante, papeis));
+  atender('impressao:enviar', (_e, restaurante: string, papeis: Papel[]) => {
+    if (!papeis.every((p) => typeof p?.html === 'string' && typeof p.impressora === 'string')) throw new Error('Papel inválido');
+    return impressao.enviar(restaurante, papeis);
+  });
   atender('impressao:falhas', (_e, restaurante: string) => impressao.falhas(restaurante));
   atender('impressao:repetir', (_e, id: number, novo?: Papel) => impressao.repetir(id, novo));
   atender('impressao:descartar', (_e, id: number) => impressao.descartar(id));
@@ -60,6 +63,7 @@ export function ligarPonte({ banco, copias, impressao, pins }: Partes): void {
   atender('pin:pessoas', (_e, restaurante: string) => pins.pessoas(restaurante));
   atender('pin:guardar', (_e, restaurante: string, pessoa: string, pin: string) => pins.guardar(restaurante, pessoa, pin));
   atender('pin:conferir', (_e, restaurante: string, pessoa: string, pin: string) => pins.conferir(restaurante, pessoa, pin));
+  atender('pin:esquecerSeFor', (_e, restaurante: string, pessoa: string, pin: string) => pins.esquecerSeFor(restaurante, pessoa, pin));
   atender('pin:manterSo', (_e, restaurante: string, pessoas: string[]) => pins.manterSo(restaurante, pessoas));
   atender('pin:esquecer', (_e, restaurante: string, pessoa: string) => pins.esquecer(restaurante, pessoa));
 

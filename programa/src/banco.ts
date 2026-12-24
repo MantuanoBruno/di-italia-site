@@ -11,7 +11,7 @@
    Se faltar luz no meio, o arquivo volta sozinho para a última gravação completa.
    ===================================================================== */
 import { DatabaseSync } from 'node:sqlite';
-import { existsSync, mkdirSync, renameSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdirSync, renameSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 const VERSAO = 1; // aumente quando mudar as tabelas, e trate a versão antiga em criarTabelas()
@@ -35,6 +35,7 @@ export class Banco {
       sql.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
       conferir(sql);
       criarTabelas(sql);
+      conferirTextos(sql);
     } catch (erro) {
       sql.close();
       throw erro;
@@ -71,7 +72,8 @@ export class Banco {
   lerRegistros(restaurante: string): Registro[] {
     return lerRegistros(this.sql, restaurante);
   }
-  gravarRegistros(restaurante: string, mudancas: Mudanca[]): void {
+  /** Grava os itens e, na mesma transação, a anotação do que já foi para a nuvem. */
+  gravarRegistros(restaurante: string, mudancas: Mudanca[], anotacao?: { chave: string; texto: string }): void {
     const gravar = this.sql.prepare(`INSERT INTO registros (restaurante, tipo, id, dados, versao, gravado_em) VALUES (?, ?, ?, ?, 1, ?)
       ON CONFLICT DO UPDATE SET dados = excluded.dados, versao = versao + 1, gravado_em = excluded.gravado_em`);
     const apagar = this.sql.prepare('DELETE FROM registros WHERE restaurante = ? AND tipo = ? AND id = ?');
@@ -81,6 +83,7 @@ export class Banco {
         if (dados === null) apagar.run(restaurante, tipo, id);
         else gravar.run(restaurante, tipo, id, dados, agora);
       }
+      if (anotacao) this.guardar(anotacao.chave, anotacao.texto);
     });
   }
 
@@ -99,13 +102,23 @@ export const lerRegistros = (sql: DatabaseSync, restaurante: string): Registro[]
 /** Confere se o arquivo está inteiro. */
 export function conferir(sql: DatabaseSync): void {
   const resultado = sql.prepare('PRAGMA quick_check(1)').get()?.quick_check;
-  if (resultado !== 'ok') throw new Error('Arquivo de dados estragado: ' + resultado);
+  if (resultado !== 'ok') throw new Estragado(String(resultado));
+}
+/** Confere também o que está escrito: um texto cortado no meio não aparece na conferência do SQLite. */
+function conferirTextos(sql: DatabaseSync): void {
+  const ruim = sql.prepare(`SELECT 1 FROM registros WHERE NOT json_valid(dados)
+    UNION ALL SELECT 1 FROM guardados WHERE chave LIKE 'crm-%' AND NOT json_valid(valor) LIMIT 1`).get();
+  if (ruim) throw new Estragado('há textos ilegíveis');
+}
+class Estragado extends Error {
+  constructor(motivo: string) { super('Arquivo de dados estragado: ' + motivo); }
 }
 
 export class VersaoMaisNova extends Error {}
 
 function criarTabelas(sql: DatabaseSync): void {
   const versao = Number(sql.prepare('PRAGMA user_version').get()?.user_version);
+  if (versao > 1000 || versao < 0) throw new Estragado('versão impossível'); // número sem sentido = defeito, não versão nova
   if (versao > VERSAO) throw new VersaoMaisNova('Os dados deste computador foram gravados por uma versão mais nova do programa. Instale a versão mais nova.');
   sql.exec(`
     BEGIN;
@@ -134,15 +147,18 @@ function criarTabelas(sql: DatabaseSync): void {
  * "recuperado" conta de onde vieram os dados, para o programa avisar a pessoa.
  */
 export function abrirOuRecuperar(arquivo: string, copias: () => string[], copiar: (de: string, para: string) => void): { banco: Banco; recuperado: string | null } {
+  // Arquivo sumido ou vazio, mas com cópias de segurança: não é a primeira vez, é defeito.
+  const sumiu = !(statSync(arquivo, { throwIfNoEntry: false })?.size) && copias().length > 0;
   try {
-    return { banco: Banco.abrir(arquivo), recuperado: null };
+    if (!sumiu) return { banco: Banco.abrir(arquivo), recuperado: null };
   } catch (erro) {
-    if (!estaEstragado(erro)) throw erro; // ex.: disco cheio ou arquivo em uso. Trocar o arquivo só pioraria.
+    if (!estaEstragado(erro, arquivo)) throw erro; // ex.: disco cheio ou arquivo em uso. Trocar o arquivo só pioraria.
   }
   const marca = '.estragado-' + Date.now();
   for (const fim of ['', '-wal', '-shm']) if (existsSync(arquivo + fim)) renameSync(arquivo + fim, arquivo + marca + fim);
   for (const copia of copias()) {
     try {
+      if (!temDados(copia)) continue;
       copiar(copia, arquivo);
       const banco = Banco.abrir(arquivo);
       // Os dados voltaram no tempo: antes de enviar qualquer coisa, a página compara com a nuvem (js/nuvem.js).
@@ -154,6 +170,19 @@ export function abrirOuRecuperar(arquivo: string, copias: () => string[], copiar
   return { banco: Banco.abrir(arquivo), recuperado: '' };
 }
 
-// 11 = arquivo estragado, 26 = não é um banco SQLite (códigos do próprio SQLite).
-const estaEstragado = (erro: unknown): boolean =>
-  erro instanceof Error && ([11, 26].includes(Number((erro as { errcode?: number }).errcode) & 0xff) || erro.message.startsWith('Arquivo de dados estragado'));
+// Uma cópia vazia abriria como um banco novo, sem nada: não serve.
+function temDados(copia: string): boolean {
+  const sql = new DatabaseSync(copia, { readOnly: true });
+  try { return !!sql.prepare('SELECT 1 FROM registros LIMIT 1').get(); } catch { return false; } finally { sql.close(); }
+}
+
+// Erros do SQLite que não são defeito no arquivo: 3 sem permissão, 5 e 6 em uso, 7 sem memória, 10 falha de leitura
+// (ex.: disco solto), 13 disco cheio, 14 não deu para abrir. O 8 (só leitura) é defeito se o Windows deixa gravar.
+const NAO_E_DEFEITO = [3, 5, 6, 7, 10, 13, 14];
+function estaEstragado(erro: unknown, arquivo: string): boolean {
+  if (erro instanceof Estragado) return true;
+  const codigo = (erro as { errcode?: number }).errcode;
+  if (codigo === undefined || NAO_E_DEFEITO.includes(codigo & 0xff)) return false;
+  if ((codigo & 0xff) !== 8) return true;
+  try { accessSync(arquivo, constants.W_OK); return true; } catch { return false; }
+}

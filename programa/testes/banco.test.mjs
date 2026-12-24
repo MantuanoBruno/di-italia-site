@@ -1,7 +1,7 @@
 // O banco deste computador (SQLite): gravação, dados da versão antiga e arquivo estragado.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createRequire } from 'node:module';
@@ -29,6 +29,32 @@ test('grava tudo ou nada', () => {
     banco.gravarRegistros('r', [['clientes', '1', null]]);
     assert.equal(banco.temRegistros('r'), false);
   } finally { banco.fechar(); apagarPasta(pasta); }
+});
+
+test('arquivo vazio, sumido, de cabeça trocada ou com texto cortado: volta para a última cópia boa', () => {
+  const pasta = novaPasta(), arquivo = path.join(pasta, 'a.db'), boa = path.join(pasta, 'boa.db'), vazia = path.join(pasta, 'vazia.db');
+  const feitoErrado = {
+    vazio: () => writeFileSync(arquivo, ''),
+    sumido: () => rmSync(arquivo),
+    byte18: () => { const b = readFileSync(arquivo); b[18] = 9; b[19] = 9; writeFileSync(arquivo, b); },
+    byte47: () => { const b = readFileSync(arquivo); b[47] = 77; writeFileSync(arquivo, b); },
+    byte60: () => { const b = readFileSync(arquivo); b.fill(0x5a, 60, 64); writeFileSync(arquivo, b); },
+    texto: () => { const b = readFileSync(arquivo), i = b.indexOf('{"id":"1"'); b[i] = 0x20; writeFileSync(arquivo, b); },
+  };
+  try {
+    const b = Banco.abrir(boa); b.gravarRegistros('r', [['clientes', '1', '{"id":"1","nome":"Ana"}']]); b.sql.exec('PRAGMA journal_mode = DELETE'); b.fechar();
+    writeFileSync(vazia, '');
+    for (const [nome, estragar] of Object.entries(feitoErrado)) {
+      for (const fim of ['', '-wal', '-shm']) rmSync(arquivo + fim, { force: true });
+      copiarInteiro(boa, arquivo);
+      estragar();
+      const { banco, recuperado } = abrirOuRecuperar(arquivo, () => [vazia, boa], copiarInteiro);
+      assert.equal(recuperado, 'boa.db', nome);
+      assert.equal(banco.lerRegistros('r').length, 1, nome);
+      assert.equal(banco.lerGuardado('recuperado:r'), '1', nome);
+      banco.fechar();
+    }
+  } finally { apagarPasta(pasta); }
 });
 
 test('não abre dados de uma versão mais nova, e não os troca por uma cópia', () => {
@@ -67,10 +93,14 @@ comPrograma('traz os dados da versão antiga do programa (localStorage) sem perd
   await a.tela.evaluate(chave => {
     const sinc = chave.replace('nuvem', 'sinc');
     localStorage.setItem(chave, JSON.stringify(db));
-    localStorage.setItem(sinc, programa.banco.ler(sinc));
+    // As marcas daquela versão eram feitas com os campos na ordem em que estavam.
+    const velha = t => { let h = 0x811c9dc5; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(36); };
+    const c = JSON.parse(programa.banco.ler(sinc)); delete c.formato;
+    const item = k => { const [tipo, id] = k.split('|'); return tipo === 'config' ? db.config : db[tipo].find(x => x.id === id); };
+    c.marcas = c.marcas.map(([k]) => [k, velha(JSON.stringify(item(k)))]);
+    localStorage.setItem(sinc, JSON.stringify(c));
   }, CHAVE);
   await a.fechar();
-  const { rmSync } = await import('node:fs');
   rmSync(path.join(pastas[0], 'dados'), { recursive: true });
 
   const b = await abrir();
@@ -78,8 +108,11 @@ comPrograma('traz os dados da versão antiga do programa (localStorage) sem perd
   assert.deepEqual(await nomes(b.tela), ['Cliente da Nuvem', 'Da Versão Antiga']);
   assert.equal(await b.tela.evaluate(c => localStorage.getItem(c), CHAVE), null);
   assert.ok(existsSync(path.join(pastas[0], 'copias', `antes-do-banco-${CHAVE}.json`)));
+  const enviadas = [];
+  banco.recusar = l => { enviadas.push(l.tipo + '|' + l.id); return false; };
   await b.mudarInternet(true);
   await esperar(() => [...banco.registros.values()].some(l => l.dados.nome === 'Da Versão Antiga'));
+  assert.ok(enviadas.includes('clientes|velho') && !enviadas.includes('clientes|cli1'), 'só envia o que faltava: ' + enviadas);
 });
 
 comPrograma('guarda bem mais do que os 5 MB do navegador', async ({ banco, abrir }) => {
@@ -136,4 +169,64 @@ comPrograma('prato mudado aqui sem internet e também na nuvem: fica o da nuvem'
   await a.mudarInternet(true);
   await esperar(async () => banco.registros.get('cardapio|p2').dados.preco === 33 && await a.tela.evaluate(() => db.cardapio.find(p => p.id === 'p1').preco) === 45);
   assert.equal(banco.registros.get('cardapio|p1').dados.preco, 45);
+});
+
+comPrograma('se não conseguir gravar no disco, avisa e não apaga o pedido da nuvem depois', async ({ banco, abrir, pastas }) => {
+  const a = await abrir();
+  await entrar(a.tela);
+  await new Promise(r => setTimeout(r, 1500));
+  // Outro programa segura o arquivo por mais tempo do que o sistema espera.
+  const outro = new DatabaseSync(arquivoDe(pastas[0]));
+  outro.exec('BEGIN IMMEDIATE');
+  await a.tela.evaluate(() => { db.clientes.push({ id: 'travado', nome: 'Com o disco travado' }); salvar(); });
+  await a.tela.waitForSelector('#statusNuvem:has-text("NÃO está gravando")');
+  await esperar(() => banco.registros.has('clientes|travado'));
+  await a.matar();
+  outro.exec('ROLLBACK'); outro.close();
+  const b = await abrir();
+  await crmAberto(b.tela);
+  await esperar(async () => (await nomes(b.tela)).includes('Com o disco travado'));
+  assert.equal(banco.registros.get('clientes|travado').apagado, false);
+});
+
+comPrograma('sangria com a janela aberta enquanto os dados chegam da nuvem não se perde', async ({ banco, abrir }) => {
+  const a = await abrir();
+  await entrar(a.tela);
+  await a.tela.evaluate(() => {
+    db.caixas.push({ id: 'cx1', data: hoje(), abertoEm: new Date().toISOString(), responsavel: 'Ana', trocoInicial: 200, movimentos: [], fechadoEm: '' }); salvar();
+    ACOES.movCaixa({ dataset: { tipo: 'Sangria' } });
+  });
+  await a.tela.fill('#movValor', '50'); await a.tela.fill('#movMotivo', 'Gás');
+  await esperar(() => banco.registros.has('caixas|cx1'));
+  // Muda também na nuvem, para a busca trazer o item de novo com a janela aberta.
+  banco.gravar('caixas', 'cx1', { ...banco.registros.get('caixas|cx1').dados, obs: 'de outro aparelho' });
+  await esperar(() => a.tela.evaluate(() => db.caixas[0].obs === 'de outro aparelho'));
+  await a.tela.click('#janelaOk');
+  assert.equal(await a.tela.evaluate(() => db.caixas[0].movimentos.length), 1);
+  await esperar(() => banco.registros.get('caixas|cx1').dados.movimentos.length === 1);
+});
+
+comPrograma('o mesmo pedido finalizado em dois computadores sem internet vira uma venda só', async ({ banco, abrir }) => {
+  banco.gravar('formas', 'f1', { id: 'f1', nome: 'Dinheiro', ativo: true, usos: ['Balcão'], conferir: true });
+  banco.gravar('pedidos', 'p1', { id: 'p1', numero: 1, tipo: 'Balcão', status: 'Entregue', data: '2026-12-24', criadoEm: '2026-12-24T20:00:00.000Z', horarios: {}, itens: [], subtotal: 50, total: 50, pagamentos: [{ forma: 'Dinheiro', valor: 50 }], vendaIds: [] });
+  const a = await abrir(), b = await abrir(1);
+  await entrar(a.tela); await entrar(b.tela);
+  await a.mudarInternet(false); await b.mudarInternet(false);
+  for (const x of [a, b]) await x.tela.evaluate(() => { mudarEtapa(db.pedidos[0], 'Finalizado'); salvar(); });
+  await a.mudarInternet(true); await b.mudarInternet(true);
+  await esperar(() => banco.registros.get('pedidos|p1').dados.status === 'Finalizado');
+  await new Promise(r => setTimeout(r, 12000));
+  assert.equal([...banco.registros.values()].filter(l => l.tipo === 'vendas' && !l.apagado).length, 1);
+  assert.equal(await b.tela.evaluate(() => db.vendas.length), 1);
+});
+
+comPrograma('configuração padrão de um computador não apaga a escolha feita em outro', async ({ banco, abrir }) => {
+  const a = await abrir(), b = await abrir(1);
+  await entrar(a.tela); await entrar(b.tela);
+  await a.tela.evaluate(() => { db.config.rodapeComanda = 'Volte sempre, amigo!'; salvar(); });
+  await esperar(() => banco.registros.get('config|config').dados.rodapeComanda === 'Volte sempre, amigo!');
+  await b.tela.evaluate(() => { db.config.proximoNumero = 4; db.config.dataNumero = hoje(); salvar(); });
+  await esperar(() => banco.registros.get('config|config').dados.proximoNumero === 4 && banco.registros.get('config|config').dados.rodapeComanda === 'Volte sempre, amigo!');
+  await new Promise(r => setTimeout(r, 11000));
+  assert.equal(await b.tela.evaluate(() => db.config.rodapeComanda), 'Volte sempre, amigo!');
 });

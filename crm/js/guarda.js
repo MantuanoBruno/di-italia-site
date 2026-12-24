@@ -53,8 +53,14 @@ window.Guarda = (function () {
     return registros.length ? dbDosRegistros(registros) : null;
   }
 
-  function gravarDb(chave, d) {
-    if (!banco) { localStorage.setItem(chave, JSON.stringify(d)); return; }
+  // "anotacao" = { chave, texto } gravado junto com os dados: ou entram os dois, ou nenhum. No navegador não dá para
+  // juntar, então os dados vão primeiro: se faltar a anotação, o item só é enviado de novo (não some).
+  function gravarDb(chave, d, anotacao) {
+    if (!banco) {
+      localStorage.setItem(chave, JSON.stringify(d));
+      if (anotacao) localStorage.setItem(anotacao.chave, anotacao.texto);
+      return;
+    }
     if (!gravados.has(chave)) lerDoBanco(chave);
     const antes = gravados.get(chave), agora = linhas(d), mudancas = [];
     agora.forEach((l, k) => { if (antes.get(k) !== l[2]) mudancas.push(l); });
@@ -63,8 +69,8 @@ window.Guarda = (function () {
       const i = k.indexOf('|');
       mudancas.push([k.slice(0, i), k.slice(i + 1), null]);
     });
-    if (!mudancas.length) return;
-    banco.gravarRegistros(chave, mudancas); // se der erro aqui, "gravados" não muda e a próxima vez tenta tudo de novo
+    if (!mudancas.length && !anotacao) return;
+    banco.gravarRegistros(chave, mudancas, anotacao); // se der erro aqui, "gravados" não muda e a próxima vez tenta tudo de novo
     mudancas.forEach(([tipo, id, texto]) => { if (texto === null) antes.delete(tipo + '|' + id); else antes.set(tipo + '|' + id, texto); });
   }
 
