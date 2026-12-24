@@ -1,19 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { BancoFalso, abrirPrograma, apagarPasta, crmAberto, entrar, esperar, novaPasta } from './apoio.mjs';
+import { comPrograma, crmAberto, entrar, esperar } from './apoio.mjs';
 
 const { caminhoDoArquivo } = createRequire(import.meta.url)('../compilado/arquivos.js');
 
-// Cada teste usa um "computador" novo (pasta de dados vazia).
-function comPrograma(nome, fazer) {
-  test(nome, { timeout: 120000 }, async () => {
-    const dados = novaPasta(), banco = new BancoFalso(), abertos = [];
-    const abrir = async () => { const p = await abrirPrograma(banco, dados); abertos.push(p); return p; };
-    try { await fazer({ banco, abrir }); }
-    finally { for (const p of abertos) await p.fechar().catch(() => {}); apagarPasta(dados); }
-  });
-}
 const clientes = tela => tela.evaluate(() => db.clientes.map(c => c.nome));
 const novoCliente = (tela, nome) => tela.evaluate(n => { db.clientes.push({ id: novoId(), nome: n, telefone: '21988880000' }); salvar(); }, nome);
 
