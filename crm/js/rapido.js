@@ -21,7 +21,8 @@
   let criado = '';       // cliente cadastrado neste pedido: refazer uma resposta corrige esse, em vez de cadastrar outro
   const foto = () => structuredClone({ passo: P.passo, ctx: P.ctx, rasc: estado.rascunho || null });
   // Passos que montam um pedido (os outros são menu, consulta e recebimento).
-  const FORA_DO_PEDIDO = ['inicio', 'caixa', 'receber', 'pedido', 'finalizar', 'entregador', 'comecado'];
+  const NA_CONTA = ['contaMesa', 'mesaEstorno', 'mesaPagar', 'mesaTroco', 'mesaReceber'];
+  const FORA_DO_PEDIDO = ['inicio', 'caixa', 'receber', 'pedido', 'finalizar', 'entregador', 'comecado', 'mesa', ...NA_CONTA];
   const montando = () => !FORA_DO_PEDIDO.includes(P.passo) && !(P.passo === 'preco' && FORA_DO_PEDIDO.includes(((P.ctx.voltas || []).at(-1) || {}).passo));
 
   function ir(passo, ctx) { P.passo = passo; if (ctx) P.ctx = { ...P.ctx, ...ctx }; }
@@ -57,7 +58,7 @@
   /* ---------- 2. Teclas de atalho (cada restaurante pode trocar) ---------- */
   const TECLAS = {
     abrir: ['F1', 'Abrir o Caixa rápido'], desfazer: ['F2', 'Desfazer'], desconto: ['F3', 'Desconto'], tirar: ['F4', 'Tirar item'],
-    precos: ['F5', 'Preços'], canal: ['F6', 'Trocar canal'], obs: ['F8', 'Observação do item'], obsPedido: ['F10', 'Observação do pedido']
+    precos: ['F5', 'Preços'], canal: ['F6', 'Trocar canal'], conta: ['F7', 'Imprimir a conta da mesa'], obs: ['F8', 'Observação do item'], obsPedido: ['F10', 'Observação do pedido']
   };
   const TECLAS_LIVRES = ['F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10'];
   const teclaDe = k => (db.config.teclas || {})[k] || TECLAS[k][0];
@@ -73,8 +74,10 @@
   const ATALHOS = {
     desfazer: voltar,
     precos: () => abrirDesvio('preco'),
-    desconto: () => montando() && abrirDesvio('desconto', rasc().itens.length ? '' : 'Coloque um item antes do desconto.'),
-    tirar: () => montando() && abrirDesvio('tirar', rasc().itens.length ? '' : 'O pedido ainda não tem itens.'),
+    desconto: () => montando() && abrirDesvio('desconto', ehMesa(rasc()) ? 'O desconto da mesa é dado ao fechar a conta.' : rasc().itens.length ? '' : 'Coloque um item antes do desconto.'),
+    // Na conta aberta, tirar um item é estornar: pede o motivo e fica marcado.
+    tirar: () => (P.passo === 'contaMesa' ? fazer(() => ir('mesaEstorno')) : montando() && abrirDesvio('tirar', rasc().itens.length ? '' : 'O pedido ainda não tem itens.')),
+    conta: () => NA_CONTA.includes(P.passo) && imprimirConta(),
     obs: () => montando() && abrirDesvio('obs', P.ctx.m || rasc().itens.length ? '' : 'Coloque um item antes da observação.'),
     obsPedido: () => montando() && abrirDesvio('obsPedido'),
     canal: () => montando() && fazer(() => {
@@ -90,12 +93,28 @@
     if (rascunhoComecado() || rasc().editandoId) return ir('comecado', { tipo });
     pedidoNovo(tipo);
   }
+  // Mesa: livre pergunta as pessoas e abre; ocupada mostra a conta.
+  function abrirMesa(m) {
+    m = Mesas.arrumarMesa(m);
+    const conta = Mesas.contaDa(m), erro = conta ? '' : Mesas.erroDaMesa(m);
+    if (erro) return erro;
+    if (conta) return ir('contaMesa', { pedidoId: conta.id });
+    if (precisaAbrirCaixa()) { setTimeout(() => ACOES.abrirCaixa(), 0); return 'O caixa está fechado. Abra o caixa para começar.'; }
+    return lancarNaMesa(Mesas.rascunhoDaMesa(m), 'pessoas');
+  }
+  function lancarNaMesa(r, passo) {
+    if (estado.rascunho && estado.rascunho.itens.length) return `Há um pedido começado (${nomeDoRascunho()}). Termine ou apague em "Continuar o pedido começado" antes.`;
+    estado.rascunho = r; criado = ''; P.ctx = {}; ir(passo);
+  }
+  const nomeDoRascunho = () => (ehMesa(rasc()) ? `mesa ${rasc().mesa}` : rasc().tipo);
+  const imprimirConta = () => { ACOES.imprimirPedido({ dataset: { id: P.ctx.pedidoId, via: 'conta' } }); avisar(`Conta da mesa ${pedidoAtual().mesa} enviada para a impressora.`); };
   function pedidoNovo(tipo) { estado.rascunho = novoRascunho(tipo); criado = ''; P.ctx = {}; ir('cliente'); }
   // O que ainda falta responder antes dos itens (pedido começado na tela Novo pedido, endereço incompleto...).
   const bairroVale = id => !!id && !!buscarPor('bairros', id);
   const foraDaArea = r => { const t = taxaBase(r); return !!(t && t.fora); };
   function pendencia(r) {
     if (r.editandoId) return '';
+    if (ehMesa(r)) return r.contaId || !Mesas.erroDaMesa(Mesas.arrumarMesa(r.mesa)) ? '' : 'numeroMesa';
     if (r.tipo !== 'Delivery') return r.tipo === 'Balcão' || r.clienteId || r.nomeAvulso ? '' : 'cliente';
     const c = r.clienteId && buscarPor('clientes', r.clienteId);
     if (!c) return 'cliente';
@@ -276,7 +295,7 @@
   }
 
   /* ---------- 6. Receber e avançar pedidos ---------- */
-  const abertos = () => db.pedidos.filter(pedidoAberto).sort((a, b) => b.criadoEm.localeCompare(a.criadoEm));
+  const abertos = () => db.pedidos.filter(pedidoNoQuadro).sort((a, b) => b.criadoEm.localeCompare(a.criadoEm));
   const linhaPedido = p => ({ codigo: p.numero, rot: nomeDoPedido(p), sub: `${p.tipo} · ${p.status} · ${brl(p.total)} · ${formasDoPedido(p)} · ${horaDe(p.criadoEm)}`, acao: () => { ir('pedido', { pedidoId: p.id }); } });
   const pedidoAtual = () => buscarPor('pedidos', P.ctx.pedidoId);
   const retrato = p => JSON.stringify([p.status, oQueSeEdita(p)]);
@@ -306,11 +325,12 @@
       opcoes: [
         { rot: 'Balcão', acao: () => comecar('Balcão') },
         { rot: 'Delivery', acao: () => comecar('Delivery') },
+        ...(Mesas.usa() ? [{ rot: 'Mesa', sub: `${Mesas.abertas().length} ocupada(s)`, acao: () => ir('mesa') }] : []),
         { rot: 'Receber ou avançar um pedido', sub: `${abertos().length} em andamento`, acao: () => ir('receber') },
         ...(paginaPermitida('caixa') ? [{ rot: 'Caixa do dia', sub: caixaAberto() ? 'aberto' : 'fechado', acao: () => ir('caixa') }] : []),
         { rot: 'Consultar preços', acao: () => desvio('preco') },
         { rot: 'Quadro de pedidos', acao: () => { setTimeout(() => irPara('pedidos'), 0); } },
-        ...(rascunhoComecado() ? [{ rot: 'Continuar o pedido começado', sub: `${num(qtdItens(estado.rascunho))} item(ns)`, acao: continuar }] : [])
+        ...(rascunhoComecado() ? [{ rot: 'Continuar o pedido começado', sub: `${nomeDoRascunho()} · ${num(qtdItens(estado.rascunho))} item(ns)`, acao: continuar }] : [])
       ]
     }),
     comecado: () => ({
@@ -324,6 +344,43 @@
           { rot: 'Imprimir parcial', acao: janelaDe('imprimirCaixa', { id: cx.id }) }, { rot: 'Fechar o caixa', acao: janelaDe('fecharCaixa') }] : [{ rot: 'Abrir o caixa', acao: janelaDe('abrirCaixa') }]),
         { rot: 'Ver a tela do caixa', acao: () => { setTimeout(() => irPara('caixa'), 0); } }] };
     },
+
+    mesa: () => ({ titulo: 'Número da mesa', dica: Mesas.abertas().length ? 'As ocupadas estão na lista' : 'Todas as mesas estão livres',
+      sugestoes: t => {
+        const m = Mesas.arrumarMesa(t), s = semAcento(m), livre = m && !Mesas.contaDa(m) && !Mesas.erroDaMesa(m);
+        return [...(livre ? [{ codigo: t.trim(), rot: `Abrir a mesa ${m}`, sub: 'livre', acao: () => abrirMesa(m) }] : []),
+          ...Mesas.abertas().filter(p => !s || semAcento(p.mesa).startsWith(s) || (s.length > 1 && semAcento(nomeDoPedido(p)).includes(s))).sort((a, b) => a.mesa.localeCompare(b.mesa, 'pt', { numeric: true }))
+            .map(p => ({ codigo: semAcento(p.mesa) === s ? t.trim() : p.mesa, rot: nomeDoPedido(p), sub: `${brl(p.total)} · ${num(qtdItens(p))} item(ns) · desde ${horaDe(p.criadoEm)}${p.contaEm ? ' · conta pedida' : ''}`, acao: () => ir('contaMesa', { pedidoId: p.id }) }))];
+      }, soNumeroExato: true, enter: t => abrirMesa(t) }),
+    numeroMesa: () => ({ titulo: 'Número da mesa', enter: t => { const m = Mesas.arrumarMesa(t), e = Mesas.erroDaMesa(m); if (e) return e; rasc().mesa = m; ir('item'); } }),
+    pessoas: () => ({ titulo: `Mesa ${rasc().mesa}: quantas pessoas?`, dica: 'Enter: 1', enter: t => { const n = t.trim() ? Number(t) : 1; if (!Number.isInteger(n) || n < 1 || n > 200) return 'Digite um número de 1 a 200.'; rasc().pessoas = n; ir('item'); } }),
+    contaMesa: () => { const p = pedidoAtual(), janelaDe = acao => () => { setTimeout(() => ACOES[acao]({ dataset: { id: p.id } }), 0); }; return {
+      titulo: `${nomeDoPedido(p)}: ${brl(p.total)}`, dica: `${num(qtdItens(p))} item(ns) · ${p.pessoas} pessoa(s)${p.contaEm ? ' · conta pedida às ' + horaDe(p.contaEm) : ''}`, opcoes: [
+        { rot: 'Lançar itens', acao: () => lancarNaMesa(Mesas.rascunhoDaMesa(p.mesa, p), 'item') },
+        { rot: 'Imprimir a conta', sub: teclaDe('conta'), acao: () => { imprimirConta(); } },
+        ...(loginSemCaixa() ? [] : [{ rot: 'Fechar a conta', acao: () => (p.itens.length ? ir('mesaPagar') : 'A conta não tem itens.') }]),
+        { rot: 'Estornar um item', sub: teclaDe('tirar'), acao: () => ir('mesaEstorno') },
+        { rot: 'Transferir itens', acao: janelaDe('mesaTransferir') },
+        { rot: 'Trocar ou juntar mesa', acao: janelaDe('mesaTrocar') },
+        ...(p.itens.length ? [] : [{ rot: 'Liberar a mesa', acao: janelaDe('mesaLiberar') }]),
+        { rot: 'Outra mesa', acao: () => ir('mesa') }] }; },
+    mesaEstorno: () => ({ titulo: 'Estornar qual item?', dica: pedidoAtual().itens.length ? 'O item continua na conta, marcado com o motivo' : 'A conta não tem itens', opcoes: pedidoAtual().itens.map(i => ({ rot: `${num(i.qtd)}x ${i.nome}`, sub: [...detalheItemLinhas(i), i.obs, brl(i.preco * i.qtd), horaDe(i.em)].filter(Boolean).join(' · '),
+      acao: () => { const id = P.ctx.pedidoId; ir('contaMesa'); setTimeout(() => ACOES.mesaEstornar({ dataset: { id, item: i.id } }), 0); } })) }),
+    mesaPagar: () => { const p = pedidoAtual(); return { titulo: `Receber ${brl(p.total)} da mesa ${p.mesa}`, dica: Number(p.taxaServico) ? `Já com ${brl(p.taxaServico)} de taxa de serviço` : '', opcoes: [
+      ...formasDoTipo('Mesa').map(x => ({ rot: x, sub: acrescimoDaForma(x) ? `acréscimo de ${num(acrescimoDaForma(x))}%` : '', acao: () => ir(ehDinheiro(x) ? 'mesaTroco' : 'mesaReceber', { formaMesa: x, recebido: '' }) })),
+      { rot: 'Dividir, dar desconto ou tirar a taxa de serviço', acao: () => { ir('contaMesa'); setTimeout(() => ACOES.mesaFechar({ dataset: { id: p.id } }), 0); } }] }; },
+    mesaTroco: () => { const t = Mesas.simular(Mesas.fechamentoSimples(pedidoAtual(), P.ctx.formaMesa)).total; return { titulo: 'Quanto o cliente deu em dinheiro?', dica: `A conta é ${brl(t)}. Enter sem digitar: valor certo`, enter: x => {
+      const n = x.trim() ? numero(x) : 0;
+      if (Number.isNaN(n)) return 'Digite um valor. Ex.: 100';
+      if (n && n < t) return `É menos que ${brl(t)}. Para dividir o pagamento, volte com Esc.`;
+      ir('mesaReceber', { recebido: n ? String(n) : '' });
+    } }; },
+    mesaReceber: () => { const p = pedidoAtual(), fc = Mesas.fechamentoSimples(p, P.ctx.formaMesa, P.ctx.recebido), t = Mesas.simular(fc).total, troco = P.ctx.recebido ? arred(Number(P.ctx.recebido) - t) : 0; return {
+      titulo: `Receber ${brl(t)} em ${P.ctx.formaMesa} e fechar a mesa ${p.mesa}?`, dica: troco > 0 ? `Troco: ${brl(troco)}` : 'Enter confirma, Esc volta', padrao: 1, opcoes: [{ rot: 'Receber e fechar (Enter)', acao: () => {
+        if (Mesas.simular(fc).total !== t) return 'A conta mudou em outro computador. Confira o valor.';
+        const erro = Mesas.receber(fc); if (erro) return erro;
+        P = novo();
+      } }] }; },
 
     cliente: () => (rasc().tipo !== 'Delivery'
       ? { titulo: 'Nome ou telefone do cliente', dica: rasc().tipo === 'Balcão' ? 'Enter sem digitar: cliente do balcão, sem nome' : 'O nome que veio no aplicativo', sugestoes: sugestoesDeCliente, antes: foneIncompleto, enter: () => { const r = rasc(); if (r.tipo !== 'Balcão') return 'Digite o nome que veio no aplicativo.'; r.clienteId = ''; r.nomeAvulso = ''; ir('item'); } }
@@ -369,10 +426,11 @@
     } }),
 
     item: () => ({
-      titulo: 'Código ou nome do prato', dica: rasc().itens.length ? 'Enter sem digitar: vai para o pagamento' : '4 = um prato · 4/7 = meio a meio · 2*4 = duas unidades',
+      titulo: 'Código ou nome do prato', dica: rasc().itens.length ? (ehMesa(rasc()) ? `Enter sem digitar: lança na mesa ${rasc().mesa}` : 'Enter sem digitar: vai para o pagamento') : '4 = um prato · 4/7 = meio a meio · 2*4 = duas unidades',
       sugestoes: sugestoesDePrato,
       antes: (t, l) => { const c = lerCodigo(t); return c && c.codigos.length === 1 && l.length > 1 ? `Há ${l.length} com o número ${c.codigos[0]}. Escolha com as setas.` : ''; },
       enter: t => {
+        if (!t.trim() && ehMesa(rasc()) && rasc().itens.length) return ACOES.confirmarPedido() || '';
         if (!t.trim()) return rasc().itens.length ? ir('pagamento') : 'Coloque pelo menos um item.';
         const c = lerCodigo(t), faltam = c ? c.codigos.filter(n => !pratosDoCodigo(n).length) : [];
         if (faltam.length) return db.cardapio.some(codigoDe) ? `Não há prato com o código ${faltam.join(' e ')}.` : 'Os pratos ainda não têm código. Numere em Cardápio, ou digite o nome.';
@@ -490,6 +548,7 @@
   function conferir() {
     const rascunho = estado.rascunho || null;
     const sumiu = montando() && P.passo !== 'inicio' && (!rascunho || rascunho !== P.rasc);
+    if (NA_CONTA.includes(P.passo) && !(pedidoAtual() && pedidoAberto(pedidoAtual()))) { P = novo(); P.passo = 'mesa'; return true; } // fechada, juntada ou liberada
     const pedidoSumiu = ['pedido', 'entregador', 'finalizar'].includes(P.passo) && !(pedidoAtual() && pedidoAberto(pedidoAtual()));
     if (!sumiu && !pedidoSumiu) return false;
     const p = pedidoSumiu && pedidoAtual();
@@ -517,8 +576,8 @@
     conferir();
     atual = PASSOS[P.passo]();
     const r = montando() ? rasc() : null;
-    const trilha = r ? [r.editandoId ? 'Trocar pagamento' : r.tipo, r.editandoId ? '' : rotuloCanal(r.canal), r.clienteId ? nomeCliente(r.clienteId) : r.nomeAvulso || (P.ctx.novo && P.ctx.novo.nome)].filter(Boolean).join(' · ') : 'Caixa rápido';
-    const rodape = Object.keys(TECLAS).filter(k => k !== 'abrir' && (r || ['precos', 'desfazer'].includes(k)));
+    const trilha = r ? [r.editandoId ? 'Trocar pagamento' : ehMesa(r) ? `Mesa ${r.mesa}` : r.tipo, r.editandoId || ehMesa(r) ? '' : rotuloCanal(r.canal), r.clienteId ? nomeCliente(r.clienteId) : r.nomeAvulso || (P.ctx.novo && P.ctx.novo.nome)].filter(Boolean).join(' · ') : 'Caixa rápido';
+    const rodape = Object.keys(TECLAS).filter(k => k !== 'abrir' && (NA_CONTA.includes(P.passo) ? ['desfazer', 'tirar', 'conta'].includes(k) : r ? k !== 'conta' && !(ehMesa(r) && ['desconto', 'canal'].includes(k)) : ['precos', 'desfazer'].includes(k)));
     return `<div class="rapido">
       <div class="rapido-topo"><span>${esc(trilha)}</span>${window.navigator.onLine ? '' : '<small>Sem internet: vendendo normalmente</small>'}</div>
       <label class="rapido-titulo" for="rapidoEntrada">${esc(atual.titulo)}</label>
@@ -531,7 +590,7 @@
     </div>`;
   };
   function resumoHTML() {
-    if (['pedido', 'entregador', 'finalizar'].includes(P.passo)) return detalhePedido(pedidoAtual());
+    if (['pedido', 'entregador', 'finalizar', ...NA_CONTA].includes(P.passo)) return detalhePedido(pedidoAtual());
     const fechado = P.passo === 'caixa' && estado.selecionado && estado.selecionado.tipo === 'caixas' && buscarPor('caixas', estado.selecionado.id);
     if (fechado) return detalheCaixa(fechado); // acabou de fechar: a conferência
     if (!montando()) {
@@ -539,7 +598,7 @@
       return `<div class="detalhes-topo"><h2>Em andamento</h2></div><div class="lista-mini">${l.map(p => `<div class="item-mini"><span class="codigo-prato">${p.numero}</span><div class="info"><b>${esc(nomeDoPedido(p))}</b><small>${esc(p.tipo)} · ${esc(p.status)}</small></div><span class="val">${brl(p.total)}</span></div>`).join('') || '<p class="vazio">Nenhum pedido em andamento.</p>'}</div>`;
     }
     const r = rasc(), c = r.clienteId && buscarPor('clientes', r.clienteId), e = r.tipo === 'Delivery' ? enderecoTexto(r.endereco) : '';
-    return `<div class="detalhes-topo"><h2>Pedido</h2></div>
+    return `<div class="detalhes-topo"><h2>${ehMesa(r) ? 'Mesa ' + esc(r.mesa) : 'Pedido'}</h2></div>
       ${c || r.nomeAvulso ? `<div class="cliente-escolhido"><div><b>${esc(c ? c.nome : r.nomeAvulso)}</b>${esc([c && c.telefone, e, r.endereco && e && r.endereco.referencia].filter(Boolean).join(' · '))}${c && c.preferencias ? `<br><small>⚠ ${esc(c.preferencias)}</small>` : ''}</div></div>` : ''}
       <h3>Itens</h3><div class="lista-mini">${r.itens.map(i => `<div class="item-carrinho"><div class="linha1"><b>${num(i.qtd)}x ${esc(i.nome)}${detalheItemHTML(i)}</b><span class="val">${brl(i.preco * i.qtd)}</span></div>${i.obs ? `<small>obs.: ${esc(i.obs)}</small>` : ''}</div>`).join('') || '<p class="vazio" style="padding:14px">Nenhum item ainda.</p>'}</div>
       <div class="resumo-linhas">${totaisCarrinhoHTML(r)}</div>${r.obs ? `<p class="ajuda">Obs. do pedido: ${esc(r.obs)}</p>` : ''}${r.motivoAjuste ? `<p class="ajuda">Desconto: ${esc(r.motivoAjuste)}</p>` : ''}`;

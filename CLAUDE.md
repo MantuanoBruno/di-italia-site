@@ -126,7 +126,8 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
 - Telas: `#rapido`, `#pedidos` (quadro), `#novoPedido`, `#bairros` (taxas), `#acerto` (entregadores), `#relPedidos`.
 - **Caixa rápido** (`js/rapido.js`): o pedido todo pelo teclado, uma pergunta por vez (`PASSOS`), usando o mesmo rascunho e as mesmas
   regras do Novo pedido. F1 abre, F2/Esc volta; teclas trocáveis em `config.teclas`. Prato tem `codigoCurto` (4, 4/7, 2*4).
-- Dados: listas `pedidos`, `bairros` e `acertos` no `db`. Tipos: Balcão, Delivery, iFood e 99Food (Retirada é antigo).
+- **Mesas** (`js/mesas.js`, `#mesas`): a conta é um pedido tipo Mesa que recebe itens até fechar. Nunca mude `itens` direto: leia `docs/mesas.md`.
+- Dados: listas `pedidos`, `bairros` e `acertos` no `db`. Tipos: Balcão, Delivery, Mesa, iFood e 99Food (Retirada é antigo).
   Etapas: Em preparo → Pronto → Saiu para entrega → Entregue → Finalizado (ou Cancelado).
 - Numeração: `config.proximoNumero` recomeça em 1 a cada dia (`config.dataNumero`).
 - Ao **finalizar**, o pedido vira uma venda por forma de pagamento (e recebível, se for o caso).

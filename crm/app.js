@@ -70,6 +70,7 @@ const ICONES = {
   editar: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
   lixo: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
   ok: '<path d="m5 12 5 5 9-10"/>',
+  mesas: '<path d="M3 9h18M5 9l-1.5 11M19 9l1.5 11M8 9V5h8v4"/>',
   olho: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   olhoFechado: '<path d="M3 3l18 18M10.6 5.1A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4M6.6 6.6C3.8 8.4 2 12 2 12s3.6 7 10 7a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
   zap: '<path d="M4 20l1.4-4.2A8 8 0 1 1 8.6 19z"/>',
@@ -149,7 +150,8 @@ const classeOrigem = o => 'orig-' + semAcento(o).replace(/[^a-z0-9]/g, '');
 const siglaOrigem = o => ({ Maquininha: 'POS', iFood: 'iF', '99Food': '99' }[o] || String(o || '•').slice(0, 2));
 
 // Pedidos: tipos e situações. As 4 primeiras situações são as colunas do quadro.
-const TIPOS_PEDIDO = ['Balcão', 'Delivery', 'iFood', '99Food'];
+const TIPOS_PEDIDO = ['Balcão', 'Delivery', 'Mesa', 'iFood', '99Food'];
+const ehMesa = p => p.tipo === 'Mesa'; // a conta da mesa é um pedido que continua recebendo itens (js/mesas.js)
 const COLUNAS_PEDIDO = ['Em preparo', 'Pronto', 'Saiu para entrega', 'Entregue'];
 const STATUS_PEDIDO = [...COLUNAS_PEDIDO, 'Finalizado', 'Cancelado'];
 const clsStatusPedido = s => ({ 'Em preparo': 'atencao', Pronto: 'ok', 'Saiu para entrega': 'neutro', Entregue: 'ok', Finalizado: 'neutro', Cancelado: 'ruim' }[s] || 'neutro');
@@ -232,6 +234,7 @@ const canaisIniciais = () => CANAIS_INICIAIS.map(([nome, usos]) => ({ id: novoId
 const ehApp = t => t === 'iFood' || t === '99Food';
 function canaisDoTipo(t) {
   if (ehApp(t)) return [t];
+  if (t === 'Mesa') return ['Salão'];
   const l = naOrdem((db.canais || []).filter(c => c.ativo && (c.usos || []).includes(t)), CANAIS_INICIAIS.map(c => c[0])).map(c => c.nome);
   return l.length ? l : ['Presencial'];
 }
@@ -362,6 +365,8 @@ const CONFIG_PADRAO = {
   proximoNumero: 1,   // número do próximo pedido (volta a 1 todo dia, a não ser que a numeração seja contínua)
   dataNumero: '',
   numeracaoContinua: false,  // true = 1, 2, 3... sem voltar a 1 no dia seguinte
+  mesas: 20,                 // quantas mesas o salão tem (0 = o restaurante não usa mesas)
+  taxaServicoPct: 10,        // % de serviço sugerida na conta da mesa (o cliente pode recusar)
   mostrarCronometro: true,   // mostra há quanto tempo o pedido está no quadro
   confirmarFinalizar: false, // pergunta "tem certeza?" antes de finalizar um pedido
   caixinhaAtiva: false,      // campo "Caixinha (gorjeta)" no pedido
@@ -397,6 +402,7 @@ const CONFIG_PADRAO = {
   incentivoApps: false,
   incentivoTexto: 'Da próxima vez, peça direto com a gente pelo WhatsApp e ganhe 10% de desconto!',
   // Cancelamento e senha do gerente (PIN). Sem PIN cadastrado, nada é pedido.
+  motivosEstorno: ['Cliente desistiu', 'Lançado errado', 'Item em falta', 'Demora no preparo', 'Veio errado ou com problema'],
   motivosCancelamento: ['Cliente desistiu', 'Endereço fora da área de entrega', 'Item em falta', 'Pedido duplicado', 'Demora no preparo ou na entrega', 'Erro no pedido'],
   pinGerente: '',
   pinCancelar: true,       // pede o PIN para cancelar pedido ou desfazer finalização
@@ -585,6 +591,7 @@ const faturado = (ini, fim) => soma(db.vendas.filter(v => v.data >= ini && v.dat
 const horaDe = iso => (iso ? new Date(iso).toTimeString().slice(0, 5) : '');
 const minutosDesde = iso => Math.max(0, Math.floor((Date.now() - new Date(iso)) / 60000));
 const pedidoAberto = p => COLUNAS_PEDIDO.includes(p.status);
+const pedidoNoQuadro = p => pedidoAberto(p) && !ehMesa(p); // mesa aberta fica na tela Mesas
 // Pedido agendado: só entra no quadro quando chega a hora de começar a preparar (horário marcado − tempo de preparo/entrega).
 const minutosPreparo = p => Number(p.tipo === 'Balcão' ? db.config.tempoRetirada : db.config.tempoEntrega) || 0;
 const inicioPreparo = p => new Date(new Date(p.agendadoPara).getTime() - minutosPreparo(p) * 60000);
@@ -592,7 +599,7 @@ const inicioReal = p => (p.agendadoPara && p.horarios && p.horarios['Em preparo'
 const pedidoAguardando = p => !!p.agendadoPara && p.status === 'Em preparo' && Date.now() < inicioPreparo(p);
 const textoAgendado = iso => `${dataCurta(isoDe(new Date(iso)))} às ${horaDe(iso)}`;
 const pedidoAtrasado = p => pedidoAberto(p) && p.prometidoPara && Date.now() > new Date(p.prometidoPara);
-const nomeDoPedido = p => (p.clienteId ? nomeCliente(p.clienteId) : p.nomeAvulso || (p.tipo === 'Balcão' ? 'Cliente do balcão' : 'Cliente sem cadastro'));
+const nomeDoPedido = p => (ehMesa(p) ? nomeDaMesa(p) : p.clienteId ? nomeCliente(p.clienteId) : p.nomeAvulso || (p.tipo === 'Balcão' ? 'Cliente do balcão' : 'Cliente sem cadastro'));
 const formasDoPedido = p => (p.pagamentos || []).map(x => x.forma).join(' + ') || '—';
 const qtdItens = p => soma(p.itens || [], i => i.qtd);
 // Soma o pedido: itens + taxa de entrega + acréscimo − desconto. Nunca fica negativo.
@@ -608,7 +615,8 @@ function calcularTotais(p) {
   }
   // Cupom: no pedido sendo montado (sem número) o desconto é recalculado; no pedido salvo fica o valor gravado.
   if (!p.numero) p.descontoCupom = !p.cupomCodigo ? 0 : cupomMantido(p) && !cupomPorCodigo(p.cupomCodigo) ? arred(Math.min(p.subtotal, p.descontoCupomOriginal || 0)) : valorCupom(cupomPorCodigo(p.cupomCodigo), p.subtotal);
-  const semCash = Math.max(0, arred(p.subtotal + Number(p.taxaEntrega || 0) + Number(p.acrescimo || 0) - Number(p.desconto || 0) - Number(p.descontoCupom || 0)));
+  if (ehMesa(p)) p.taxaServico = p.semServico ? 0 : arred(Math.max(0, p.subtotal - Number(p.desconto || 0)) * Number(p.taxaServicoPct || 0) / 100);
+  const semCash = Math.max(0, arred(p.subtotal + Number(p.taxaEntrega || 0) + Number(p.taxaServico || 0) + Number(p.acrescimo || 0) - Number(p.desconto || 0) - Number(p.descontoCupom || 0)));
   // Cashback usado: no pedido sendo montado, usa o saldo do cliente (até o valor do pedido).
   if (!p.numero && 'forma' in p) p.cashbackUsado = p.usarCashback && p.clienteId && (db.config.cashbackAtivo || p.editandoId) ? arred(Math.min(saldoCashback(p.clienteId, p.editandoId).saldo, semCash)) : 0;
   const base = Math.max(0, arred(semCash - Number(p.cashbackUsado || 0)));
@@ -667,7 +675,7 @@ function proximoNumeroPedido() {
 }
 // Caminho de cada pedido no quadro. O balcão (e o app sem entregador nosso) pula "Saiu para entrega".
 const vaiComEntregador = p => p.tipo === 'Delivery' || !!p.entregadorId;
-const etapasDoPedido = p => STATUS_PEDIDO.filter(st => st !== 'Cancelado' && (st !== 'Saiu para entrega' || vaiComEntregador(p)));
+const etapasDoPedido = p => ehMesa(p) ? ['Em preparo', 'Finalizado'] : STATUS_PEDIDO.filter(st => st !== 'Cancelado' && (st !== 'Saiu para entrega' || vaiComEntregador(p)));
 function proximaEtapa(p) { const e = etapasDoPedido(p); const i = e.indexOf(p.status); return i >= 0 ? e[i + 1] || '' : ''; }
 function etapaAnterior(p) {
   if (p.status === 'Cancelado') return STATUS_PEDIDO.filter(st => st !== 'Cancelado' && p.horarios && p.horarios[st]).pop() || 'Em preparo';
@@ -678,6 +686,7 @@ const podeCancelar = p => p.status === 'Em preparo' || p.status === 'Pronto';
 
 // Formas de pagamento que cada tipo de pedido aceita (marcadas em "Aparece em" no cadastro da forma).
 function formasDoTipo(t) {
+  if (t === 'Mesa') t = 'Balcão'; // quem paga a mesa está no restaurante: as formas são as do balcão
   const l = formasAtivas().filter(x => (x.usos || []).includes(t)).map(x => x.nome);
   return l.length ? l : (nomesFormas().length ? nomesFormas() : ['Dinheiro']);
 }
@@ -1233,7 +1242,7 @@ const MENU = [
   ['Visão geral'],
   ['painel', 'Painel', 'painel'],
   ['Pedidos e entregas'],
-  ['pedidos', 'Pedidos', 'pedidos', () => db.pedidos.filter(pedidoAberto).length || ''],
+  ['pedidos', 'Pedidos', 'pedidos', () => db.pedidos.filter(pedidoNoQuadro).length || ''],
   ['bairros', 'Taxas de entrega', 'mapa'],
   ['acerto', 'Acerto de entregadores', 'moto'],
   ['canais', 'Canais de venda', 'mapa'],
@@ -1261,7 +1270,7 @@ function desenharMenu() {
     if (m.length === 1) return `<div class="grupo">${m[0]}</div>`;
     const [id, txt, icone, selo] = m;
     const n = selo ? selo() : '';
-    const ativo = estado.pagina === id || (estado.pagina === 'novoPedido' && id === 'pedidos') || (id === 'cardapio' && PAGINAS_CARDAPIO.some(x => x[0] === estado.pagina));
+    const ativo = estado.pagina === id || (estado.pagina === 'novoPedido' && id === (estado.rascunho && ehMesa(estado.rascunho) ? 'mesas' : 'pedidos')) || (id === 'cardapio' && PAGINAS_CARDAPIO.some(x => x[0] === estado.pagina));
     return `<button data-acao="ir" data-pagina="${id}" class="${ativo ? 'ativo' : ''}" ${ativo ? 'aria-current="page"' : ''}>${ico(icone)}<span>${txt}</span>${n ? `<span class="selo">${n}</span>` : ''}</button>`;
   }).join('');
 }
@@ -1874,14 +1883,14 @@ const PAGINAS = {
     const tipo = f('pedTipo', '');
     const entF = f('pedEnt', '');
     const doTipo = p => (!tipo || (tipo === 'Apps' ? (p.tipo === 'iFood' || p.tipo === '99Food') : p.tipo === tipo)) && (!entF || p.entregadorId === entF);
-    const todosAbertos = filtrarBusca('pedidos', db.pedidos.filter(p => pedidoAberto(p) && doTipo(p))).sort((a, b) => a.criadoEm.localeCompare(b.criadoEm));
+    const todosAbertos = filtrarBusca('pedidos', db.pedidos.filter(p => pedidoNoQuadro(p) && doTipo(p))).sort((a, b) => a.criadoEm.localeCompare(b.criadoEm));
     const agendados = todosAbertos.filter(pedidoAguardando).sort((a, b) => a.agendadoPara.localeCompare(b.agendadoPara));
     const abertos = todosAbertos.filter(p => !pedidoAguardando(p));
     const deHoje = db.pedidos.filter(p => p.data === h && p.status !== 'Cancelado');
     const atrasados = db.pedidos.filter(pedidoAtrasado);
     const colAtiva = f('pedColuna', 'Em preparo');
     const diaFim = f('pedDia', h);
-    const encerrados = filtrarBusca('pedidos', db.pedidos.filter(p => !pedidoAberto(p) && p.data === diaFim && doTipo(p))).sort((a, b) => b.numero - a.numero);
+    const encerrados = filtrarBusca('pedidos', db.pedidos.filter(p => !pedidoAberto(p) && !p.juntadaEm && p.data === diaFim && doTipo(p))).sort((a, b) => b.numero - a.numero);
     const sel = estado.selecionado && estado.selecionado.tipo === 'pedidos' ? estado.selecionado.id : '';
     const cartao = p => {
       const min = minutosDesde(p.agendadoPara ? p.horarios['Em preparo'] : p.criadoEm);
@@ -1909,13 +1918,13 @@ const PAGINAS = {
       <td><span class="tag ${clsStatusPedido(p.status)}">${p.status}</span>${p.status === 'Cancelado' && p.motivoCancelamento ? `<small>${esc(textoCancelamento(p))}</small>` : ''}</td></tr>`);
     return tituloPagina('Pedidos', 'Balcão, delivery e aplicativos. Clique num pedido para ver os detalhes.', PAGINAS.novoPedido ? `<button class="btn-pri" data-acao="ir" data-pagina="novoPedido">+ Novo pedido</button>` : '') + avisoCaixaHTML() +
       `<div class="kpis" style="margin-bottom:18px">
-        ${kpi('Em andamento', db.pedidos.filter(p => pedidoAberto(p) && !pedidoAguardando(p)).length, db.pedidos.some(pedidoAguardando) ? `+ ${db.pedidos.filter(pedidoAguardando).length} agendado(s)` : 'pedidos no quadro', 'destaque')}
+        ${kpi('Em andamento', db.pedidos.filter(p => pedidoNoQuadro(p) && !pedidoAguardando(p)).length, db.pedidos.some(pedidoAguardando) ? `+ ${db.pedidos.filter(pedidoAguardando).length} agendado(s)` : 'pedidos no quadro', 'destaque')}
         ${kpi('Atrasados', atrasados.length, atrasados.length ? 'passaram do horário previsto' : 'nenhum atraso', atrasados.length ? 'alerta' : '')}
-        ${kpi('Pedidos hoje', deHoje.length, `${db.pedidos.filter(p => p.data === h && p.status === 'Cancelado').length} cancelado(s)`)}
+        ${kpi('Pedidos hoje', deHoje.length, `${db.pedidos.filter(p => p.data === h && p.status === 'Cancelado' && !p.juntadaEm).length} cancelado(s)`)}
         ${kpi('Vendido hoje', brl(soma(deHoje, p => p.total)), deHoje.length ? 'ticket médio ' + brl(soma(deHoje, p => p.total) / deHoje.length) : '')}
       </div>
       <div class="filtros">
-        <div class="abas">${[['', 'Todos'], ['Delivery', 'Delivery'], ['Balcão', 'Balcão'], ['Apps', 'iFood e 99']].map(([k, t]) => `<button class="${tipo === k ? 'ativo' : ''}" data-acao="filtro" data-chave="pedTipo" data-valor="${k}">${t}</button>`).join('')}</div>
+        <div class="abas">${[['', 'Todos'], ['Delivery', 'Delivery'], ['Balcão', 'Balcão'], ...(Mesas.usa() ? [['Mesa', 'Mesas fechadas']] : []), ['Apps', 'iFood e 99']].map(([k, t]) => `<button class="${tipo === k ? 'ativo' : ''}" data-acao="filtro" data-chave="pedTipo" data-valor="${k}">${t}</button>`).join('')}</div>
         <label>Entregador <select data-filtro="pedEnt"><option value="">Todos</option>${entregadoresAtivos().map(x => `<option value="${x.id}" ${x.id === entF ? 'selected' : ''}>${esc(x.nome)}</option>`).join('')}</select></label>
  <label title="Já vem marcado nos novos pedidos de delivery">Entregador padrão <select data-config-sel="entregadorPadraoId"><option value="">Nenhum</option>${entregadoresAtivos().map(x => `<option value="${x.id}" ${x.id === entregadorPadrao() ? 'selected' : ''}>${esc(x.nome)}</option>`).join('')}</select></label>
         <label>Entrega em <input type="number" min="0" step="1" data-config="tempoEntrega" value="${db.config.tempoEntrega}" style="width:70px"> min</label>
@@ -1937,7 +1946,7 @@ const PAGINAS = {
     const chips = [['', 'Todos', '🍽'], ...nomesCategorias().filter(c => db.cardapio.some(p => p.categoria === c)).map(c => [c, c, emojiCat(c)])];
     const editando = r.editandoId && buscarPor('pedidos', r.editandoId);
     calcularTotais(r);
-    return tituloPagina(editando ? `Editar pedido nº ${editando.numero}` : 'Novo pedido', 'Clique nos pratos para colocar no pedido. O resumo fica à direita.', `<button class="btn-sec" data-acao="ir" data-pagina="pedidos">← Voltar ao quadro</button>`) + (editando ? '' : avisoCaixaHTML()) +
+    return tituloPagina(editando ? `Editar pedido nº ${editando.numero}` : ehMesa(r) ? `Lançar na mesa${r.mesa ? ' ' + esc(r.mesa) : ''}` : 'Novo pedido', 'Clique nos pratos para colocar no pedido. O resumo fica à direita.', ehMesa(r) ? '<button class="btn-sec" data-acao="ir" data-pagina="mesas">← Voltar às mesas</button>' : '<button class="btn-sec" data-acao="ir" data-pagina="pedidos">← Voltar ao quadro</button>') + (editando ? '' : avisoCaixaHTML()) +
       `<div class="chips">${chips.map(([k, t, e]) => `<button class="chip ${cat === k ? 'ativo' : ''}" data-acao="filtro" data-chave="npCat" data-valor="${esc(k)}"><b>${esc(e)}</b>${esc(t)}</button>`).join('')}</div>` +
       (lista.length ? `<div class="grade-add">${lista.map(p => {
         const noPedido = soma(r.itens.filter(i => i.pratoId === p.id), i => i.qtd);
@@ -1986,7 +1995,7 @@ const PAGINAS = {
     const de = f('relDe', iniMes), ate = f('relAte', h);
     const doMes = db.pedidos.filter(p => p.data >= de && p.data <= ate);
     const validos = doMes.filter(p => p.status !== 'Cancelado');
-    const cancelados = doMes.filter(p => p.status === 'Cancelado');
+    const cancelados = doMes.filter(p => p.status === 'Cancelado' && !p.juntadaEm); // conta juntada em outra mesa não é cancelamento
     const total = soma(validos, p => p.total);
     // Tempo de entrega: da criação até "Entregue", só delivery.
     const tempos = validos.filter(p => p.tipo === 'Delivery' && p.horarios && p.horarios.Entregue).map(p => (new Date(p.horarios.Entregue) - new Date(inicioReal(p))) / 60000).filter(m => m >= 0 && m < 600);
@@ -2033,7 +2042,7 @@ const PAGINAS = {
       ${de > ate ? '<p class="aviso-sem-pin">⚠ A data "De" está depois da data "Até". Troque as datas para ver os pedidos.</p>' : ''}
       <div class="kpis" style="margin-bottom:18px">
         ${kpi('Pedidos', validos.length, `${cancelados.length} cancelado(s) · ${comparar(validos.length, anteriores.length, rotAnt)}`, 'destaque')}
-        ${kpi('Vendido em pedidos', brl(total), comparar(total, totalAnt, rotAnt) + (soma(validos, p => p.caixinha) ? ` · inclui ${brl(soma(validos, p => p.caixinha))} de caixinha` : ''))}
+        ${kpi('Vendido em pedidos', brl(total), comparar(total, totalAnt, rotAnt) + (soma(validos, p => p.caixinha) ? ` · inclui ${brl(soma(validos, p => p.caixinha))} de caixinha` : '') + (soma(validos, p => p.taxaServico || 0) ? ` · inclui ${brl(soma(validos, p => p.taxaServico || 0))} de taxa de serviço` : ''))}
         ${kpi('Ticket médio', validos.length ? brl(total / validos.length) : '—', validos.length && anteriores.length ? comparar(total / validos.length, totalAnt / anteriores.length, rotAnt) : '')}
         ${kpi('Tempo médio do delivery', tempoMedio ? tempoMedio + ' min' : '—', tempos.length ? `do pedido até a entrega (${tempos.length} ${tempos.length === 1 ? 'entrega' : 'entregas'})` : 'sem entregas no período')}
       </div>
@@ -2192,6 +2201,13 @@ const PAGINAS = {
           <label class="check-linha"><input type="checkbox" data-config-check="aceitarAgendamento" ${c.aceitarAgendamento ? 'checked' : ''}> Aceitar pedidos agendados (dia e hora marcados)</label>
           <p style="margin:10px 0 0;color:var(--tinta-2);font-size:13px">Próximo número: <b>${c.numeracaoContinua || c.dataNumero === hoje() ? c.proximoNumero : 1}</b>.</p>
         </div>
+        <div class="caixa"><h3>Mesas</h3>
+          ${campo('mesas', 'Quantas mesas o salão tem', c.mesas, 'step="1"').replace('step="0.01" ', '')}
+          <p class="ajuda" style="margin:-6px 0 10px">0 = o restaurante não usa mesas.</p>
+          ${campo('taxaServicoPct', 'Taxa de serviço sugerida (%)', c.taxaServicoPct)}
+          <div class="campo"><label for="cfg-estornos">Motivos de estorno (um por linha)</label><textarea id="cfg-estornos" rows="4" data-config-lista="motivosEstorno">${esc((c.motivosEstorno || []).join('\n'))}</textarea></div>
+          <p class="ajuda" style="margin:0">A taxa vale para as mesas abertas daqui em diante. O cliente pode recusar: tire na conta da mesa. As formas de pagamento são as do Balcão.</p>
+        </div>
         <div class="caixa"><h3>🪙 Cashback</h3>
           <label class="check-linha" style="margin-top:0"><input type="checkbox" data-config-check="cashbackAtivo" ${c.cashbackAtivo ? 'checked' : ''}> Dar cashback aos clientes cadastrados</label>
           <div style="margin-top:8px">
@@ -2213,7 +2229,7 @@ const PAGINAS = {
             return `${trava ? `<p style="margin-top:0;font-size:13px;color:var(--tinta-2)">🔒 Protegido pela senha do gerente.</p><button class="btn-sec" data-acao="liberarPin">Desbloquear para alterar</button>`
               : `<div class="campo"><label for="cfg-pin">${temPin() ? 'Trocar a senha do gerente' : 'Criar senha do gerente'} (4 a 8 números)</label><input id="cfg-pin" type="password" inputmode="numeric" maxlength="8" autocomplete="new-password" data-config-texto="pinGerente" value="" placeholder="${temPin() ? 'Digite a nova senha' : 'Sem senha'}"></div>
                 ${temPin() ? '<button class="link" data-acao="removerPin">Remover a senha</button>' : '<p class="aviso-sem-pin">⚠ Sem senha: cancelamentos e descontos não pedem autorização.</p>'}`}
-            <label class="check-linha"><input type="checkbox" data-config-check="pinCancelar" ${c.pinCancelar ? 'checked' : ''} ${dis}> Pedir a senha para cancelar, reabrir pedido ou desfazer finalização</label>
+            <label class="check-linha"><input type="checkbox" data-config-check="pinCancelar" ${c.pinCancelar ? 'checked' : ''} ${dis}> Pedir a senha para cancelar, estornar item de mesa, reabrir ou desfazer finalização</label>
             <label class="check-linha"><input type="checkbox" data-config-check="pinDesconto" ${c.pinDesconto ? 'checked' : ''} ${dis}> Pedir a senha para desconto acima do limite livre</label>
             ${campo('descontoLivre', 'Desconto livre, sem senha (%)', c.descontoLivre, dis)}`;
           })()}
@@ -2368,6 +2384,7 @@ function detalheCliente(c) {
     <button class="btn-sec" style="width:100%;justify-content:center;margin-top:8px" data-acao="editar" data-tipo="clientes" data-id="${c.id}">Editar cliente</button>`;
 }
 function detalhePedido(p) {
+  if (ehMesa(p)) return Mesas.detalhe(p);
   const cli = p.clienteId ? buscarPor('clientes', p.clienteId) : null;
   const tel = cli ? cli.telefone : p.telefoneAvulso;
   const end = p.endereco || {};
@@ -2482,27 +2499,28 @@ const comandaDoSetor = (p, setor) => ({ html: comandaHTML(p, 'cozinha', setor), 
 function comandaHTML(p, via, setor = '') {
   const c = p.clienteId && buscarPor('clientes', p.clienteId), e = p.endereco || {};
   const L = (a, b = '') => `<div class="l"><span>${a}</span><span>${b}</span></div>`;
-  const cab = `<div class="c"><b>${esc(nomeLoja().toUpperCase())}</b><br>${via === 'cozinha' ? 'COMANDA · ' + esc((setor || 'PREPARO').toUpperCase()) : p.tipo === 'Delivery' ? 'VIA DO ENTREGADOR' : 'VIA DO CLIENTE'}</div>
-    <div class="grande">PEDIDO Nº ${p.numero}</div>
-    ${L(esc(p.tipo.toUpperCase()) + (p.canal && !ehApp(p.tipo) ? ' · ' + esc(p.canal) : ''), `${dataCurta(isoDe(new Date(p.criadoEm)))} ${horaDe(p.criadoEm)}`)}${p.agendadoPara ? L('<b>AGENDADO</b>', `<b>${textoAgendado(p.agendadoPara)}</b>`) : pedidoAberto(p) ? L('Previsto', horaDe(p.prometidoPara)) : ''}<hr>`;
+  const cab = `<div class="c"><b>${esc(nomeLoja().toUpperCase())}</b><br>${via === 'cozinha' ? 'COMANDA · ' + esc((setor || 'PREPARO').toUpperCase()) : p.tipo === 'Delivery' ? 'VIA DO ENTREGADOR' : ehMesa(p) ? (pedidoAberto(p) ? 'CONFERÊNCIA DA CONTA' : 'CONTA FECHADA') : 'VIA DO CLIENTE'}</div>
+    <div class="grande">${ehMesa(p) ? 'MESA ' + esc(String(p.mesa).toUpperCase()) : 'PEDIDO Nº ' + p.numero}</div>${p.avisoComanda ? `<div class="grande">${esc(p.avisoComanda)}</div>` : ''}
+    ${ehMesa(p) ? L('Conta nº ' + p.numero, `${dataCurta(hoje())} ${horaDe(new Date().toISOString())}`) + (via === 'cozinha' ? '' : L('Aberta às ' + horaDe(p.criadoEm), `${p.pessoas} pessoa(s)`)) + '<hr>' : `${L(esc(p.tipo.toUpperCase()) + (p.canal && !ehApp(p.tipo) ? ' · ' + esc(p.canal) : ''), `${dataCurta(isoDe(new Date(p.criadoEm)))} ${horaDe(p.criadoEm)}`)}${p.agendadoPara ? L('<b>AGENDADO</b>', `<b>${textoAgendado(p.agendadoPara)}</b>`) : pedidoAberto(p) ? L('Previsto', horaDe(p.prometidoPara)) : ''}<hr>`}`;
   if (via === 'cozinha') {
     const itens = (p.itens || []).filter(i => !setor || !db.config.imprimirPorSetor || setoresDoItem(i).includes(setor));
     const st = db.config.imprimirPorSetor ? setor : '';
     return cab + itens.map(i => `<div class="item"><b>${num(i.qtd)}x ${esc(i.nome)}</b>${detalheItemLinhas(i, st).map(l => `<br>&nbsp;&nbsp;${esc(l)}`).join('')}${i.obs ? `<br>&nbsp;&nbsp;» ${esc(i.obs)}` : ''}</div>`).join('') +
-      (p.obs ? `<hr><b>OBS:</b> ${esc(p.obs)}` : '') + `<hr><div class="c">${esc(nomeDoPedido(p))}</div>` +
+      (p.obs ? `<hr><b>OBS:</b> ${esc(p.obs)}` : '') + `<hr><div class="c">${esc(ehMesa(p) ? p.quem || '' : nomeDoPedido(p))}</div>` +
       (db.config.comandaEndCozinha && p.tipo === 'Delivery' ? `<div class="c">${esc(enderecoTexto(e))}</div>` : '');
   }
   const dinheiro = somaDinheiro(p.pagamentos);
   const precos = db.config.comandaPrecos !== false;
   return cab + `<b>${esc(nomeDoPedido(p))}</b>${db.config.comandaTelefone !== false ? `<br>${esc((c && c.telefone) || p.telefoneAvulso || '')}` : ''}` +
     (p.tipo === 'Delivery' ? `<br>${esc(enderecoTexto(e))}${e.referencia ? `<br>Ref.: ${esc(e.referencia)}` : ''}` : '') + '<hr>' +
-    (p.itens || []).map(i => L(`${num(i.qtd)}x ${esc(i.nome)}${i.obs ? ` (${esc(i.obs)})` : ''}`, precos ? brl(i.preco * i.qtd) : '') + detalheItemLinhas(i).map(l => `<div>&nbsp;&nbsp;${esc(l)}</div>`).join('')).join('') + '<hr>' +
+    (ehMesa(p) ? Mesas.itensAgrupados(p) : p.itens || []).map(i => L(`${num(i.qtd)}x ${esc(i.nome)}${i.obs ? ` (${esc(i.obs)})` : ''}`, precos ? brl(i.preco * i.qtd) : '') + detalheItemLinhas(i).map(l => `<div>&nbsp;&nbsp;${esc(l)}</div>`).join('')).join('') + '<hr>' +
     L('Itens', brl(p.subtotal)) + (Number(p.taxaEntrega) ? L('Entrega', brl(p.taxaEntrega)) : '') +
-    (Number(p.acrescimo) ? L('Acréscimo', brl(p.acrescimo)) : '') + (Number(p.desconto) ? L('Desconto', '- ' + brl(p.desconto)) : '') + (Number(p.descontoCupom) ? L('Cupom ' + esc(p.cupomCodigo), '- ' + brl(p.descontoCupom)) : '') + (Number(p.cashbackUsado) ? L('Cashback', '- ' + brl(p.cashbackUsado)) : '') +
+    (Number(p.taxaServico) ? L(`Serviço (${num(p.taxaServicoPct)}%, opcional)`, brl(p.taxaServico)) : '') + (Number(p.acrescimo) ? L('Acréscimo', brl(p.acrescimo)) : '') + (Number(p.desconto) ? L('Desconto', '- ' + brl(p.desconto)) : '') + (Number(p.descontoCupom) ? L('Cupom ' + esc(p.cupomCodigo), '- ' + brl(p.descontoCupom)) : '') + (Number(p.cashbackUsado) ? L('Cashback', '- ' + brl(p.cashbackUsado)) : '') +
     (Number(p.acrescimoForma) ? L('Acréscimo pagamento', brl(p.acrescimoForma)) : '') + (Number(p.caixinha) ? L('Caixinha', brl(p.caixinha)) : '') +
     `<div class="l grande"><span>TOTAL</span><span>${brl(p.total)}</span></div>` +
+    (ehMesa(p) && p.pessoas > 1 ? L(`Por pessoa (${p.pessoas})`, brl(p.total / p.pessoas)) : '') +
     (p.pagamentos || []).map(x => L(esc(x.forma), brl(x.valor))).join('') +
-    (Number(p.trocoPara) > dinheiro && dinheiro ? L('Troco para ' + brl(p.trocoPara), 'levar ' + brl(p.trocoPara - dinheiro)) : '') +
+    (Number(p.trocoPara) > dinheiro && dinheiro ? ehMesa(p) ? L('Recebido ' + brl(p.trocoPara), 'troco ' + brl(p.trocoPara - dinheiro)) : L('Troco para ' + brl(p.trocoPara), 'levar ' + brl(p.trocoPara - dinheiro)) : '') +
     (p.obs ? `<hr><b>OBS:</b> ${esc(p.obs)}` : '') + (p.entregadorId ? `<hr>Entregador: ${esc(nomePessoa(p.entregadorId))}` : '') +
     (db.config.rodapeComanda ? `<hr><div class="c">${esc(db.config.rodapeComanda)}</div>` : '') +
     (db.config.incentivoApps && ehApp(p.tipo) && db.config.incentivoTexto ? `<hr><div class="c incentivo"><b>${esc(db.config.incentivoTexto)}</b></div>` : '');
@@ -2600,6 +2618,7 @@ function mudarEtapa(p, nova) {
   if (voltando) { delete p.horarios[p.status]; if (p.status === 'Cancelado') { p.motivoCancelamento = ''; p.detalheCancelamento = ''; } } // apaga o horário da etapa desfeita
   else p.horarios[nova] = new Date().toISOString();
   p.status = nova;
+  if (ehMesa(p)) p.situacaoEm = new Date().toISOString();
   if (nova === 'Finalizado') finalizarPedido(p);
 }
 // Pedido finalizado vira lançamento no Faturamento (um por forma de pagamento).
@@ -2769,8 +2788,10 @@ function erroDoMontador(m) {
   return '';
 }
 
+const abasTipoPedido = r => [...TIPOS_NOVO_PEDIDO, ...(Mesas.usa() ? ['Mesa'] : [])].map(t => `<button class="${r.tipo === t ? 'ativo' : ''}" data-acao="tipoPedido" data-valor="${t}">${t}</button>`).join('');
 // O "carrinho" do Novo pedido, no painel da direita.
 function carrinhoHTML(r) {
+  if (ehMesa(r)) return Mesas.carrinho(r);
   calcularTotais(r);
   // Na edição, a forma já usada continua na lista mesmo se foi desativada depois.
   const formas = [...new Set([...formasDoTipo(r.tipo), ...(r.editandoId ? [r.forma, r.forma2].filter(Boolean) : [])])];
@@ -2778,7 +2799,7 @@ function carrinhoHTML(r) {
   const inp = (k, tipo = 'text', extra = '') => `<input type="${tipo}" data-rasc="${k}" value="${tipo === 'number' && !Number(r[k]) ? '' : esc(r[k] ?? '')}" ${extra.includes('placeholder') ? '' : `placeholder="${tipo === 'number' ? '0,00' : ''}"`} ${tipo === 'number' ? 'min="0" step="0.01" inputmode="decimal"' : ''} ${extra}>`;
   return `
     <div class="detalhes-topo"><h2>${r.editandoId ? 'Editando' : 'Pedido'}</h2>${r.itens.length || r.editandoId ? `<button class="link" data-acao="limparPedido">${r.editandoId ? 'descartar edição' : 'limpar'}</button>` : ''}</div>
-    ${r.editandoId ? '' : `<div class="abas abas-tipo">${TIPOS_NOVO_PEDIDO.map(t => `<button class="${r.tipo === t ? 'ativo' : ''}" data-acao="tipoPedido" data-valor="${t}">${t}</button>`).join('')}</div>`}
+    ${r.editandoId ? '' : `<div class="abas abas-tipo">${abasTipoPedido(r)}</div>`}
     <div class="carrinho">
       ${canaisCarrinhoHTML(r)}
       ${clienteDoCarrinhoHTML(r, campo, inp)}
@@ -2835,7 +2856,7 @@ function cashbackCarrinhoHTML(r) {
 }
 function clienteDoCarrinhoHTML(r, campo, inp) {
   const c = r.clienteId && buscarPor('clientes', r.clienteId);
-  let html = r.tipo === 'Balcão' ? '<h3>Cliente <small style="font-weight:400">(opcional: escolha um cadastrado para histórico e cashback)</small></h3>' : '<h3>Cliente</h3>';
+  let html = r.tipo === 'Balcão' || ehMesa(r) ? '<h3>Cliente <small style="font-weight:400">(opcional: escolha um cadastrado para histórico e cashback)</small></h3>' : '<h3>Cliente</h3>';
   if (c) {
     const n = db.pedidos.filter(p => p.clienteId === c.id && p.status !== 'Cancelado').length;
     html += `<div class="cliente-escolhido"><div><b>${esc(c.nome)}</b>${esc(c.telefone || 'sem telefone')} · ${n ? n + ' pedido(s) antes' : 'primeiro pedido'}${c.preferencias ? `<br><small>⚠ ${esc(c.preferencias)}</small>` : ''}</div><button class="link" data-acao="trocarCliente">trocar</button></div>`;
@@ -2906,6 +2927,7 @@ function totaisCarrinhoHTML(r) {
 // Confere o rascunho e transforma em pedido de verdade.
 function confirmarRascunho() {
   const r = rasc();
+  if (ehMesa(r)) return Mesas.lancar(r);
   calcularTotais(r);
   if (r.editandoId) {
     const original = buscarPor('pedidos', r.editandoId);
@@ -3303,6 +3325,8 @@ function aoMudarTipoRascunho(r) {
     if (c && !r.endereco.rua) escolherClienteRasc(r, c);
     aplicarBairro(r);
   } else r.taxaEntrega = 0;
+  // Desconto e pagamento da mesa são vistos só no fechamento da conta.
+  if (ehMesa(r)) Object.assign(r, { desconto: 0, acrescimo: 0, motivoAjuste: '', cupomCodigo: '', usarCashback: false, caixinha: 0, forma2: '', valor2: 0, trocoPara: 0, agendadoPara: '' });
 }
 function marcarRecebido(r, sim) {
   r.recebido = sim;
@@ -3428,6 +3452,7 @@ const ACOES = {
   avancarPedido: el => {
     const p = buscarPor('pedidos', el.dataset.id); if (!p) return;
     const prox = proximaEtapa(p); if (!prox) return;
+    if (ehMesa(p)) return ACOES.mesaFechar(el);
     const erro = antesDeAvancar(p, prox);
     if (erro) { estado.selecionado = { tipo: 'pedidos', id: p.id }; renderizar(); return avisar(erro, true); }
     const fazer = () => { mudarEtapa(p, prox); salvar(); renderizar(); avisar(`Pedido nº ${p.numero}: ${prox.toLowerCase()}.`); };
@@ -3441,6 +3466,7 @@ const ACOES = {
   voltarPedido: el => {
     const p = buscarPor('pedidos', el.dataset.id); if (!p) return;
     const ant = etapaAnterior(p); if (!ant) return;
+    if (ehMesa(p)) return Mesas.reabrir(p);
     const eCb = erroCashbackAoMexer(p); if (eCb) return avisar(eCb, true);
     if (p.status === 'Finalizado' && pedidoEmCaixaFechado(p)) return avisar(`O caixa em que o pedido nº ${p.numero} foi finalizado já foi fechado. Reabra esse caixa para desfazer.`, true);
     const fazer = () => { mudarEtapa(p, ant); salvar(); renderizar(); avisar(`Pedido nº ${p.numero} voltou para "${ant}".`); };
@@ -3468,6 +3494,7 @@ const ACOES = {
   },
   editarPedido: el => {
     const p = buscarPor('pedidos', el.dataset.id); if (!p || !pedidoAberto(p)) return;
+    if (ehMesa(p)) return ACOES.mesaLancar(el);
     estado.rascunho = rascunhoDoPedido(p);
     irPara('novoPedido');
   },
@@ -3575,7 +3602,7 @@ const ACOES = {
     const linhas = esperadoCaixa(cx), cego = !!db.config.fechamentoCego;
     const abertos = db.pedidos.filter(pedidoAberto).length;
     janelaPersonalizada('Fechar caixa',
-      (abertos ? `<p class="nota alerta" style="margin-bottom:12px">⚠ Há <b>${abertos} pedido(s)</b> no quadro ainda não finalizados. Eles entram no próximo caixa quando forem finalizados.</p>` : '') +
+      (abertos ? `<p class="nota alerta" style="margin-bottom:12px">⚠ Há <b>${abertos} pedido(s) ou mesa(s)</b> ainda não finalizados. Eles entram no próximo caixa quando forem finalizados.</p>` : '') +
       `<p style="margin:0 0 10px;font-size:13px;color:var(--tinta-2)">${cego ? 'Conte o que tem em cada forma e digite abaixo. O sistema mostra a diferença depois de fechar.' : 'Conte o que tem em cada forma e digite abaixo. O valor esperado aparece ao lado.'} No <b>${esc(nomeDinheiro())}</b>, conte a gaveta inteira, <b>com o troco inicial</b> (${brl(cx.trocoInicial)}).</p>
       <div class="grade-2">${linhas.map((l, i) => `<div class="campo"><label for="cont-${i}">${esc(l.forma)} <span class="obrig">*</span>${cego ? '' : ` <small style="font-weight:400">esperado ${brl(l.esperado)}</small>`}</label><input id="cont-${i}" type="number" min="0" step="0.01"></div>`).join('')}</div>
       <div class="grade-2">
@@ -3618,6 +3645,7 @@ const ACOES = {
   imprimirCaixa: el => { const cx = buscarPor('caixas', el.dataset.id); if (cx) imprimir([{ html: caixaHTML(cx), destino: '@caixa', titulo: 'Caixa de ' + dataBR(cx.data) }]); },
   imprimirPedido: el => {
     const p = buscarPor('pedidos', el.dataset.id); if (!p) return;
+    if (ehMesa(p) && el.dataset.via !== 'cozinha') Mesas.contaPedida(p);
     if (el.dataset.via === 'cozinha') imprimir(el.dataset.setor ? [comandaDoSetor(p, el.dataset.setor)] : comandasPreparo(p));
     else imprimir(Array(Math.min(3, Math.max(1, Number(db.config.comandaVias) || 1))).fill({ html: comandaHTML(p, el.dataset.via), destino: '@cliente', titulo: `Pedido ${p.numero} · Via do cliente` }));
   },
@@ -3785,6 +3813,8 @@ document.addEventListener('change', e => {
     else if (g === 'prazos' && (!Number.isInteger(v) || v > 365)) erro = 'O prazo deve ser um número inteiro de dias (0 a 365).';
     else if (g.startsWith('tempo') && (!Number.isInteger(v) || v > 600)) erro = 'Use um número inteiro de minutos (0 a 600).';
     else if (g === 'descontoLivre' && temPin() && !estado.pinLiberado) { renderizar(); return; }
+    else if (g === 'mesas' && (!Number.isInteger(v) || v > 500)) erro = 'Use um número inteiro de mesas (0 a 500).';
+    else if (g === 'taxaServicoPct' && v > 30) erro = 'A taxa de serviço deve ficar entre 0 e 30%.';
     else if (g === 'descontoLivre' && v > 100) erro = 'O desconto livre deve ficar entre 0 e 100%.';
     else if (g === 'comandaVias' && (!Number.isInteger(v) || v < 1 || v > 3)) erro = 'Use de 1 a 3 cópias.';
     else if (g === 'cashbackPct' && v > 50) erro = 'O cashback deve ficar entre 0 e 50%.';

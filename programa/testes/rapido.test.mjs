@@ -111,7 +111,7 @@ comPrograma('receber: troca o pagamento, escolhe o entregador e finaliza pelo n�
   const { tela, digitar, pergunta, aviso } = await preparar(banco, abrir);
   banco.gravar('clientes', 'cli1', { id: 'cli1', nome: 'Cliente da Nuvem', telefone: '21999990000' });
   await digitar('2', '999990000', 'Rua A', '1', '', '1', 'perto da praça', '20', '', '', '2', '');
-  await digitar('3', '77');
+  await digitar('4', '77');
   assert.match(await aviso(), /Nenhum pedido/);
   await tela.keyboard.press('Escape');
   const n = await tela.evaluate(() => db.pedidos.at(-1).numero);
@@ -131,7 +131,7 @@ comPrograma('receber: troca o pagamento, escolhe o entregador e finaliza pelo n�
 comPrograma('canal: no pedido à mão só aparecem os atendidos pela equipe; os automáticos ficam à parte', async ({ banco, abrir }) => {
   const { tela } = await preparar(banco, abrir, false);
   await tela.evaluate(() => irPara('novoPedido'));
-  assert.deepEqual(await tela.locator('.abas-tipo button').allInnerTexts(), ['Balcão', 'Delivery']);
+  assert.deepEqual(await tela.locator('.abas-tipo button').allInnerTexts(), ['Balcão', 'Delivery', 'Mesa']);
   await tela.click('.abas-tipo button:has-text("Delivery")');
   assert.deepEqual(await tela.locator('.campo .canais-botoes button').allInnerTexts(), ['Telefone', 'WhatsApp']);
   await tela.click('.canais-botoes button:has-text("WhatsApp")');
@@ -219,7 +219,7 @@ comPrograma('pedido mudado em outro computador não é recebido nem apagado por 
   const { tela, digitar, pergunta, aviso } = await preparar(banco, abrir);
   await digitar('1', 'Ana', '20', '', '', '2', '', '1', 'Bia', '20', '', '', '2', '');
   await esperar(() => tela.evaluate(() => db.pedidos.length === 2));
-  await digitar('3', '1');
+  await digitar('4', '1');
   await tela.evaluate(() => { mudarEtapa(db.pedidos[0], 'Finalizado'); salvar(); });
   await digitar('2');
   assert.match(await aviso(), /já está finalizado/);
@@ -243,11 +243,11 @@ comPrograma('continua o pedido da outra tela perguntando o que falta, e não o p
   await esperar(() => tela.evaluate(() => db.pedidos.length === 1));
   await tela.evaluate(() => { irPara('novoPedido'); mudarTipoRascunho(rasc(), 'Delivery'); colocarSimples(rasc(), db.cardapio.find(p => p.id === 'p20'), 1); renderizar(); });
   await tela.keyboard.press('F1');
-  await digitar('3', '1', '3', '1', '', '');       // troca o pagamento do pedido da Ana
+  await digitar('4', '1', '3', '1', '', '');       // troca o pagamento do pedido da Ana
   await esperar(async () => /Ana/.test(await pergunta()));
   assert.equal(await tela.evaluate(() => db.pedidos[0].pagamentos[0].forma), 'Dinheiro');
   await tela.keyboard.press('Escape');
-  await digitar('7');
+  await digitar('8');
   assert.equal(await pergunta(), 'Telefone do cliente');
   assert.equal(await tela.evaluate(() => rasc().itens.length), 1);
 });

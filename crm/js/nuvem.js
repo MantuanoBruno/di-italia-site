@@ -276,6 +276,33 @@ window.Nuvem = (function () {
     return '';
   }
 
+  // Conta de mesa: dois aparelhos podem lançar itens nela ao mesmo tempo. Em vez de valer um dos lados, junta os dois.
+  const ehContaDeMesa = (l, local) => l.tipo === 'pedidos' && !l.apagado && local && local.tipo === 'Mesa' && l.dados.tipo === 'Mesa';
+  function receberMesa(l) {
+    const { conta, sobra } = Mesas.juntarVersoes(db.pedidos.find(p => p.id === l.id), l.dados);
+    porNoDb(db, { ...l, dados: conta });
+    if (!sobra || db.pedidos.some(p => p.id === sobra.id)) return;
+    db.pedidos.push({ ...sobra, numero: proximoNumeroPedido() });
+    avisar(`A mesa ${sobra.mesa} foi fechada em outro computador, mas ainda havia itens novos: eles ficaram numa conta aberta.`, true);
+  }
+  // Antes de enviar uma conta que mudou aqui, busca como ela está na nuvem.
+  async function juntarMesasAntesDeEnviar() {
+    const ids = diferencas(db).filter(l => ehContaDeMesa(l, l.dados) && marcas.has(l._k)).map(l => l.id);
+    let juntou = false;
+    for (let i = 0; i < ids.length; i += 50) {
+      const { data, error, status: http } = await cliente().from('registros').select('id, dados')
+        .eq('empresa_id', empresaId).eq('tipo', 'pedidos').eq('apagado', false).in('id', ids.slice(i, i + 50)).abortSignal(prazo());
+      if (error) return tipoDeErro(error, http);
+      data.forEach(r => {
+        const l = { tipo: 'pedidos', ...r }, m = marcaDe(r.dados);
+        if (marcas.get('pedidos|' + r.id) === m || !ehContaDeMesa(l, db.pedidos.find(p => p.id === r.id))) return;
+        receberMesa(l); marcas.set('pedidos|' + r.id, m); juntou = true;
+      });
+    }
+    if (juntou) { guardar(); redesenhar(); }
+    return '';
+  }
+
   /* ---------- Depois de voltar para uma cópia de segurança ---------- */
   // Os dados deste computador estão "no passado". Enviar direto poderia desfazer na nuvem algo mais novo.
   // Compara com o que está lá: só vale o daqui se, na nuvem, o item continua como estava na época da cópia.
@@ -354,6 +381,8 @@ window.Nuvem = (function () {
     }
     falha = await darVezAoCardapioDaNuvem();
     if (falha === 'internet' || falha === 'servidor') return falha;
+    falha = await juntarMesasAntesDeEnviar();
+    if (falha === 'internet' || falha === 'servidor') return falha;
     // Um envio por lista: se uma lista falhar, as outras vão mesmo assim.
     const porTipo = {};
     diferencas(db).forEach(l => { (porTipo[l.tipo] = porTipo[l.tipo] || []).push(l); });
@@ -414,7 +443,7 @@ window.Nuvem = (function () {
     problema = '';
     // Enviamos algo enquanto a resposta vinha? Ela pode estar velha e desfaria a mudança: a próxima busca resolve.
     if (envios !== enviosAntes) { atualizarStatus(); return; }
-    let mudouAlgo = false;
+    let mudouAlgo = false, juntou = false;
     const d = db;
     data.forEach(l => {
       if (!ultimo || l.atualizado_em > ultimo) ultimo = l.atualizado_em;
@@ -423,6 +452,7 @@ window.Nuvem = (function () {
       if ((marcas.get(k) || null) === m) return; // já temos essa versão
       // Mudança local ainda não enviada? A deste aparelho vale (vai ser enviada em seguida).
       const local = l.tipo === 'config' ? d.config : (d[l.tipo] || []).find(x => String(x.id) === l.id);
+      if (ehContaDeMesa(l, local)) { receberMesa(l); marcas.set(k, m); mudouAlgo = juntou = true; return; }
       const marcaLocal = local ? marcaDe(local) : null;
       if (marcaLocal !== (marcas.get(k) || null)) {
         if (l.tipo === 'config' && !l.apagado) { juntarConfig(l.dados); mudouAlgo = true; }
@@ -436,6 +466,7 @@ window.Nuvem = (function () {
     guardar(mudouAlgo);
     atualizarStatus();
     if (mudouAlgo) redesenhar();
+    if (juntou) pendentes = diferencas(db).length; // a conta juntada pode ter itens que a nuvem ainda não tem
     if (pendentes) enviar(); // sobrou algo de quando a conexão estava ruim
   }
 
