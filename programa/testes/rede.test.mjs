@@ -49,7 +49,7 @@ async function novoCelular(erros = []) {
   pagina.setDefaultTimeout(15000);
   // A tela ignora toques nos primeiros instantes (toque repetido): os testes tocam no ritmo de uma pessoa.
   const tocar = pagina.click.bind(pagina);
-  pagina.click = async (...a) => { await pagina.waitForTimeout(400); return tocar(...a); };
+  pagina.click = async alvo => { await pagina.locator(alvo).first().waitFor(); await pagina.waitForTimeout(400); return tocar(alvo); };
   pagina.on('pageerror', e => erros.push(e.message));
   return pagina;
 }
