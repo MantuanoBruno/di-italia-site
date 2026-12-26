@@ -3,7 +3,7 @@
 // Uso: node testes/atualizacao.instalado.mjs <instalador atual> <pasta com a versão maior e o latest.yml>
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createReadStream, existsSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { BancoFalso, abrirPrograma, entrar, esperar, novaPasta } from './apoio.mjs';
@@ -18,9 +18,13 @@ const servidor = http.createServer((pedido, r) => {
 });
 await new Promise(pronto => servidor.listen(8765, '127.0.0.1', pronto));
 
-execFileSync(instalador, ['/S']);
-const pasta = path.join(process.env.LOCALAPPDATA, 'Programs', 'crm-restaurante'), exe = path.join(pasta, 'SistemaRestaurante.exe');
-await esperar(() => existsSync(exe), 60000);
+// Só para o usuário atual, como no computador do caixa (o usuário do GitHub é administrador). O instalador escolhe o nome da pasta.
+execFileSync(instalador, ['/S', '/currentuser']);
+const raiz = path.join(process.env.LOCALAPPDATA, 'Programs'), pastas = () => (existsSync(raiz) ? readdirSync(raiz) : []);
+const achar = () => pastas().map(p => path.join(raiz, p)).find(p => existsSync(path.join(p, 'SistemaRestaurante.exe')));
+await esperar(achar, 60000).catch(e => { throw new Error(`Não achei o programa instalado em ${raiz}: ${pastas().join(', ') || 'vazia'}. ${e.message}`); });
+const pasta = achar(), exe = path.join(pasta, 'SistemaRestaurante.exe');
+console.log('Instalado em', pasta);
 writeFileSync(path.join(pasta, 'resources', 'app-update.yml'), 'provider: generic\nurl: http://127.0.0.1:8765\nupdaterCacheDirName: crm-restaurante-updater\n');
 
 process.env.CRM_EXECUTAVEL = exe;
