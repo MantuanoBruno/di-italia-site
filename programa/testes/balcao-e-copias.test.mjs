@@ -116,6 +116,7 @@ comPrograma('quem entrou com PIN sem internet e saiu da equipe é bloqueado quan
   banco.pessoasComPin = [BETO];
   await a.mudarInternet(true);
   await esperar(async () => await operador(a.tela) === 'bloqueado');
+  await a.tela.waitForSelector('.balcao-pessoa');
   assert.deepEqual(await nomesNoPainel(a.tela), ['Beto']);
 });
 

@@ -62,7 +62,7 @@ comPrograma('impressora com problema: o papel fica guardado e sai depois, até e
   await escolher(a.tela, { '': { impressora: 'Cozinha POS-80', largura: 80 }, Bar: { impressora: 'Bar POS-58', largura: 58 }, '@caixa': { impressora: 'Sumiu', largura: 80 } });
   await a.tela.evaluate(() => imprimir(comandasPreparo(db.pedidos[0])));
   await a.tela.waitForSelector('#avisoImpressao:has-text("1 papel não saiu")');
-  assert.equal((await saida(a)).length, 1); // a cozinha saiu mesmo assim
+  await esperar(async () => (await saida(a)).length === 1); // a cozinha saiu mesmo assim (cada impressora tem a sua fila)
   // Impressora que não existe mais no Windows.
   await a.tela.evaluate(() => imprimir([{ html: 'x', destino: '@caixa', titulo: 'Caixa' }]));
   await a.tela.waitForSelector('#avisoImpressao:has-text("2 papéis não saíram")');
