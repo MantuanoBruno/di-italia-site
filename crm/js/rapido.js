@@ -1,0 +1,532 @@
+/* =====================================================================
+   rapido.js  ·  Tela "Caixa rápido" (#rapido): o caixa todo pelo teclado
+   ---------------------------------------------------------------------
+   A tela faz UMA pergunta por vez, sempre no mesmo campo, e o Enter avança. Cada pergunta é um "passo"
+   do objeto PASSOS. Um passo diz:
+     titulo, dica       o que perguntar
+     opcoes             lista numerada: a pessoa digita o número (ou clica)
+     sugestoes(texto)   lista que muda enquanto digita: setas escolhem, Enter usa a marcada
+     enter(texto)       o que fazer com o texto digitado
+   As ações devolvem um texto de erro, ou nada quando deu certo.
+
+   O pedido montado aqui é o mesmo rascunho do "Novo pedido" (rasc()), com as mesmas regras de preço,
+   taxa, cupom e desconto do app.js. Antes de cada passo guardamos uma "foto": é ela que F2 e Esc devolvem.
+   Carregado depois do app.js e do acessos.js.
+   ===================================================================== */
+(function () {
+  /* ---------- 1. Situação da tela ---------- */
+  const novo = () => ({ passo: 'inicio', ctx: {}, fotos: [], texto: '', marcada: 0, erro: '', rasc: null });
+  let P = novo();
+  const foto = () => structuredClone({ passo: P.passo, ctx: P.ctx, rasc: estado.rascunho || null });
+  // Passos que montam um pedido (os outros são menu, consulta e recebimento).
+  const FORA_DO_PEDIDO = ['inicio', 'caixa', 'receber', 'pedido', 'entregador', 'comecado'];
+  const montando = () => !FORA_DO_PEDIDO.includes(P.passo) && !(P.passo === 'preco' && FORA_DO_PEDIDO.includes((P.ctx.voltas || []).at(-1)));
+
+  function ir(passo, ctx) { P.passo = passo; if (ctx) P.ctx = { ...P.ctx, ...ctx }; }
+  // Executa uma ação: se der erro mostra e fica no lugar; se der certo, guarda a foto de antes para poder voltar.
+  function fazer(acao) {
+    const antes = foto(), tela = P;
+    const erro = acao();
+    if (P !== tela) return desenhar(); // o pedido terminou: a tela recomeçou
+    P.erro = erro || '';
+    if (!erro) { P.fotos.push(antes); P.texto = ''; P.marcada = 0; }
+    P.rasc = estado.rascunho || null;
+    desenhar();
+  }
+  function voltar() {
+    const f = P.fotos.pop();
+    if (!f) { if (P.passo !== 'inicio') P = novo(); return desenhar(); }
+    estado.rascunho = f.rasc;
+    Object.assign(P, { passo: f.passo, ctx: f.ctx, rasc: f.rasc, texto: '', marcada: 0, erro: '' });
+    desenhar();
+  }
+  const desenhar = () => { if (estado.pagina === 'rapido') renderizar(); };
+  const numero = t => { const s = String(t).trim().replace(/^R\$\s*/i, ''); return /^\d{1,3}(\.\d{3})+(,\d{1,2})?$|^\d+([.,]\d{1,2})?$/.test(s) ? arred(Number(/,/.test(s) || /^\d{1,3}(\.\d{3})+$/.test(s) ? s.replace(/\./g, '').replace(',', '.') : s)) : NaN; };
+  const digitos = t => String(t || '').replace(/\D/g, '');
+
+  /* ---------- 2. Teclas de atalho (cada restaurante pode trocar) ---------- */
+  const TECLAS = {
+    abrir: ['F1', 'Abrir o Caixa rápido'], desfazer: ['F2', 'Desfazer'], desconto: ['F3', 'Desconto'], tirar: ['F4', 'Tirar item'],
+    precos: ['F5', 'Preços'], canal: ['F6', 'Trocar canal'], obs: ['F8', 'Observação do item'], obsPedido: ['F10', 'Observação do pedido']
+  };
+  const TECLAS_LIVRES = ['F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10'];
+  const teclaDe = k => (db.config.teclas || {})[k] || TECLAS[k][0];
+  // Passo aberto por um atalho no meio do caminho: guarda onde estava para voltar.
+  const desvio = passo => { ir(passo, { voltas: [...(P.ctx.voltas || []), P.passo] }); };
+  const retornar = () => { ir((P.ctx.voltas || []).pop() || 'item'); };
+  const ATALHOS = {
+    desfazer: voltar,
+    precos: () => { if (P.passo !== 'preco') fazer(() => desvio('preco')); },
+    desconto: () => montando() && fazer(() => (rasc().itens.length ? desvio('desconto') : 'Coloque um item antes do desconto.')),
+    tirar: () => montando() && fazer(() => (rasc().itens.length ? desvio('tirar') : 'O pedido ainda não tem itens.')),
+    obs: () => montando() && fazer(() => (P.ctx.m || rasc().itens.length ? desvio('obs') : 'Coloque um item antes da observação.')),
+    obsPedido: () => montando() && fazer(() => desvio('obsPedido')),
+    canal: () => montando() && fazer(() => {
+      const r = rasc(), l = canaisManuais(r.tipo);
+      if (l.length < 2) return 'Só há um canal para este tipo de pedido.';
+      r.canal = l[(l.indexOf(r.canal) + 1) % l.length]; r.canalEscolhido = true;
+    })
+  };
+
+  /* ---------- 3. Começo, cliente e endereço ---------- */
+  function comecar(tipo) {
+    if (precisaAbrirCaixa()) { P.aoAbrirCaixa = tipo; setTimeout(() => ACOES.abrirCaixa(), 0); return 'O caixa está fechado. Abra o caixa para começar.'; }
+    if (rasc().itens.length || rasc().editandoId) return ir('comecado', { tipo });
+    pedidoNovo(tipo);
+  }
+  function pedidoNovo(tipo) { estado.rascunho = novoRascunho(tipo); P.ctx = {}; ir('cliente'); }
+
+  // Telefone digitado sem DDD: usa o DDD da maioria dos clientes.
+  function completarTelefone(d) {
+    if (d.length !== 8 && d.length !== 9) return d;
+    const n = {};
+    db.clientes.forEach(c => { const t = digitos(c.telefone); if (t.length === 10 || t.length === 11) n[t.slice(0, 2)] = (n[t.slice(0, 2)] || 0) + 1; });
+    const ddd = Object.keys(n).sort((a, b) => n[b] - n[a])[0];
+    return ddd ? ddd + d : d;
+  }
+  const foneBonito = d => (d.length === 10 || d.length === 11 ? `(${d.slice(0, 2)}) ${d.slice(2, -4)}-${d.slice(-4)}` : d);
+
+  function sugestoesDeCliente(texto) {
+    const t = semAcento(texto).trim(), dig = digitos(texto), ehFone = dig.length >= 3 && /^[\d\s()+.-]+$/.test(texto), balcao = rasc().tipo === 'Balcão';
+    if (!t) return [];
+    const achados = (ehFone ? db.clientes.filter(c => digitos(c.telefone).includes(dig)) : t.length >= 2 ? db.clientes.filter(c => semAcento(c.nome).includes(t)) : [])
+      .sort((a, b) => (ehFone ? digitos(b.telefone).endsWith(dig) - digitos(a.telefone).endsWith(dig) : semAcento(b.nome).startsWith(t) - semAcento(a.nome).startsWith(t)) || a.nome.localeCompare(b.nome)).slice(0, 7)
+      .map(c => ({ rot: c.nome, sub: [c.telefone, enderecoTexto(c)].filter(Boolean).join(' · '), acao: () => escolherCliente(c) }));
+    const fone = completarTelefone(dig), nome = texto.trim().replace(/\s+/g, ' ');
+    const cadastrar = ehFone
+      ? { rot: `Cliente novo: ${foneBonito(fone)}`, sub: 'pede o nome' + (balcao ? '' : ' e o endereço'), acao: () => (fone.length < 10 || fone.length > 13 ? 'Digite o telefone completo, com DDD.' : db.clientes.some(c => digitos(c.telefone) === fone) ? 'Já existe um cliente com esse telefone.' : ir('nome', { novo: { telefone: foneBonito(fone) } })) }
+      : { rot: `Cliente novo: ${nome}`, sub: balcao ? 'cadastra só o nome' : 'pede o telefone e o endereço', acao: () => (balcao ? criarCliente({ nome }) : ir('telefone', { novo: { nome } })) };
+    // No balcão, o mais comum é só um nome para chamar.
+    if (balcao && !ehFone) return [{ rot: `Chamar por "${nome}"`, sub: 'sem cadastrar', acao: () => { rasc().clienteId = ''; rasc().nomeAvulso = nome; ir('item'); } }, ...achados];
+    return [...achados, cadastrar];
+  }
+  // Pedaço de telefone que serve para vários clientes: não escolhe sozinho, para não mandar a pizza para a casa errada.
+  const foneIncompleto = (t, l) => { const n = l.length - 1; return /^[\d\s()+.-]+$/.test(t) && digitos(t).length < 8 && n > 1 ? `${n} clientes têm esse número. Continue digitando ou use as setas.` : ''; };
+  function escolherCliente(c) {
+    const r = rasc();
+    escolherClienteRasc(r, c);
+    P.ctx.novo = null;
+    if (r.tipo !== 'Delivery') return ir('item');
+    ir(enderecosDoCliente(c).length ? 'endereco' : 'rua');
+  }
+  function criarCliente(d) {
+    const c = { nome: '', telefone: '', email: '', rua: '', numeroCasa: '', complemento: '', bairroId: '', referencia: '', outrosEnderecos: [], aniversario: '', origem: '', preferencias: '', ...d };
+    const erro = ENT.clientes.validar(c, null);
+    if (erro) return erro;
+    const cliente = { id: novoId(), criadoEm: new Date().toISOString(), ...c };
+    db.clientes.push(cliente); salvar();
+    escolherClienteRasc(rasc(), cliente);
+    P.ctx.novo = null;
+    ir('item');
+  }
+  // Taxa por distância: a km já usada para esse mesmo endereço.
+  function distanciaAnterior(e) {
+    const p = db.pedidos.findLast(x => x.clienteId === rasc().clienteId && x.endereco && Number(x.distanciaKm) > 0 && chaveEnd(x.endereco) === chaveEnd(e));
+    return p ? Number(p.distanciaKm) : 0;
+  }
+  // Endereço completo: cliente novo é cadastrado agora; do antigo, o endereço vai junto com o pedido.
+  function fimDoEndereco() {
+    const r = rasc();
+    aplicarBairro(r);
+    if (porDistancia() && !(Number(r.distanciaKm) > 0)) return ir('km');
+    if (P.ctx.novo) { const { distanciaKm } = r, erro = criarCliente({ ...P.ctx.novo, ...r.endereco }); r.distanciaKm = distanciaKm; aplicarBairro(r); return erro; }
+    ir('item');
+  }
+  const campoEndereco = (k, titulo, proximo, obrigatorio, dica) => ({
+    titulo, dica: dica || (obrigatorio ? '' : 'Enter pula'),
+    enter: t => { if (obrigatorio && !t.trim()) return 'Preencha para continuar.'; if (t.trim()) rasc().endereco[k] = t.trim(); return typeof proximo === 'string' ? ir(proximo) : proximo(); }
+  });
+
+  /* ---------- 4. Itens ---------- */
+  // "4" = prato 4 · "4/7" = meio a meio · "2*4" = duas unidades do 4
+  function lerCodigo(texto) {
+    const m = /^(?:(\d{1,3})\s*[x*]\s*)?(\d+(?:\s*\/\s*\d+)*)$/i.exec(texto.trim());
+    return m && { qtd: m[1] ? Number(m[1]) : 0, codigos: m[2].split('/').map(n => Number(n)) };
+  }
+  const pratosDoCodigo = n => db.cardapio.filter(p => codigoDe(p) === n);
+  const precoTexto = p => (tamanhosDe(p).length ? tamanhosDe(p).map(t => `${t.nome} ${brl(t.preco)}`).join(' · ') : brl(p.preco));
+  const linhaPrato = (p, acao, extra = '') => ({ codigo: codigoDe(p) || '', rot: p.nome + extra, sub: p.disponivel ? precoTexto(p) : 'Esgotado', acao: acao || (() => comecarItem([p])) });
+  const acharPratos = texto => {
+    const t = semAcento(texto).trim();
+    return db.cardapio.filter(p => semAcento(p.nome).includes(t)).sort((a, b) => b.disponivel - a.disponivel || semAcento(b.nome).startsWith(t) - semAcento(a.nome).startsWith(t) || a.nome.localeCompare(b.nome)).slice(0, 9);
+  };
+  function sugestoesDePrato(texto) {
+    if (!texto.trim()) return [];
+    const c = lerCodigo(texto);
+    if (!c) return /^[\d\s/*x]+$/i.test(texto) ? [] : acharPratos(texto).map(p => linhaPrato(p));
+    if (c.codigos.length === 1) return pratosDoCodigo(c.codigos[0]).map(p => linhaPrato(p, () => comecarItem([p], c.qtd), c.qtd ? ` (${c.qtd} unidades)` : ''));
+    const sabores = c.codigos.map(n => pratosDoCodigo(n)[0]);
+    if (sabores.some(x => !x)) return [];
+    return [{ codigo: c.codigos.join('/'), rot: sabores.map(p => `${fracao(sabores.length)} ${p.nome}`).join(' + '), sub: c.qtd ? `${c.qtd} unidades` : '', acao: () => comecarItem(sabores, c.qtd) }];
+  }
+  const tamanhosPossiveis = sabores => tamanhosDe(sabores[0]).filter(t => (Number(t.sabores) || 1) >= sabores.length && sabores.every(s => tamanhoDe(s, t.nome)));
+  function comecarItem(sabores, qtd = 0) {
+    const p = sabores[0], fora = sabores.find(s => !s.disponivel);
+    if (fora) return `${fora.nome} está esgotado.`;
+    if (sabores.length > 1) {
+      if (new Set(sabores.map(s => s.id)).size < sabores.length) return 'Os sabores são iguais. Digite só um código.';
+      if (sabores.some(s => s.categoria !== p.categoria || ehCombo(s))) return 'Só dá para dividir pratos da mesma categoria.';
+      if (!tamanhosPossiveis(sabores).length) return `Nenhum tamanho aceita ${sabores.length} sabores com esses pratos.`;
+    }
+    P.ctx.m = { p, tam: '', sabores: sabores.map(s => s.id), etapas: {}, ops: {}, qtd: qtd || 1, obs: '' };
+    P.ctx.qtdPronta = !!qtd; P.ctx.escolha = 0;
+    return seguirItem();
+  }
+  // Escolhas do prato, uma por vez: etapas do combo e depois os grupos de complementos.
+  function escolhasDoPrato(p) {
+    return [...(ehCombo(p) ? (p.etapas || []).map((e, i) => ({ nome: e.nome, min: Number(e.min), max: Number(e.max), itens: opcoesDaEtapa(e).map(x => ({ rot: x.nome, valor: x.id })), gravar: (m, v) => { m.etapas[i] = v; } })) : []),
+      ...gruposDe(p).map(g => ({ nome: g.nome, min: Number(g.min), max: Number(g.max), itens: (g.opcoes || []).map(o => ({ rot: o.nome, sub: Number(o.preco) ? '+ ' + brl(o.preco) : '', valor: o.nome })), gravar: (m, v) => { m.ops[g.id] = v; } }))];
+  }
+  // Vai para a próxima pergunta que falta deste item; sem nenhuma, coloca no pedido.
+  function seguirItem() {
+    const { m } = P.ctx, tams = tamanhosPossiveis(m.sabores.map(id => buscarPor('cardapio', id)));
+    if (tams.length && !m.tam) { if (tams.length > 1) return ir('tamanho'); m.tam = tams[0].nome; }
+    if (P.ctx.escolha < escolhasDoPrato(m.p).length) return ir('escolha');
+    if (!P.ctx.qtdPronta) return ir('qtd');
+    return colocarItem();
+  }
+  function colocarItem() {
+    const { m } = P.ctx, r = rasc();
+    if (precisaMontar(m.p)) { const { erro, item } = itemMontado(m); if (erro) return erro; r.itens.push(item); }
+    else colocarSimples(r, m.p, m.qtd, m.obs.trim());
+    P.ctx.m = null;
+    calcularTotais(r);
+    ir('item');
+  }
+
+  /* ---------- 5. Pagamento e fim do pedido ---------- */
+  const totalDo = r => calcularTotais(r).total;
+  function escolherForma(forma) {
+    const r = rasc();
+    Object.assign(r, { forma, forma2: '', valor2: 0, trocoPara: 0 });
+    ir(ehDinheiro(forma) && totalDo(r) > 0 ? 'troco' : 'confirmar');
+  }
+  const emDinheiro = r => { const t = totalDo(r); return ehDinheiro(r.forma) ? arred(t - (r.forma2 ? Number(r.valor2) : 0)) : ehDinheiro(r.forma2) ? Number(r.valor2) : 0; };
+  const pagamentoTexto = r => (r.forma2 ? `${r.forma} ${brl(r.total - r.valor2)} + ${r.forma2} ${brl(r.valor2)}` : r.forma) + (Number(r.trocoPara) ? ` · troco para ${brl(r.trocoPara)}` : '');
+  function opcoesDePagamento() {
+    const r = rasc(), formas = [...new Set([...formasDoTipo(r.tipo), ...(r.editandoId ? [r.forma] : [])])];
+    const l = formas.map(x => ({ rot: x, sub: acrescimoDaForma(x) ? `acréscimo de ${num(acrescimoDaForma(x))}%` : '', acao: () => escolherForma(x) }));
+    if (formas.length > 1) l.push({ rot: 'Dividir em duas formas', acao: () => ir('forma1') });
+    const saldo = r.clienteId && (db.config.cashbackAtivo || r.usarCashback) ? saldoCashback(r.clienteId, r.editandoId).saldo : 0;
+    if (saldo > 0) l.push({ rot: r.usarCashback ? 'Não usar o cashback' : 'Usar o cashback', sub: `saldo ${brl(saldo)}`, acao: () => { r.usarCashback = !r.usarCashback; } });
+    if (r.cupomCodigo) l.push({ rot: `Tirar o cupom ${r.cupomCodigo}`, acao: () => { r.cupomCodigo = ''; } });
+    else if ((db.cupons || []).some(c => c.ativo)) l.push({ rot: 'Cupom de desconto', acao: () => ir('cupom') });
+    return l;
+  }
+
+  /* ---------- 6. Receber e avançar pedidos ---------- */
+  const abertos = () => db.pedidos.filter(pedidoAberto).sort((a, b) => b.criadoEm.localeCompare(a.criadoEm));
+  const linhaPedido = p => ({ codigo: p.numero, rot: nomeDoPedido(p), sub: `${p.tipo} · ${p.status} · ${brl(p.total)} · ${formasDoPedido(p)}`, acao: () => { ir('pedido', { pedidoId: p.id }); } });
+  const pedidoAtual = () => buscarPor('pedidos', P.ctx.pedidoId);
+  function avancar(p, destino) {
+    if (destino === 'Finalizado' && pedidoAguardando(p)) return 'Este pedido é agendado e ainda não começou. Avance a etapa antes de receber.';
+    if (p.tipo === 'Delivery' && !p.entregadorId && ['Saiu para entrega', 'Entregue', 'Finalizado'].includes(destino)) return ir('entregador', { destino });
+    const erro = antesDeAvancar(p, destino);
+    if (erro) { if (precisaAbrirCaixa()) setTimeout(() => ACOES.abrirCaixa(), 0); return erro; }
+    if (pedidoAguardando(p)) { ACOES.avancarPedido({ dataset: { id: p.id } }); return; }
+    mudarEtapa(p, destino); salvar();
+    avisar(`Pedido nº ${p.numero}: ${destino.toLowerCase()}.`);
+    // Etapa mudada não volta com F2 (para isso há "Voltar" no quadro de pedidos).
+    P = novo();
+    if (destino !== 'Finalizado') P.ctx = { pedidoId: p.id };
+    P.passo = destino === 'Finalizado' ? (abertos().length ? 'receber' : 'inicio') : 'pedido';
+  }
+
+  /* ---------- 7. Os passos ---------- */
+  const PASSOS = {
+    inicio: () => ({
+      titulo: 'O que vamos fazer?', dica: 'Digite o número e Enter',
+      opcoes: [
+        { rot: 'Balcão', acao: () => comecar('Balcão') },
+        { rot: 'Delivery', acao: () => comecar('Delivery') },
+        { rot: 'Receber ou avançar um pedido', sub: `${abertos().length} em andamento`, acao: () => ir('receber') },
+        ...(paginaPermitida('caixa') ? [{ rot: 'Caixa do dia', sub: caixaAberto() ? 'aberto' : 'fechado', acao: () => ir('caixa') }] : []),
+        { rot: 'Consultar preços', acao: () => desvio('preco') },
+        { rot: 'Quadro de pedidos', acao: () => { setTimeout(() => irPara('pedidos'), 0); } },
+        ...(estado.rascunho && estado.rascunho.itens.length ? [{ rot: 'Continuar o pedido começado', sub: `${num(qtdItens(estado.rascunho))} item(ns)`, acao: () => ir('item') }] : [])
+      ]
+    }),
+    comecado: () => ({
+      titulo: `Há um pedido começado, com ${num(qtdItens(rasc()))} item(ns)`,
+      opcoes: [{ rot: 'Continuar esse pedido', acao: () => ir('item') }, { rot: `Apagar e começar outro (${P.ctx.tipo})`, acao: () => pedidoNovo(P.ctx.tipo) }]
+    }),
+    caixa: () => {
+      const cx = caixaAberto(), janelaDe = (acao, dados = {}) => () => { setTimeout(() => ACOES[acao]({ dataset: dados }), 0); };
+      return { titulo: cx ? 'Caixa do dia (aberto)' : 'O caixa está fechado', opcoes: [
+        ...(cx ? [{ rot: 'Sangria (retirar dinheiro)', acao: janelaDe('movCaixa', { tipo: 'Sangria' }) }, { rot: 'Reforço (colocar troco)', acao: janelaDe('movCaixa', { tipo: 'Reforço' }) },
+          { rot: 'Imprimir parcial', acao: janelaDe('imprimirCaixa', { id: cx.id }) }, { rot: 'Fechar o caixa', acao: janelaDe('fecharCaixa') }] : [{ rot: 'Abrir o caixa', acao: janelaDe('abrirCaixa') }]),
+        { rot: 'Ver a tela do caixa', acao: () => { setTimeout(() => irPara('caixa'), 0); } }] };
+    },
+
+    cliente: () => (rasc().tipo === 'Balcão'
+      ? { titulo: 'Nome ou telefone do cliente', dica: 'Enter sem digitar: cliente do balcão, sem nome', sugestoes: sugestoesDeCliente, antes: foneIncompleto, enter: () => { const r = rasc(); r.clienteId = ''; r.nomeAvulso = ''; ir('item'); } }
+      : { titulo: 'Telefone do cliente', dica: 'Ou parte do nome', sugestoes: sugestoesDeCliente, antes: foneIncompleto, enter: () => 'O delivery precisa do cliente. Digite o telefone ou o nome.' }),
+    nome: () => ({ titulo: 'Nome do cliente novo', dica: P.ctx.novo.telefone, enter: t => {
+      if (!t.trim()) return 'Digite o nome.';
+      P.ctx.novo.nome = t.trim().replace(/\s+/g, ' ');
+      return rasc().tipo === 'Delivery' ? comecarEndereco() : criarCliente(P.ctx.novo);
+    } }),
+    telefone: () => ({ titulo: `Telefone de ${P.ctx.novo.nome}`, dica: 'Enter sem digitar: sem telefone', enter: t => {
+      const d = completarTelefone(digitos(t));
+      if (t.trim() && (d.length < 10 || d.length > 13)) return 'Digite o telefone completo, com DDD.';
+      const dono = d && db.clientes.find(c => digitos(c.telefone) === d);
+      if (dono) return `Esse telefone já é de ${dono.nome}.`;
+      P.ctx.novo.telefone = foneBonito(d);
+      comecarEndereco();
+    } }),
+    endereco: () => {
+      const l = enderecosDoCliente(buscarPor('clientes', rasc().clienteId));
+      return { titulo: 'Entregar onde?', dica: 'Enter: o primeiro', padrao: 1, opcoes: [
+        ...l.map(x => ({ rot: enderecoTexto(x), sub: [x.apelido, x.referencia].filter(Boolean).join(' · '), acao: () => { rasc().endereco = Object.fromEntries(CAMPOS_END.map(k => [k, x[k] || ''])); rasc().distanciaKm = distanciaAnterior(x); return x.bairroId || porDistancia() ? fimDoEndereco() : ir('bairro'); } })),
+        { rot: 'Outro endereço', acao: () => comecarEndereco() }] };
+    },
+    rua: () => campoEndereco('rua', 'Rua da entrega', 'numero', true),
+    numero: () => campoEndereco('numeroCasa', 'Número', 'complemento', false, 'Enter pula (sem número)'),
+    complemento: () => campoEndereco('complemento', 'Complemento', 'bairro', false, 'Ex.: casa 2, lote 5. Enter pula'),
+    bairro: () => {
+      const l = opcoesBairro(rasc().endereco).filter(([id]) => id).map(([id, t], i) => ({ codigo: i + 1, rot: t, acao: () => { rasc().endereco.bairroId = id; ir('referencia'); } }));
+      return { titulo: 'Bairro', dica: l.length ? 'Digite o número ou parte do nome' : 'Nenhum bairro cadastrado. Cadastre em Taxas de entrega.',
+        sugestoes: t => (/^\d+$/.test(t.trim()) ? l.filter(x => x.codigo === Number(t)) : l.filter(x => semAcento(x.rot).includes(semAcento(t).trim()))),
+        enter: t => (porDistancia() && !t.trim() ? ir('referencia') : 'Escolha um bairro da lista.') };
+    },
+    referencia: () => campoEndereco('referencia', 'Ponto de referência', fimDoEndereco, false),
+    km: () => ({ titulo: 'Distância em km', dica: 'Ela define a taxa', enter: t => {
+      const n = numero(t); if (!(n > 0)) return 'Digite a distância. Ex.: 2,5';
+      const r = rasc(), antes = r.distanciaKm; r.distanciaKm = n;
+      const x = taxaBase(r); if (!x || x.fora) { r.distanciaKm = antes; return `${num(n)} km está fora da área de entrega.`; }
+      return fimDoEndereco();
+    } }),
+
+    item: () => ({
+      titulo: 'Código ou nome do prato', dica: rasc().itens.length ? 'Enter sem digitar: vai para o pagamento' : '4 = um prato · 4/7 = meio a meio · 2*4 = duas unidades',
+      sugestoes: sugestoesDePrato,
+      enter: t => {
+        if (!t.trim()) return rasc().itens.length ? ir('pagamento') : 'Coloque pelo menos um item.';
+        const c = lerCodigo(t), faltam = c ? c.codigos.filter(n => !pratosDoCodigo(n).length) : [];
+        if (faltam.length) return db.cardapio.some(codigoDe) ? `Não há prato com o código ${faltam.join(' e ')}.` : 'Os pratos ainda não têm código. Numere em Cardápio, ou digite o nome.';
+        return 'Nenhum prato encontrado.';
+      }
+    }),
+    tamanho: () => ({ titulo: `${P.ctx.m.p.nome}: tamanho`, opcoes: tamanhosPossiveis(P.ctx.m.sabores.map(id => buscarPor('cardapio', id))).map(t => ({ rot: t.nome, sub: brl(precoMontado({ ...P.ctx.m, tam: t.nome })), acao: () => { P.ctx.m.tam = t.nome; return seguirItem(); } })) }),
+    escolha: () => {
+      const e = escolhasDoPrato(P.ctx.m.p)[P.ctx.escolha], gravar = v => { e.gravar(P.ctx.m, v); P.ctx.escolha++; return seguirItem(); };
+      return { titulo: `${P.ctx.m.p.nome}: ${e.nome}`, varias: true,
+        dica: regraTexto(e) + (e.max > 1 ? ' · mais de uma: separe com espaço (1 3)' : '') + (e.min ? '' : ' · Enter pula'),
+        opcoes: e.itens.map(x => ({ rot: x.rot, sub: x.sub, acao: () => (e.min > 1 ? `Escolha ${e.min}. Digite os números separados por espaço.` : gravar([x.valor])) })),
+        enter: t => {
+          const ns = [...new Set(t.trim().split(/[\s,;+]+/).filter(Boolean).map(Number))];
+          if (!ns.length) return e.min ? 'Esta escolha é obrigatória.' : gravar([]);
+          if (ns.some(n => !e.itens[n - 1])) return 'Digite só números da lista.';
+          if (ns.length < e.min) return `Escolha pelo menos ${e.min}.`;
+          if (ns.length > e.max) return `Escolha no máximo ${e.max}.`;
+          return gravar(ns.map(n => e.itens[n - 1].valor));
+        } };
+    },
+    qtd: () => ({ titulo: `${P.ctx.m.p.nome}: quantidade`, dica: 'Enter: 1', enter: t => {
+      const n = t.trim() ? Number(t) : 1;
+      if (!Number.isInteger(n) || n < 1 || n > 999) return 'Digite um número inteiro de 1 a 999.';
+      P.ctx.m.qtd = n;
+      return colocarItem();
+    } }),
+
+    obs: () => {
+      const alvo = P.ctx.m || rasc().itens.at(-1);
+      return { titulo: `Observação: ${P.ctx.m ? P.ctx.m.p.nome : alvo.nome}`, dica: alvo.obs ? `Agora: "${alvo.obs}". Enter sem digitar apaga.` : 'Ex.: sem cebola', enter: t => { alvo.obs = t.trim(); retornar(); } };
+    },
+    obsPedido: () => ({ titulo: 'Observação do pedido', dica: rasc().obs ? `Agora: "${rasc().obs}". Enter sem digitar apaga.` : 'Ex.: entregar no portão de trás', enter: t => { rasc().obs = t.trim(); retornar(); } }),
+    tirar: () => ({ titulo: 'Tirar qual item?', opcoes: rasc().itens.map((i, n) => ({ rot: `${num(i.qtd)}x ${i.nome}`, sub: [...detalheItemLinhas(i), i.obs].filter(Boolean).join(' · ') || brl(i.preco * i.qtd), acao: () => {
+      const r = rasc(); r.itens.splice(n, 1); calcularTotais(r); revalidarCupom(r); if (r.itens.length || P.ctx.m) retornar(); else ir('item', { voltas: [] });
+    } })) }),
+    desconto: () => ({ titulo: 'Desconto', dica: 'Em reais (10) ou em % (10%). Zero tira o desconto', enter: t => {
+      const r = rasc(), pct = /%\s*$/.test(t), n = numero(t.replace('%', ''));
+      if (!(n >= 0)) return 'Digite um valor. Ex.: 10 ou 10%';
+      if (!n) { r.desconto = 0; r.motivoAjuste = ''; return retornar(); }
+      calcularTotais(r);
+      const v = pct ? arred(r.subtotal * n / 100) : n;
+      if (v > r.subtotal + Number(r.taxaEntrega || 0)) return 'O desconto é maior que o pedido.';
+      ir('motivo', { desconto: v });
+    } }),
+    motivo: () => ({ titulo: `Motivo do desconto de ${brl(P.ctx.desconto)}`, enter: t => { if (!t.trim()) return 'O motivo é obrigatório.'; Object.assign(rasc(), { desconto: P.ctx.desconto, motivoAjuste: t.trim() }); calcularTotais(rasc()); retornar(); } }),
+    preco: () => ({ titulo: 'Consultar preço', dica: 'Código ou nome. Enter volta', sugestoes: t => { const c = lerCodigo(t); return !t.trim() ? [] : (c ? pratosDoCodigo(c.codigos[0]) : acharPratos(t)).map(p => linhaPrato(p, () => retornar())); }, enter: () => retornar() }),
+
+    pagamento: () => ({ titulo: `Pagamento: ${brl(totalDo(rasc()))}`, dica: 'Número da forma e Enter', opcoes: opcoesDePagamento() }),
+    cupom: () => ({ titulo: 'Código do cupom', enter: t => {
+      const r = rasc(), cod = normCupom(t); if (!cod) return 'Digite o código.';
+      calcularTotais(r); const e = erroCupom(cod, r); if (e) return e;
+      r.cupomCodigo = cupomPorCodigo(cod).codigo; ir('pagamento');
+    } }),
+    forma1: () => ({ titulo: 'Primeira forma de pagamento', opcoes: formasDoTipo(rasc().tipo).map(x => ({ rot: x, acao: () => ir('forma2', { forma1: x }) })) }),
+    forma2: () => ({ titulo: `${P.ctx.forma1} e mais qual?`, opcoes: formasDoTipo(rasc().tipo).filter(x => x !== P.ctx.forma1).map(x => ({ rot: x, acao: () => { Object.assign(rasc(), { forma: P.ctx.forma1, forma2: x, valor2: 0, trocoPara: 0 }); ir('valor1'); } })) }),
+    valor1: () => ({ titulo: `Quanto em ${rasc().forma}?`, dica: `O resto de ${brl(totalDo(rasc()))} fica em ${rasc().forma2}`, enter: t => {
+      const r = rasc(), n = numero(t), total = totalDo(r);
+      if (!(n > 0) || n >= total) return `Digite um valor menor que ${brl(total)}.`;
+      r.valor2 = arred(total - n);
+      ir(emDinheiro(r) > 0 ? 'troco' : 'confirmar');
+    } }),
+    troco: () => ({ titulo: 'Troco para quanto?', dica: `Em dinheiro: ${brl(emDinheiro(rasc()))}. Enter sem digitar: não precisa`, enter: t => {
+      const r = rasc(), n = t.trim() ? numero(t) : 0;
+      if (Number.isNaN(n)) return 'Digite um valor. Ex.: 100';
+      if (n && n < emDinheiro(r)) return `É menos que os ${brl(emDinheiro(r))} em dinheiro.`;
+      r.trocoPara = n; ir('confirmar');
+    } }),
+    confirmar: () => {
+      const r = rasc(), t = totalDo(r), troco = Number(r.trocoPara) - emDinheiro(r);
+      return { titulo: `${r.editandoId ? 'Salvar' : 'Confirmar'} o pedido de ${brl(t)}?`, dica: `${pagamentoTexto(r)}${Number(r.trocoPara) && troco > 0 ? ` · levar ${brl(troco)} de troco` : ''}`, padrao: 1,
+        opcoes: [{ rot: r.editandoId ? 'Salvar (Enter)' : `Confirmar (Enter)`, sub: !r.editandoId && db.config.imprimirAoConfirmar ? 'imprime a comanda' : '', acao: () => ACOES.confirmarPedido() || (P.passo === 'confirmar' && janela.open ? 'O desconto precisa da senha do gerente.' : '') },
+          { rot: 'Trocar o pagamento', acao: () => ir('pagamento') }, { rot: 'Colocar mais itens', acao: () => ir('item') }] };
+    },
+
+    receber: () => ({ titulo: 'Número do pedido', dica: abertos().length ? 'Ou parte do nome do cliente' : 'Nenhum pedido em andamento', soNumeroExato: true,
+      sugestoes: t => { const s = semAcento(t).trim(); return abertos().filter(p => !s || (/^\d+$/.test(s) ? String(p.numero).startsWith(s) : semAcento(nomeDoPedido(p)).includes(s))).sort((a, b) => (String(b.numero) === s) - (String(a.numero) === s)).slice(0, 10).map(linhaPedido); },
+      enter: t => (t.trim() ? 'Nenhum pedido em andamento com esse número ou nome.' : 'Digite o número do pedido.') }),
+    pedido: () => {
+      const p = pedidoAtual(), prox = proximaEtapa(p);
+      return { titulo: `Pedido nº ${p.numero}: ${nomeDoPedido(p)}`, dica: `${p.status} · ${brl(p.total)} em ${formasDoPedido(p)}`, opcoes: [
+        { rot: `Receber e finalizar: ${brl(p.total)} em ${formasDoPedido(p)}`, acao: () => avancar(p, 'Finalizado') },
+        ...(prox && prox !== 'Finalizado' ? [{ rot: rotuloAvancar(prox), acao: () => avancar(p, prox) }] : []),
+        { rot: 'Trocar a forma de pagamento', acao: () => { estado.rascunho = rascunhoDoPedido(p); ir('pagamento'); } },
+        { rot: 'Imprimir a via do cliente', acao: () => { ACOES.imprimirPedido({ dataset: { id: p.id, via: 'conta' } }); } },
+        { rot: 'Outro pedido', acao: () => ir('receber') }] };
+    },
+    entregador: () => ({ titulo: `Quem entrega o pedido nº ${pedidoAtual().numero}?`, dica: entregadoresAtivos().length ? '' : 'Cadastre um entregador em Funcionários e prestadores.',
+      opcoes: entregadoresAtivos().map(x => ({ rot: x.nome, acao: () => { const p = pedidoAtual(); p.entregadorId = x.id; return avancar(p, P.ctx.destino); } })) })
+  };
+  function comecarEndereco() { const r = rasc(); r.endereco = novoRascunho().endereco; r.distanciaKm = 0; aplicarBairro(r); ir('rua'); }
+
+  /* ---------- 8. Desenho ---------- */
+  // O pedido pode ter sido confirmado, apagado ou trocado em outra tela, ou por outro aparelho: aí a tela recomeça.
+  function conferir() {
+    const rascunho = estado.rascunho || null;
+    const sumiu = montando() && P.passo !== 'inicio' && (!rascunho || rascunho !== P.rasc);
+    const pedidoSumiu = ['pedido', 'entregador'].includes(P.passo) && !(pedidoAtual() && pedidoAberto(pedidoAtual()));
+    if (sumiu || pedidoSumiu) P = novo();
+  }
+  let atual = null; // o passo que está na tela
+  function listaDoPasso() {
+    if (atual.opcoes) return atual.opcoes.map((o, i) => ({ ...o, codigo: i + 1 }));
+    return atual.sugestoes ? atual.sugestoes(P.texto) : [];
+  }
+  function listaHTML() {
+    const l = listaDoPasso(), marcar = marcadaVale();
+    P.marcada = Math.min(P.marcada, Math.max(0, l.length - 1));
+    return l.map((o, i) => `<button type="button" class="rapido-opcao ${marcar && i === P.marcada ? 'marcada' : ''}" data-acao="rapidoOpcao" data-i="${i}">
+      ${o.codigo !== undefined && o.codigo !== '' ? `<kbd>${esc(o.codigo)}</kbd>` : ''}<b>${esc(o.rot)}</b>${o.sub ? `<small>${esc(o.sub)}</small>` : ''}</button>`).join('');
+  }
+  // A linha marcada só é usada com Enter se a pessoa digitou algo (sugestões) ou andou com as setas.
+  const marcadaVale = () => !!P.setas || !!(atual.sugestoes && P.texto.trim());
+  PAGINAS.rapido = function () {
+    conferir();
+    atual = PASSOS[P.passo]();
+    const r = montando() ? rasc() : null;
+    const trilha = r ? [r.editandoId ? 'Trocar pagamento' : r.tipo, r.editandoId ? '' : rotuloCanal(r.canal), r.clienteId ? nomeCliente(r.clienteId) : r.nomeAvulso || (P.ctx.novo && P.ctx.novo.nome)].filter(Boolean).join(' · ') : 'Caixa rápido';
+    const rodape = Object.keys(TECLAS).filter(k => k !== 'abrir' && (r || ['precos', 'desfazer'].includes(k)));
+    return `<div class="rapido">
+      <div class="rapido-topo"><span>${esc(trilha)}</span>${window.navigator.onLine ? '' : '<small>Sem internet: vendendo normalmente</small>'}</div>
+      <label class="rapido-titulo" for="rapidoEntrada">${esc(atual.titulo)}</label>
+      <input id="rapidoEntrada" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(P.texto)}" aria-describedby="rapidoErro">
+      <p id="rapidoErro" class="${P.erro ? 'rapido-erro' : 'rapido-dica'}" role="${P.erro ? 'alert' : 'note'}">${esc(P.erro || atual.dica || '')}</p>
+      <div class="rapido-lista" id="rapidoLista">${listaHTML()}</div>
+      <div class="rapido-teclas">${rodape.map(k => `<button type="button" data-acao="rapidoTecla" data-k="${k}"><kbd>${teclaDe(k)}</kbd> ${TECLAS[k][1]}</button>`).join('')}
+        <button type="button" data-acao="rapidoTecla" data-k="desfazer"><kbd>Esc</kbd> Voltar</button>
+        ${!r && paginaPermitida('configuracoes') ? '<button type="button" data-acao="rapidoTrocarTeclas">Trocar as teclas</button>' : ''}</div>
+    </div>`;
+  };
+  function resumoHTML() {
+    if (P.passo === 'pedido' || P.passo === 'entregador') return detalhePedido(pedidoAtual());
+    if (!montando()) {
+      const l = abertos().slice(0, 12);
+      return `<div class="detalhes-topo"><h2>Em andamento</h2></div><div class="lista-mini">${l.map(p => `<div class="item-mini"><span class="codigo-prato">${p.numero}</span><div class="info"><b>${esc(nomeDoPedido(p))}</b><small>${esc(p.tipo)} · ${esc(p.status)}</small></div><span class="val">${brl(p.total)}</span></div>`).join('') || '<p class="vazio">Nenhum pedido em andamento.</p>'}</div>`;
+    }
+    const r = rasc(), c = r.clienteId && buscarPor('clientes', r.clienteId), e = r.tipo === 'Delivery' ? enderecoTexto(r.endereco) : '';
+    return `<div class="detalhes-topo"><h2>Pedido</h2></div>
+      ${c || r.nomeAvulso ? `<div class="cliente-escolhido"><div><b>${esc(c ? c.nome : r.nomeAvulso)}</b>${esc([c && c.telefone, e, r.endereco && e && r.endereco.referencia].filter(Boolean).join(' · '))}${c && c.preferencias ? `<br><small>⚠ ${esc(c.preferencias)}</small>` : ''}</div></div>` : ''}
+      <h3>Itens</h3><div class="lista-mini">${r.itens.map(i => `<div class="item-carrinho"><div class="linha1"><b>${num(i.qtd)}x ${esc(i.nome)}${detalheItemHTML(i)}</b><span class="val">${brl(i.preco * i.qtd)}</span></div>${i.obs ? `<small>obs.: ${esc(i.obs)}</small>` : ''}</div>`).join('') || '<p class="vazio" style="padding:14px">Nenhum item ainda.</p>'}</div>
+      <div class="resumo-linhas">${totaisCarrinhoHTML(r)}</div>${r.obs ? `<p class="ajuda">Obs. do pedido: ${esc(r.obs)}</p>` : ''}${r.motivoAjuste ? `<p class="ajuda">Desconto: ${esc(r.motivoAjuste)}</p>` : ''}`;
+  }
+  const detalhesAnterior = desenharDetalhes;
+  desenharDetalhes = function () {
+    if (estado.pagina !== 'rapido') return detalhesAnterior();
+    document.getElementById('detalhes').innerHTML = resumoHTML();
+  };
+  // O cursor fica sempre no campo: quem está no caixa não precisa do mouse.
+  function focar() {
+    const el = document.getElementById('rapidoEntrada');
+    if (!el || janela.open || papelAtual() === 'bloqueado') return;
+    el.focus({ preventScroll: true }); el.setSelectionRange(el.value.length, el.value.length);
+  }
+  const renderizarAnterior = renderizar;
+  renderizar = function () { renderizarAnterior(); if (estado.pagina === 'rapido') focar(); };
+  janela.addEventListener('close', () => { if (estado.pagina === 'rapido') {
+    const tipo = P.aoAbrirCaixa; P.aoAbrirCaixa = '';
+    // Abriu o caixa porque ia lançar um pedido: segue para ele.
+    setTimeout(() => { P.erro = ''; if (tipo && P.passo === 'inicio' && !precisaAbrirCaixa()) fazer(() => comecar(tipo)); else desenhar(); }, 0);
+  } });
+  // Pedidos lançados em outros aparelhos aparecem sozinhos (se ninguém estiver digitando).
+  setInterval(() => { if (estado.pagina === 'rapido' && !P.texto && !P.erro && !P.setas && !janela.open) desenhar(); }, 10000);
+  const irParaAnterior = irPara;
+  irPara = function (pagina) { if (pagina === 'rapido' && !montando()) estado.selecionado = null; return irParaAnterior(pagina); };
+
+  /* ---------- 9. Teclado e cliques ---------- */
+  function enter() {
+    const l = listaDoPasso(), t = P.texto.trim(), usarSetas = P.setas; P.setas = false;
+    if (usarSetas && l[P.marcada]) return fazer(l[P.marcada].acao);
+    if (atual.sugestoes) {
+      const iguais = t ? l.filter(x => String(x.codigo) === t) : [], alvo = iguais[0] || (t && !(atual.soNumeroExato && /^\d+$/.test(t)) && l[0]);
+      const duvida = iguais.length > 1 ? `Há ${iguais.length} com o número ${t}. Escolha com as setas.` : t && atual.antes ? atual.antes(t, l) : '';
+      return fazer(duvida ? () => duvida : alvo ? alvo.acao : () => atual.enter(P.texto));
+    }
+    if (atual.opcoes) {
+      const n = t ? Number(t) : atual.padrao;
+      if (l[n - 1]) return fazer(l[n - 1].acao);
+      if (!atual.enter) return fazer(() => (l.length ? 'Digite um número da lista.' : atual.dica || 'Não há opções.'));
+    }
+    return fazer(() => atual.enter(P.texto));
+  }
+  document.addEventListener('input', e => {
+    if (e.target.id !== 'rapidoEntrada') return;
+    Object.assign(P, { texto: e.target.value, marcada: 0, setas: false });
+    if (P.erro) { P.erro = ''; const el = document.getElementById('rapidoErro'); el.className = 'rapido-dica'; el.textContent = atual.dica || ''; }
+    document.getElementById('rapidoLista').innerHTML = listaHTML();
+  });
+  document.addEventListener('keydown', e => {
+    if (papelAtual() === 'bloqueado' || janela.open || e.ctrlKey || e.altKey || e.metaKey || typeof db !== 'object' || !db) return;
+    const acao = Object.keys(TECLAS).find(k => teclaDe(k) === e.key);
+    if (acao === 'abrir' && paginaPermitida('rapido')) { e.preventDefault(); if (estado.pagina !== 'rapido') irPara('rapido'); return; }
+    if (estado.pagina !== 'rapido') return;
+    if (acao) { e.preventDefault(); if (!e.repeat && ATALHOS[acao]) ATALHOS[acao](); return; }
+    const campo = document.getElementById('rapidoEntrada'), noCampo = document.activeElement === campo;
+    if (e.key === 'Escape') { e.preventDefault(); if (P.texto) { P.texto = ''; P.erro = ''; desenhar(); } else voltar(); return; }
+    if (!noCampo) { if (e.key.length === 1 && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) focar(); return; }
+    // e.repeat: Enter segurado não confirma várias perguntas de uma vez.
+    if (e.key === 'Enter') { e.preventDefault(); if (!e.repeat) enter(); }
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const n = listaDoPasso().length; if (!n) return;
+      e.preventDefault();
+      const estava = marcadaVale();
+      P.marcada = estava ? (P.marcada + (e.key === 'ArrowDown' ? 1 : -1) + n) % n : e.key === 'ArrowDown' ? 0 : n - 1;
+      P.setas = true;
+      document.getElementById('rapidoLista').innerHTML = listaHTML();
+      document.querySelector('.rapido-opcao.marcada').scrollIntoView({ block: 'nearest' });
+    }
+  });
+  Object.assign(ACOES, {
+    rapidoOpcao: el => { const o = listaDoPasso()[Number(el.dataset.i)]; P.setas = false; if (o) fazer(o.acao); },
+    rapidoTecla: el => { P.setas = false; ATALHOS[el.dataset.k](); focar(); },
+    rapidoTrocarTeclas: () => {
+      if (!paginaPermitida('configuracoes')) return;
+      janelaPersonalizada('Trocar as teclas do Caixa rápido', Object.keys(TECLAS).map(k => `<div class="campo"><label for="tecla-${k}">${TECLAS[k][1]}</label><select id="tecla-${k}">${TECLAS_LIVRES.map(t => `<option ${t === teclaDe(k) ? 'selected' : ''}>${t}</option>`).join('')}</select></div>`).join(''), 'Salvar', () => {
+        const novas = Object.fromEntries(Object.keys(TECLAS).map(k => [k, document.getElementById('tecla-' + k).value]));
+        if (new Set(Object.values(novas)).size < Object.keys(novas).length) return 'Duas ações estão com a mesma tecla.';
+        db.config.teclas = novas; salvar(); avisar('Teclas salvas para o restaurante todo.');
+      });
+    }
+  });
+  window.Rapido = {
+    // Chamado pelo app.js quando o pedido foi gravado.
+    // Trocou o pagamento de um pedido que ia receber: volta para ele. Pedido novo: volta ao começo.
+    confirmado(p) { const trocou = P.rasc && P.rasc.editandoId === p.id; P = novo(); if (trocou) ir('pedido', { pedidoId: p.id }); }
+  };
+
+  /* ---------- 10. Menu ---------- */
+  MENU.splice(MENU.findIndex(m => m[0] === 'pedidos'), 0, ['rapido', 'Caixa rápido', 'caixa']);
+})();

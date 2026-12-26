@@ -22,11 +22,11 @@
   // Telas que cada papel pode abrir. Para mudar, edite esta lista.
   const PAGINAS_DO_PAPEL = {
     dono: TODAS,
-    gerente: ['painel', 'pedidos', 'novoPedido', 'bairros', 'acerto', 'canais', 'cupons', 'relPedidos', 'clientes', 'reservas',
+    gerente: ['painel', 'rapido', 'pedidos', 'novoPedido', 'bairros', 'acerto', 'canais', 'cupons', 'relPedidos', 'clientes', 'reservas',
       'cardapio', 'categorias', 'complementos', 'estoque', 'equipe', 'faltas', 'caixa', 'faturamento', 'recebiveis', 'formas',
       'configuracoes', 'acessos', 'computador'],
-    caixa: ['pedidos', 'novoPedido', 'caixa', 'clientes', 'reservas', 'acerto', 'computador'],
-    atendente: ['pedidos', 'novoPedido', 'clientes', 'reservas'],
+    caixa: ['rapido', 'pedidos', 'novoPedido', 'caixa', 'clientes', 'reservas', 'acerto', 'computador'],
+    atendente: ['pedidos', 'rapido', 'novoPedido', 'clientes', 'reservas'],
     cozinha: ['pedidos', 'estoque'],
     entregador: ['pedidos']
   };

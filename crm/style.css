@@ -670,11 +670,42 @@ fieldset.campo.lista legend { font-size: 12.5px; font-weight: 600; padding: 0 4p
 tr.inativo td { opacity: .55; }
 
 /* ---------- Este computador (só no programa) ---------- */
-.aviso-impressao { border: 0; cursor: pointer; font: inherit; font-size: 12.5px; font-weight: 600; padding: 6px 12px; border-radius: 999px; background: var(--vermelho); color: #fff; }
+.aviso-impressao, .aviso-atualizacao { border: 0; cursor: pointer; font: inherit; font-size: 12.5px; font-weight: 600; padding: 6px 12px; border-radius: 999px; background: var(--vermelho); color: #fff; }
 .lista-papeis { display: grid; gap: 10px; }
 .lista-papeis > div { border: 1px solid var(--linha); border-radius: 10px; padding: 10px 12px; font-size: 13px; }
 .lista-papeis p { margin: 4px 0 8px; color: var(--vermelho); }
 .lista-papeis .botoes { display: flex; flex-wrap: wrap; gap: 8px; }
 .impressoras-grade select { max-width: 260px; width: 100%; }
 .caminho { word-break: break-all; font-size: 12px; color: var(--tinta-2); }
-@media (max-width: 760px) { .aviso-impressao span { display: none; } .aviso-impressao { padding: 6px 9px; flex: none; } }
+@media (max-width: 760px) { .aviso-impressao span, .aviso-atualizacao span { display: none; } .aviso-impressao, .aviso-atualizacao { padding: 6px 9px; flex: none; } }
+
+/* Versão nova do programa pronta para instalar (canto de cima) */
+.aviso-atualizacao { background: var(--verde); }
+
+/* ---------- Novo pedido: canal em botões ---------- */
+.canais-botoes { display: flex; flex-wrap: wrap; gap: 6px; }
+.canais-botoes button { border: 1px solid var(--linha); background: var(--branco); color: var(--tinta-2); border-radius: 999px; padding: 7px 14px; font: inherit; font-size: 13px; cursor: pointer; }
+.canais-botoes button.ativo { background: var(--verde); border-color: var(--verde); color: var(--creme); font-weight: 600; }
+.apps-na-mao { font-size: 12.5px; margin: 8px 0 0; color: var(--tinta-2); }
+.apps-na-mao summary { cursor: pointer; }
+.apps-na-mao .canais-botoes { margin-top: 8px; }
+.codigo-prato { display: inline-block; min-width: 22px; padding: 1px 6px; border-radius: 6px; background: var(--ouro-claro); color: var(--tinta); font: 600 12px var(--sans); text-align: center; vertical-align: middle; }
+
+/* ---------- Caixa rápido (tudo pelo teclado) ---------- */
+.rapido { max-width: 820px; display: flex; flex-direction: column; gap: 10px; }
+.rapido-topo { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; color: var(--tinta-2); font-size: 14px; font-weight: 600; }
+.rapido-topo small { color: var(--verde-2); font-weight: 600; }
+.rapido-titulo { font: 600 30px/1.15 var(--serif); }
+#rapidoEntrada { width: 100%; font: 600 26px var(--sans); padding: 12px 16px; border: 2px solid var(--verde); border-radius: 12px; background: #fff; color: var(--tinta); }
+#rapidoEntrada:focus { outline: 3px solid var(--verde-claro); }
+.rapido-dica, .rapido-erro { margin: 0; min-height: 22px; font-size: 14px; color: var(--tinta-2); }
+.rapido-erro { color: var(--vermelho); font-weight: 600; }
+.rapido-lista { display: flex; flex-direction: column; gap: 6px; }
+.rapido-opcao { display: flex; align-items: center; gap: 12px; text-align: left; padding: 10px 14px; border: 1px solid var(--linha); border-radius: 10px; background: var(--branco); color: var(--tinta); font: 15px var(--sans); cursor: pointer; }
+.rapido-opcao small { margin-left: auto; color: var(--tinta-2); text-align: right; }
+.rapido-opcao:hover { border-color: var(--ouro); }
+.rapido-opcao.marcada { border-color: var(--verde); background: var(--verde-claro); }
+.rapido-opcao kbd { min-width: 30px; text-align: center; padding: 3px 7px; border-radius: 6px; background: var(--ouro-claro); font: 600 15px var(--sans); }
+.rapido-teclas { display: flex; flex-wrap: wrap; gap: 6px; border-top: 1px solid var(--linha); margin-top: 8px; padding-top: 10px; }
+.rapido-teclas button { border: 0; background: none; padding: 4px 6px; font: 12.5px var(--sans); color: var(--tinta-2); cursor: pointer; }
+.rapido-teclas kbd { padding: 2px 6px; border: 1px solid var(--linha); border-radius: 5px; background: #fff; font: 600 12px var(--sans); color: var(--tinta); }
