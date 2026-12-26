@@ -1,0 +1,119 @@
+# Testa o programa do caixa, gera o instalador num Windows de verdade (nos computadores do GitHub) e publica a versão.
+# Os programas instalados procuram a versão nova em Releases e se atualizam sozinhos.
+#
+# Como sai uma versão nova: mude "version" em programa/package.json.
+#   - No Pull Request: depois que todos os testes passam, ela é publicada como versão de TESTE (Pre-release).
+#   - Quando o Pull Request entra na main: a mesma versão vira a OFICIAL, para todos os restaurantes.
+# Sem mudar o número, nada é publicado. Se o código mudou depois da versão de teste, a main pede um número novo:
+# assim a oficial é sempre exatamente o que foi testado.
+name: Programa do caixa
+
+on:
+  pull_request:
+    paths: ['programa/**', 'crm/**', '.github/workflows/programa.yml']
+  push:
+    branches: [main]
+    paths: ['programa/**', 'crm/**', '.github/workflows/programa.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: programa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: programa
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: programa/package-lock.json
+      - run: npm ci
+      # Uma impressora de verdade do Windows, que grava o papel num arquivo em vez de imprimir.
+      - name: Instalar a impressora de teste
+        run: |
+          $pasta = "${{ runner.temp }}\papel"; New-Item -ItemType Directory -Force $pasta | Out-Null
+          icacls $pasta /grant "*S-1-1-0:(OI)(CI)F" | Out-Null
+          Add-PrinterPort -Name "$pasta\saida.pdf"
+          Add-Printer -Name "Impressora de Teste" -DriverName "Microsoft Print To PDF" -PortName "$pasta\saida.pdf"
+          "CRM_IMPRESSORA=Impressora de Teste" >> $env:GITHUB_ENV
+          "CRM_IMPRESSORA_ARQUIVO=$pasta\saida.pdf" >> $env:GITHUB_ENV
+      - name: Testar o programa
+        run: npm run testar
+      - name: Gerar o instalador
+        run: npm run instalador
+      - name: Testar o programa já empacotado
+        run: npm run testar
+        env:
+          CRM_EXECUTAVEL: ${{ github.workspace }}\programa\instalador\win-unpacked\SistemaRestaurante.exe
+      - name: Testar a atualização automática
+        run: |
+          npx electron-builder --win --x64 --publish never "-c.extraMetadata.version=99.0.0" "-c.directories.output=instalador-novo" # sem aspas, o PowerShell parte os nomes no ponto
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $atual = (Get-ChildItem instalador\*.exe | Select-Object -First 1).FullName
+          node testes/atualizacao.instalado.mjs $atual "$PWD\instalador-novo"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: instalador-windows
+          path: |
+            programa/instalador/*.exe
+            programa/instalador/*.exe.blockmap
+            programa/instalador/latest.yml
+          if-no-files-found: error
+          retention-days: 30
+
+  publicar:
+    needs: windows
+    # Só código deste repositório publica (nunca um Pull Request vindo de uma cópia de outra pessoa).
+    if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    # Uma publicação por vez, sem interromper a que está no meio.
+    concurrency:
+      group: publicar-programa
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      OFICIAL: ${{ github.event_name == 'push' }}
+      COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # traz as versões já publicadas (tags), para comparar
+      - uses: actions/download-artifact@v8
+        with:
+          name: instalador-windows
+          path: publicar
+      - name: Publicar a versão
+        run: |
+          cd publicar
+          versao=$(sed -n 's/^version: //p' latest.yml)
+          [[ "$versao" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Versão inválida: $versao"; exit 1; }
+          rascunho=$(gh release view "v$versao" --json isDraft --jq .isDraft 2>/dev/null || true)
+          # Rascunho = uma publicação que parou no meio: apaga e faz de novo.
+          if [ "$rascunho" = true ]; then gh release delete "v$versao" --yes; rascunho=; fi
+          if [ "$rascunho" = false ]; then
+            if git diff --quiet "v$versao" HEAD -- ../programa ../crm; then
+              if [ "$OFICIAL" = true ]; then gh release edit "v$versao" --prerelease=false --latest; echo "v$versao agora é a oficial"
+              else echo "v$versao já foi publicada."; fi
+            else
+              echo "::warning::O código mudou depois que a v$versao foi publicada. Para os programas receberem, aumente o número em programa/package.json."
+              if [ "$OFICIAL" = true ]; then exit 1; fi
+            fi
+          else
+            if [ "$OFICIAL" = true ]; then tipo=--latest; else tipo=--prerelease; fi
+            # Rascunho primeiro: a versão só aparece para os programas quando todos os arquivos já subiram.
+            gh release create "v$versao" --draft --target "$COMMIT" --title "Versão $versao" --notes "Programa do caixa $versao. Para instalar, baixe o arquivo .exe abaixo. Quem já tem o programa recebe sozinho." *.exe *.blockmap latest.yml
+            gh release edit "v$versao" --draft=false $tipo
+          fi

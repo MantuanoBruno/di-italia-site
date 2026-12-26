@@ -23,6 +23,7 @@ se um assunto crescer muito, crie um arquivo em `docs/` e apenas aponte para ele
    em linguagem simples, como para alguém que está aprendendo.
 5. **Mantenha o site simples**: HTML, CSS e JavaScript puros, sem frameworks nem etapa de build,
    a menos que o Bruno peça outra coisa.
+   Exceção: a pasta `programa/` usa TypeScript, que precisa ser compilado.
 6. **Teste antes de publicar**: abra o `index.html` no navegador (computador e celular)
    e confira se nada quebrou.
 7. **Atualize este CLAUDE.md** quando uma regra ou o funcionamento do projeto mudar.
@@ -37,11 +38,11 @@ di-italia-site/
 │   ├── style.css   # visual (mesmas cores do site)
 │   ├── app.js      # toda a lógica, comentada por seções numeradas
 │   └── img/        # imagens do CRM
+├── programa/    # o CRM como programa de computador, sem internet (Electron + TypeScript; ver programa/README.md)
 ├── CLAUDE.md    # este arquivo: regras e instruções do projeto
 └── README.md    # apresentação do projeto para quem visita o repositório
 ```
 
-- **Arquivo único**: todo o site está em `index.html`.
 - **Imagens embutidas**: as fotos estão dentro do HTML em formato *data URI* (`data:image/...;base64,...`).
   Por isso o arquivo é grande (~850 KB). Cuidado ao abrir/editar: procure pelo texto, não role o arquivo.
   Se for adicionar muitas imagens novas, considere criar uma pasta `img/` e usar arquivos separados.
@@ -68,18 +69,17 @@ di-italia-site/
 - WhatsApp: `wa.me/5521989924294` (os links já levam mensagens prontas no parâmetro `?text=`).
 - Instagram: `instagram.com/ditaliaitaipuacu`.
 
-## CRM (pasta `crm/`)
-
-App interno de gestão: clientes, reservas, cardápio, estoque, funcionários e prestadores,
+## Sistema de gestão (pasta `crm/`)
+Nome temporário nas telas: "Sistema de gestão de restaurante com PDV e CRM integrado" (`js/nome-sistema.js` e `productName` em
+`programa/package.json`; pastas e chaves continuam `crm`). App interno: clientes, reservas, cardápio, estoque, funcionários e prestadores,
 faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood, 99Food).
 
 - **Dados no banco online** (Supabase, tabela `registros`): `js/nuvem.js` baixa tudo ao abrir, envia só o que
   mudou após cada `salvar()` (compara "impressões digitais" de cada item) e busca novidades a cada 10 s.
-  Cópia local por restaurante em `localStorage` (`crm-nuvem-<empresa>`; `CHAVE` vira essa) para abrir rápido
-  e funcionar sem internet. Dados antigos (`diitalia-crm-v1`) são oferecidos na 1ª entrada do dono (migração,
+  Cópia local por restaurante (`crm-nuvem-<empresa>`; `CHAVE` vira essa) para abrir rápido e funcionar sem internet.
+  Dados do restaurante só passam por `Guarda` (`js/guarda.js`): SQLite no programa, `localStorage` no navegador. Dados antigos (`diitalia-crm-v1`) são oferecidos na 1ª entrada do dono (migração,
   com cópia .json automática). Sem login/biblioteca, o app volta ao modo local antigo.
-- Na primeira abertura o app cria **dados de exemplo** (Configurações > "Apagar todos os dados" limpa).
-- Layout em 3 colunas como a referência do Bruno: menu verde, centro, painel "Detalhes" à direita.
+- A primeira abertura cria **dados de exemplo**. Layout em 3 colunas: menu verde, centro, painel "Detalhes" à direita.
 - `app.js`: cada cadastro é descrito no objeto `ENT` (campos + validações); cada página é uma função
   em `PAGINAS`; botões usam `data-acao` e as ações ficam em `ACOES`. Para um campo novo, edite `ENT`.
 - **Produto geral**: o CRM vai servir a vários restaurantes. Nada fixo no padrão do Di Itália:
@@ -96,8 +96,7 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
   categoria com o mesmo tamanho), `regraSabores` ('media' ou 'maior'), `grupoIds`, ou `tipoProduto: 'Combo'`
   com `etapas` [{nome, categoria, min, max}]. No Novo pedido, `abrirMontador()` monta o item; o item guarda
   `tamanho`, `sabores`, `opcoes` e `combo` (texto pronto em `detalheItemLinhas()`).
-  Categorias e Complementos ficam em abas dentro do Cardápio (`abasCardapio()`), fora do menu.
-  A categoria também pode ter `grupoIds`: `gruposDe(p)` junta os da categoria + os do prato.
+  Categorias e Complementos ficam em abas do Cardápio (`abasCardapio()`). `gruposDe(p)` junta os `grupoIds` da categoria e do prato.
 - Testar: abrir `crm/index.html` no navegador (computador e celular, onde as tabelas viram cartões).
 - No Netlify, o CRM fica em `/crm/` (marcado `noindex`).
 - **Login (Supabase)**: `crm/entrar.html` (entrar, esqueci a senha, escolher restaurante) e `crm/nova-senha.html`
@@ -114,14 +113,22 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
 - **Convites por e-mail** (SQL `05-convites.sql` + Edge Function `supabase/functions/convidar-membro`, publicada pelo painel
   com "Verify JWT" desligado): só o dono convida; a função usa a chave secreta (nunca no site), confere o login, e liga a
   conta ao restaurante. E-mail sai pelo SMTP do Brevo (Supabase > Auth > SMTP); modelos de e-mail traduzidos no painel.
+- **Programa do caixa** (`programa/`): abre as mesmas telas de `crm/` por `app://crm/`, sem internet. Testes: `npm run testar`.
+  Nuvem: só o erro 42501 é "sem permissão"; qualquer outro deixa a mudança pendente. `config` é juntada campo a campo.
+  Sem rede, `Sessao.exigirLogin()` devolve o perfil guardado (`crm-perfil`) com `offline: true`; `Nuvem` só envia com login válido.
+  As telas não podem depender da internet: fontes em `crm/fontes/`, bibliotecas em `js/vendor/`. Recurso externo novo é
+  bloqueado pela regra de segurança em `programa/src/arquivos.ts`. A página fala com o computador só por `window.programa`.
+  Tela `#computador` (`js/computador.js`): impressoras por setor (`imprimir()` recebe `{html, destino, titulo}`), cópias, atualização.
+  **Versão nova**: mude `version` em `programa/package.json`; o PR publica a de teste e a `main` a oficial (ver programa/README.md). Se um cadastro de `VALE_O_DA_NUVEM` mudou nos dois lados, fica o da nuvem.
 
 ### Pedidos e entregas (substitui o Saipos no delivery e balcão)
 
-- Menu "Pedidos e entregas": quadro de pedidos (`#pedidos`), novo pedido (`#novoPedido`),
-  bairros e taxas (`#bairros`), acerto de entregadores (`#acerto`) e relatório (`#relPedidos`).
-- Dados (versão 2 do banco): listas `pedidos`, `bairros` e `acertos` dentro do mesmo `db`.
-  Se faltar `bairros`, `carregar()` cria as 13 áreas iniciais (vindas do Saipos).
-- Tipos: Balcão, Retirada, Delivery, iFood e 99Food (iFood/99 lançados à mão).
+- Telas: `#rapido`, `#pedidos` (quadro), `#novoPedido`, `#bairros` (taxas), `#acerto` (entregadores), `#relPedidos`.
+- **Caixa rápido** (`js/rapido.js`): o pedido todo pelo teclado, uma pergunta por vez (`PASSOS`), usando o mesmo rascunho e as mesmas
+  regras do Novo pedido. F1 abre, F2/Esc volta; teclas trocáveis em `config.teclas`. Prato tem `codigoCurto` (4, 4/7, 2*4).
+- **Mesas** (`js/mesas.js`, `#mesas`): a conta é um pedido tipo Mesa que recebe itens até fechar. Nunca mude `itens` direto: leia `docs/mesas.md`.
+- **Garçom no celular** (`crm/garcom/`, `js/rede.js`, `programa/src/rede.ts`): rede do restaurante, sem internet; leia `docs/rede-e-garcom.md`. Número na tela: `numeroDe(p)`.
+- Dados: listas `pedidos`, `bairros` e `acertos` no `db`. Tipos: Balcão, Delivery, Mesa, iFood e 99Food (Retirada é antigo).
   Etapas: Em preparo → Pronto → Saiu para entrega → Entregue → Finalizado (ou Cancelado).
 - Numeração: `config.proximoNumero` recomeça em 1 a cada dia (`config.dataNumero`).
 - Ao **finalizar**, o pedido vira uma venda por forma de pagamento (e recebível, se for o caso).
@@ -129,9 +136,9 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
 - Taxa do bairro: o cliente paga `taxa`; o entregador recebe `entregador` (0 = fica com a taxa toda).
 - Acerto: entregas + diárias (só Prestador, por dia trabalhado e não pago) − dinheiro em mãos.
 - Impressão: `comandaHTML()` monta a comanda de 72 mm em `#impressao` (só ela aparece no `@media print`).
-- localStorage tem limite (~5 MB): Configurações tem "Arquivar pedidos antigos" (baixa .json e remove do app).
-- **Canais** (`db.canais`, página `#canais`): de onde veio o pedido (Telefone, WhatsApp, Site, Brendi...),
-  com `usos` e `comissao` (%) para o relatório. iFood/99Food são o próprio tipo. Pedido guarda `canal`.
+- No navegador, o limite é ~5 MB: Configurações tem "Arquivar pedidos antigos" (baixa .json e remove do app).
+- **Canais** (`db.canais`, `#canais`): de onde veio o pedido, com `usos` e `comissao` (%). iFood/99Food são o próprio tipo. O canal já
+  vem marcado (`canalSugerido()`); à mão só os da equipe (`canaisManuais()`: balcão, telefone, WhatsApp). Os `automatico` ficam à parte.
 - **Senha do gerente** (`config.pinGerente`, 4 a 8 números): pedida para cancelar, reabrir cancelado,
   desfazer finalização e desconto acima de `descontoLivre` %. Com senha, a caixa das opções em
   Configurações fica travada (`estado.pinLiberado`). `checarPin()` bloqueia 1 min após 5 erros.
@@ -163,7 +170,6 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
   `resultadoDoMes()` = DRE (vendas − taxas − comissões − variáveis = margem − fixos) e ponto de equilíbrio.
   Fixo/variável vem de `tipoCusto()` (escolha da conta ou da categoria).
 - **Ctrl K** (`abrirPaleta()`): vai para telas, clientes, pedidos e pratos.
-- Próximo passo possível: banco online para usar em vários aparelhos; garçons/mesas.
 
 ### Plano para virar produto (SaaS)
 
@@ -183,15 +189,12 @@ Hoje a publicação é **manual** no Netlify:
 3. Vá na aba **Deploys** e use **"Drop new files"**, arrastando a pasta com o `index.html`.
 4. Abra https://diitalia-itaipuacu.netlify.app e confira se a mudança apareceu.
 
-> Melhoria possível: conectar o Netlify a este repositório. Assim, cada push na `main`
-> publica o site sozinho, sem precisar arrastar arquivos.
+> Melhoria possível: conectar o Netlify ao repositório, para cada push na `main` publicar sozinho.
 
 ## Comandos Git do dia a dia
 
 ```bash
-git status                      # ver o que mudou
 git add index.html              # escolher o que vai no commit
 git commit -m "Descreve a mudança"
 git push                        # enviar para o GitHub
-git log --oneline               # ver o histórico de commits
 ```

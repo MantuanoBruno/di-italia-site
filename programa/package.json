@@ -1,0 +1,77 @@
+{
+  "name": "crm-restaurante",
+  "productName": "Sistema de gestão de restaurante com PDV e CRM integrado",
+  "version": "0.5.0",
+  "description": "Sistema de gestão de restaurante como programa de computador, funcionando sem internet",
+  "author": "MantuanoBruno",
+  "license": "UNLICENSED",
+  "private": true,
+  "main": "compilado/principal.js",
+  "scripts": {
+    "compilar": "tsc",
+    "abrir": "npm run compilar && electron .",
+    "baixar-electron": "node -e \"require('electron')\"",
+    "testar": "npm run compilar && npm run baixar-electron && node --test testes/*.test.mjs",
+    "instalador": "npm run compilar && electron-builder --win --x64 --publish never"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "playwright-core": "^1.66.1",
+    "typescript": "^7.1.2"
+  },
+  "build": {
+    "appId": "br.com.crmrestaurante.caixa",
+    "directories": {
+      "output": "instalador",
+      "buildResources": "icone"
+    },
+    "files": [
+      "compilado/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../crm",
+        "to": "crm",
+        "filter": [
+          "**/*",
+          "!*.png"
+        ]
+      }
+    ],
+    "electronLanguages": [
+      "pt-BR",
+      "en-US"
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "executableName": "SistemaRestaurante",
+      "icon": "icone/icone.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": false,
+      "selectPerMachineByDefault": false,
+      "language": "1046",
+      "installerLanguages": [
+        "pt_BR"
+      ],
+      "createDesktopShortcut": true,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "Instalar-Sistema-Restaurante-${version}.${ext}"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "MantuanoBruno",
+      "repo": "di-italia-site"
+    }
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  }
+}
