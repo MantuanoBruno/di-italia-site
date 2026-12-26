@@ -61,7 +61,11 @@
     precos: ['F5', 'Preços'], canal: ['F6', 'Trocar canal'], conta: ['F7', 'Imprimir a conta da mesa'], obs: ['F8', 'Observação do item'], obsPedido: ['F10', 'Observação do pedido']
   };
   const TECLAS_LIVRES = ['F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10'];
-  const teclaDe = k => (db.config.teclas || {})[k] || TECLAS[k][0];
+  // A tecla escolhida pelo restaurante vale. Se ela for a padrão de outra ação que ainda não foi trocada, essa outra fica com uma livre.
+  function teclaDe(k) {
+    const c = db.config.teclas || {}, escolhidas = Object.values(c), padrao = TECLAS[k][0];
+    return c[k] || (escolhidas.includes(padrao) ? TECLAS_LIVRES.find(t => !escolhidas.includes(t) && !Object.values(TECLAS).some(x => x[0] === t)) || '' : padrao);
+  }
   // Passo aberto por um atalho no meio do caminho: guarda onde estava para voltar.
   const desvio = passo => { ir(passo, { voltas: [...(P.ctx.voltas || []), { passo: P.passo, texto: P.texto }] }); };
   function retornar() {
@@ -107,7 +111,7 @@
     estado.rascunho = r; criado = ''; P.ctx = {}; ir(passo);
   }
   const nomeDoRascunho = () => (ehMesa(rasc()) ? `mesa ${rasc().mesa}` : rasc().tipo);
-  const imprimirConta = () => { ACOES.imprimirPedido({ dataset: { id: P.ctx.pedidoId, via: 'conta' } }); avisar(`Conta da mesa ${pedidoAtual().mesa} enviada para a impressora.`); };
+  const imprimirConta = () => { if (!pedidoAtual().itens.length) return avisar('A conta não tem itens.', true); ACOES.imprimirPedido({ dataset: { id: P.ctx.pedidoId, via: 'conta' } }); avisar(`Conta da mesa ${pedidoAtual().mesa} enviada para a impressora.`); };
   function pedidoNovo(tipo) { estado.rascunho = novoRascunho(tipo); criado = ''; P.ctx = {}; ir('cliente'); }
   // O que ainda falta responder antes dos itens (pedido começado na tela Novo pedido, endereço incompleto...).
   const bairroVale = id => !!id && !!buscarPor('bairros', id);
@@ -348,14 +352,16 @@
     mesa: () => ({ titulo: 'Número da mesa', dica: Mesas.abertas().length ? 'As ocupadas estão na lista' : 'Todas as mesas estão livres',
       sugestoes: t => {
         const m = Mesas.arrumarMesa(t), s = semAcento(m), livre = m && !Mesas.contaDa(m) && !Mesas.erroDaMesa(m);
-        return [...(livre ? [{ codigo: t.trim(), rot: `Abrir a mesa ${m}`, sub: 'livre', acao: () => abrirMesa(m) }] : []),
-          ...Mesas.abertas().filter(p => !s || semAcento(p.mesa).startsWith(s) || (s.length > 1 && semAcento(nomeDoPedido(p)).includes(s))).sort((a, b) => a.mesa.localeCompare(b.mesa, 'pt', { numeric: true }))
-            .map(p => ({ codigo: semAcento(p.mesa) === s ? t.trim() : p.mesa, rot: nomeDoPedido(p), sub: `${brl(p.total)} · ${num(qtdItens(p))} item(ns) · desde ${horaDe(p.criadoEm)}${p.contaEm ? ' · conta pedida' : ''}`, acao: () => ir('contaMesa', { pedidoId: p.id }) }))];
+        const ocupadas = Mesas.abertas().filter(p => !s || semAcento(p.mesa).startsWith(s) || (s.length > 1 && semAcento(nomeDoPedido(p)).includes(s))).sort((a, b) => a.mesa.localeCompare(b.mesa, 'pt', { numeric: true }))
+            .map(p => ({ codigo: semAcento(p.mesa) === s ? t.trim() : p.mesa, rot: nomeDoPedido(p), sub: `${brl(p.total)} · ${num(qtdItens(p))} item(ns) · desde ${horaDe(p.criadoEm)}${Mesas.pediuConta(p) ? ' · conta pedida' : ''}`, acao: () => ir('contaMesa', { pedidoId: p.id }) }));
+        // Digitou parte de um nome que já está numa mesa: ela vem antes de abrir outra.
+        const porNome = ocupadas.length && !/^\d+$/.test(m), abrir = livre ? [{ codigo: porNome ? '' : t.trim(), rot: `Abrir a mesa ${m}`, sub: 'livre', acao: () => abrirMesa(m) }] : [];
+        return porNome ? [...ocupadas, ...abrir] : [...abrir, ...ocupadas];
       }, soNumeroExato: true, enter: t => abrirMesa(t) }),
     numeroMesa: () => ({ titulo: 'Número da mesa', enter: t => { const m = Mesas.arrumarMesa(t), e = Mesas.erroDaMesa(m); if (e) return e; rasc().mesa = m; ir('item'); } }),
     pessoas: () => ({ titulo: `Mesa ${rasc().mesa}: quantas pessoas?`, dica: 'Enter: 1', enter: t => { const n = t.trim() ? Number(t) : 1; if (!Number.isInteger(n) || n < 1 || n > 200) return 'Digite um número de 1 a 200.'; rasc().pessoas = n; ir('item'); } }),
     contaMesa: () => { const p = pedidoAtual(), janelaDe = acao => () => { setTimeout(() => ACOES[acao]({ dataset: { id: p.id } }), 0); }; return {
-      titulo: `${nomeDoPedido(p)}: ${brl(p.total)}`, dica: `${num(qtdItens(p))} item(ns) · ${p.pessoas} pessoa(s)${p.contaEm ? ' · conta pedida às ' + horaDe(p.contaEm) : ''}`, opcoes: [
+      titulo: `${nomeDoPedido(p)}: ${brl(p.total)}`, dica: `${num(qtdItens(p))} item(ns) · ${p.pessoas} pessoa(s)${Mesas.pediuConta(p) ? ' · conta pedida às ' + horaDe(p.contaEm) : ''}`, opcoes: [
         { rot: 'Lançar itens', acao: () => lancarNaMesa(Mesas.rascunhoDaMesa(p.mesa, p), 'item') },
         { rot: 'Imprimir a conta', sub: teclaDe('conta'), acao: () => { imprimirConta(); } },
         ...(loginSemCaixa() ? [] : [{ rot: 'Fechar a conta', acao: () => (p.itens.length ? ir('mesaPagar') : 'A conta não tem itens.') }]),
@@ -548,7 +554,12 @@
   function conferir() {
     const rascunho = estado.rascunho || null;
     const sumiu = montando() && P.passo !== 'inicio' && (!rascunho || rascunho !== P.rasc);
-    if (NA_CONTA.includes(P.passo) && !(pedidoAtual() && pedidoAberto(pedidoAtual()))) { P = novo(); P.passo = 'mesa'; return true; } // fechada, juntada ou liberada
+    if (NA_CONTA.includes(P.passo) && !(pedidoAtual() && pedidoAberto(pedidoAtual()))) { // fechada, juntada ou liberada
+      const p = pedidoAtual();
+      P = novo(); P.passo = 'mesa';
+      if (!janela.open) P.erro = `A conta${p ? ' da mesa ' + p.mesa : ''} já não está aberta: foi fechada, juntada ou cancelada em outro computador.`; // com a janela aberta, foi a própria pessoa
+      return true;
+    }
     const pedidoSumiu = ['pedido', 'entregador', 'finalizar'].includes(P.passo) && !(pedidoAtual() && pedidoAberto(pedidoAtual()));
     if (!sumiu && !pedidoSumiu) return false;
     const p = pedidoSumiu && pedidoAtual();
@@ -577,7 +588,7 @@
     atual = PASSOS[P.passo]();
     const r = montando() ? rasc() : null;
     const trilha = r ? [r.editandoId ? 'Trocar pagamento' : ehMesa(r) ? `Mesa ${r.mesa}` : r.tipo, r.editandoId || ehMesa(r) ? '' : rotuloCanal(r.canal), r.clienteId ? nomeCliente(r.clienteId) : r.nomeAvulso || (P.ctx.novo && P.ctx.novo.nome)].filter(Boolean).join(' · ') : 'Caixa rápido';
-    const rodape = Object.keys(TECLAS).filter(k => k !== 'abrir' && (NA_CONTA.includes(P.passo) ? ['desfazer', 'tirar', 'conta'].includes(k) : r ? k !== 'conta' && !(ehMesa(r) && ['desconto', 'canal'].includes(k)) : ['precos', 'desfazer'].includes(k)));
+    const rodape = Object.keys(TECLAS).filter(k => k !== 'abrir' && (NA_CONTA.includes(P.passo) ? ['desfazer', 'conta'].includes(k) || (k === 'tirar' && P.passo === 'contaMesa') : r ? k !== 'conta' && !(ehMesa(r) && ['desconto', 'canal'].includes(k)) : ['precos', 'desfazer'].includes(k)));
     return `<div class="rapido">
       <div class="rapido-topo"><span>${esc(trilha)}</span>${window.navigator.onLine ? '' : '<small>Sem internet: vendendo normalmente</small>'}</div>
       <label class="rapido-titulo" for="rapidoEntrada">${esc(atual.titulo)}</label>

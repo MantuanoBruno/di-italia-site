@@ -733,7 +733,9 @@ tr.inativo td { opacity: .55; }
 .linha-pagamento select { flex: 1; min-width: 0; }
 .linha-pagamento input { width: 120px; }
 [data-mesa-pessoas] { padding: 5px 9px; }
+#fecharMesa { min-width: 0; }
+.linha-pagamento .btn-icone { flex: none; }
 .erro-pagamento { margin: 6px 0; color: var(--vermelho); font-size: 12.5px; font-weight: 600; }
 .linha-transferir { display: grid; grid-template-columns: 1fr 72px auto; gap: 8px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--linha); font-size: 13px; }
 .linha-transferir small { display: block; color: var(--tinta-3); }
-@media (max-width: 760px) { .mapa-mesas { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); } }
+@media (max-width: 760px) { .mapa-mesas { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); } .linha-pagamento input { width: 92px; } }

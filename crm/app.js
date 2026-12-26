@@ -151,6 +151,8 @@ const siglaOrigem = o => ({ Maquininha: 'POS', iFood: 'iF', '99Food': '99' }[o] 
 
 // Pedidos: tipos e situações. As 4 primeiras situações são as colunas do quadro.
 const TIPOS_PEDIDO = ['Balcão', 'Delivery', 'Mesa', 'iFood', '99Food'];
+// Conta juntada em outra mesa ou liberada sem consumo: encerrou, mas não é um cancelamento.
+const encerrouSemCancelar = p => !!p.juntadaEm || (ehMesa(p) && p.status === 'Cancelado' && !p.itens.length);
 const ehMesa = p => p.tipo === 'Mesa'; // a conta da mesa é um pedido que continua recebendo itens (js/mesas.js)
 const COLUNAS_PEDIDO = ['Em preparo', 'Pronto', 'Saiu para entrega', 'Entregue'];
 const STATUS_PEDIDO = [...COLUNAS_PEDIDO, 'Finalizado', 'Cancelado'];
@@ -657,6 +659,9 @@ function erroCashbackAoMexer(p) {
     return `O cashback que este pedido gerou (${brl(p.cashbackGanho)}) já foi usado pelo cliente. Por isso ele não pode ser desfeito nem cancelado.`;
   return '';
 }
+// O pagamento já caiu na conta: desfazer a venda deixaria um recebido sem venda.
+const erroAoDesfazer = p => erroCashbackAoMexer(p) || (p.status === 'Finalizado' && db.recebiveis.some(r => r.recebido && (p.vendaIds || []).includes(r.vendaId))
+  ? 'O pagamento deste pedido já foi marcado como recebido. Em "A receber", clique em "Desfazer" nele antes.' : '');
 // Quanto o pedido gera de cashback (só cliente cadastrado, fora iFood/99, que têm o cliente deles).
 function cashbackDoPedido(p) {
   const c = db.config;
@@ -1886,11 +1891,11 @@ const PAGINAS = {
     const todosAbertos = filtrarBusca('pedidos', db.pedidos.filter(p => pedidoNoQuadro(p) && doTipo(p))).sort((a, b) => a.criadoEm.localeCompare(b.criadoEm));
     const agendados = todosAbertos.filter(pedidoAguardando).sort((a, b) => a.agendadoPara.localeCompare(b.agendadoPara));
     const abertos = todosAbertos.filter(p => !pedidoAguardando(p));
-    const deHoje = db.pedidos.filter(p => p.data === h && p.status !== 'Cancelado');
+    const deHoje = db.pedidos.filter(p => p.data === h && p.status !== 'Cancelado' && !(ehMesa(p) && pedidoAberto(p)));
     const atrasados = db.pedidos.filter(pedidoAtrasado);
     const colAtiva = f('pedColuna', 'Em preparo');
     const diaFim = f('pedDia', h);
-    const encerrados = filtrarBusca('pedidos', db.pedidos.filter(p => !pedidoAberto(p) && !p.juntadaEm && p.data === diaFim && doTipo(p))).sort((a, b) => b.numero - a.numero);
+    const encerrados = filtrarBusca('pedidos', db.pedidos.filter(p => !pedidoAberto(p) && !encerrouSemCancelar(p) && p.data === diaFim && doTipo(p))).sort((a, b) => b.numero - a.numero);
     const sel = estado.selecionado && estado.selecionado.tipo === 'pedidos' ? estado.selecionado.id : '';
     const cartao = p => {
       const min = minutosDesde(p.agendadoPara ? p.horarios['Em preparo'] : p.criadoEm);
@@ -1920,7 +1925,7 @@ const PAGINAS = {
       `<div class="kpis" style="margin-bottom:18px">
         ${kpi('Em andamento', db.pedidos.filter(p => pedidoNoQuadro(p) && !pedidoAguardando(p)).length, db.pedidos.some(pedidoAguardando) ? `+ ${db.pedidos.filter(pedidoAguardando).length} agendado(s)` : 'pedidos no quadro', 'destaque')}
         ${kpi('Atrasados', atrasados.length, atrasados.length ? 'passaram do horário previsto' : 'nenhum atraso', atrasados.length ? 'alerta' : '')}
-        ${kpi('Pedidos hoje', deHoje.length, `${db.pedidos.filter(p => p.data === h && p.status === 'Cancelado' && !p.juntadaEm).length} cancelado(s)`)}
+        ${kpi('Pedidos hoje', deHoje.length, `${db.pedidos.filter(p => p.data === h && p.status === 'Cancelado' && !encerrouSemCancelar(p)).length} cancelado(s)`)}
         ${kpi('Vendido hoje', brl(soma(deHoje, p => p.total)), deHoje.length ? 'ticket médio ' + brl(soma(deHoje, p => p.total) / deHoje.length) : '')}
       </div>
       <div class="filtros">
@@ -1995,7 +2000,7 @@ const PAGINAS = {
     const de = f('relDe', iniMes), ate = f('relAte', h);
     const doMes = db.pedidos.filter(p => p.data >= de && p.data <= ate);
     const validos = doMes.filter(p => p.status !== 'Cancelado');
-    const cancelados = doMes.filter(p => p.status === 'Cancelado' && !p.juntadaEm); // conta juntada em outra mesa não é cancelamento
+    const cancelados = doMes.filter(p => p.status === 'Cancelado' && !encerrouSemCancelar(p));
     const total = soma(validos, p => p.total);
     // Tempo de entrega: da criação até "Entregue", só delivery.
     const tempos = validos.filter(p => p.tipo === 'Delivery' && p.horarios && p.horarios.Entregue).map(p => (new Date(p.horarios.Entregue) - new Date(inicioReal(p))) / 60000).filter(m => m >= 0 && m < 600);
@@ -2515,7 +2520,7 @@ function comandaHTML(p, via, setor = '') {
     (p.tipo === 'Delivery' ? `<br>${esc(enderecoTexto(e))}${e.referencia ? `<br>Ref.: ${esc(e.referencia)}` : ''}` : '') + '<hr>' +
     (ehMesa(p) ? Mesas.itensAgrupados(p) : p.itens || []).map(i => L(`${num(i.qtd)}x ${esc(i.nome)}${i.obs ? ` (${esc(i.obs)})` : ''}`, precos ? brl(i.preco * i.qtd) : '') + detalheItemLinhas(i).map(l => `<div>&nbsp;&nbsp;${esc(l)}</div>`).join('')).join('') + '<hr>' +
     L('Itens', brl(p.subtotal)) + (Number(p.taxaEntrega) ? L('Entrega', brl(p.taxaEntrega)) : '') +
-    (Number(p.taxaServico) ? L(`Serviço (${num(p.taxaServicoPct)}%, opcional)`, brl(p.taxaServico)) : '') + (Number(p.acrescimo) ? L('Acréscimo', brl(p.acrescimo)) : '') + (Number(p.desconto) ? L('Desconto', '- ' + brl(p.desconto)) : '') + (Number(p.descontoCupom) ? L('Cupom ' + esc(p.cupomCodigo), '- ' + brl(p.descontoCupom)) : '') + (Number(p.cashbackUsado) ? L('Cashback', '- ' + brl(p.cashbackUsado)) : '') +
+    (ehMesa(p) && Number(p.desconto) ? L('Desconto', '- ' + brl(p.desconto)) : '') + (Number(p.taxaServico) ? L(`Serviço (${num(p.taxaServicoPct)}%, opcional)`, brl(p.taxaServico)) : '') + (Number(p.acrescimo) ? L('Acréscimo', brl(p.acrescimo)) : '') + (Number(p.desconto) && !ehMesa(p) ? L('Desconto', '- ' + brl(p.desconto)) : '') + (Number(p.descontoCupom) ? L('Cupom ' + esc(p.cupomCodigo), '- ' + brl(p.descontoCupom)) : '') + (Number(p.cashbackUsado) ? L('Cashback', '- ' + brl(p.cashbackUsado)) : '') +
     (Number(p.acrescimoForma) ? L('Acréscimo pagamento', brl(p.acrescimoForma)) : '') + (Number(p.caixinha) ? L('Caixinha', brl(p.caixinha)) : '') +
     `<div class="l grande"><span>TOTAL</span><span>${brl(p.total)}</span></div>` +
     (ehMesa(p) && p.pessoas > 1 ? L(`Por pessoa (${p.pessoas})`, brl(p.total / p.pessoas)) : '') +
@@ -2618,7 +2623,7 @@ function mudarEtapa(p, nova) {
   if (voltando) { delete p.horarios[p.status]; if (p.status === 'Cancelado') { p.motivoCancelamento = ''; p.detalheCancelamento = ''; } } // apaga o horário da etapa desfeita
   else p.horarios[nova] = new Date().toISOString();
   p.status = nova;
-  if (ehMesa(p)) p.situacaoEm = new Date().toISOString();
+  if (ehMesa(p)) Mesas.marcar(p, 'situacao');
   if (nova === 'Finalizado') finalizarPedido(p);
 }
 // Pedido finalizado vira lançamento no Faturamento (um por forma de pagamento).
@@ -2626,14 +2631,24 @@ function mudarEtapa(p, nova) {
 const canalDoPedido = p => ({ Balcão: 'Balcão', Delivery: 'Delivery próprio', iFood: 'iFood', '99Food': '99Food' }[p.tipo] || 'Salão');
 function finalizarPedido(p) {
   desfazerFinalizacao(p); // nunca lança duas vezes
+  if (ehMesa(p)) p.data = hoje(); // a conta aberta antes da meia-noite é uma venda do dia em que foi paga
   p.cashbackGanho = cashbackDoPedido(p);
   p.cashbackVence = p.cashbackGanho && Number(db.config.cashbackValidade) > 0 ? somaDias(hoje(), Number(db.config.cashbackValidade)) : '';
-  // O id da venda vem do pedido: se dois aparelhos sem internet finalizarem o mesmo pedido, sai uma venda só.
-  p.vendaIds = (p.pagamentos || []).filter(x => Number(x.valor) > 0).map((x, i) => {
-    const v = { id: `v-${p.id}-${i + 1}`, criadoEm: new Date().toISOString(), data: p.data > hoje() ? hoje() : p.data, valor: arred(Number(x.valor)), canal: canalDoPedido(p), forma: x.forma, obs: `Pedido nº ${p.numero} · ${nomeDoPedido(p)}`, pedidoId: p.id, caixaId: (caixaAberto() || {}).id || '' };
-    db.vendas.push(v);
+  p.caixaId = (caixaAberto() || {}).id || '';
+  p.vendaIds = vendasDoPedido(p).map(v => { db.vendas.push(v); sincronizarRecebivel(v); return v.id; });
+}
+// As vendas de um pedido finalizado saem só do que está gravado nele. O id também vem do pedido: se dois aparelhos
+// sem internet finalizarem o mesmo pedido, sai uma venda só.
+const vendasDoPedido = p => (p.pagamentos || []).filter(x => Number(x.valor) > 0).map((x, i) => ({ id: `v-${p.id}-${i + 1}`, criadoEm: p.horarios.Finalizado || new Date().toISOString(), data: p.data > hoje() ? hoje() : p.data,
+  valor: arred(Number(x.valor)), canal: canalDoPedido(p), forma: x.forma, obs: `Pedido nº ${p.numero} · ${nomeDoPedido(p)}`, pedidoId: p.id, caixaId: p.caixaId || '' }));
+// O pedido ganhou outra situação ao juntar o que dois aparelhos fizeram: as vendas passam a ser as da situação que valeu.
+function acertarVendas(p) {
+  const certas = p.status === 'Finalizado' ? vendasDoPedido(p) : [], ids = certas.map(v => v.id);
+  db.vendas.filter(v => v.pedidoId === p.id && !ids.includes(v.id)).forEach(v => { ENT.vendas.aoExcluir(v); db.vendas = db.vendas.filter(x => x !== v); });
+  certas.forEach(v => {
+    const atual = buscarPor('vendas', v.id);
+    if (atual) Object.assign(atual, v); else db.vendas.push(v);
     sincronizarRecebivel(v);
-    return v.id;
   });
 }
 function desfazerFinalizacao(p) {
@@ -3244,6 +3259,9 @@ document.getElementById('formJanela').addEventListener('submit', e => {
   janela.close();
 });
 
+// Enter segurado não confirma duas janelas seguidas nem aperta o mesmo botão várias vezes.
+janela.addEventListener('keydown', e => { if (e.key === 'Enter' && e.repeat && e.target.tagName !== 'TEXTAREA') e.preventDefault(); });
+
 /* ---------- 14. Avisos rápidos ---------- */
 let timerAviso;
 function avisar(msg, erro = false) {
@@ -3467,7 +3485,7 @@ const ACOES = {
     const p = buscarPor('pedidos', el.dataset.id); if (!p) return;
     const ant = etapaAnterior(p); if (!ant) return;
     if (ehMesa(p)) return Mesas.reabrir(p);
-    const eCb = erroCashbackAoMexer(p); if (eCb) return avisar(eCb, true);
+    const eCb = erroAoDesfazer(p); if (eCb) return avisar(eCb, true);
     if (p.status === 'Finalizado' && pedidoEmCaixaFechado(p)) return avisar(`O caixa em que o pedido nº ${p.numero} foi finalizado já foi fechado. Reabra esse caixa para desfazer.`, true);
     const fazer = () => { mudarEtapa(p, ant); salvar(); renderizar(); avisar(`Pedido nº ${p.numero} voltou para "${ant}".`); };
     if (p.status === 'Cancelado' && pedePin('cancelar')) return janelaPersonalizada('Reabrir pedido?', `<p class="largo" style="margin:0">O pedido nº ${p.numero} volta para "${ant}".</p>${campoPinHTML()}`, 'Reabrir', () => { const e = checarPin(); if (e) return e; fazer(); return null; });
@@ -3479,17 +3497,20 @@ const ACOES = {
     const p = buscarPor('pedidos', el.dataset.id); if (!p || !podeCancelar(p)) return;
     const eCb = erroCashbackAoMexer(p); if (eCb) return avisar(eCb, true);
     const motivos = db.config.motivosCancelamento || [];
-    janelaPersonalizada(`Cancelar pedido nº ${p.numero}?`,
+    janelaPersonalizada(ehMesa(p) ? `Cancelar a conta da mesa ${p.mesa}?` : `Cancelar pedido nº ${p.numero}?`,
       `<div class="campo largo"><label for="motivoCanc">Motivo <span class="obrig">*</span></label><select id="motivoCanc"><option value="">Escolha o motivo...</option>${motivos.map(m => `<option>${esc(m)}</option>`).join('')}<option value="__outro">Outro motivo</option></select></div>
       <div class="campo largo"><label for="detalheCanc">Detalhe <small>(obrigatório em "Outro motivo")</small></label><textarea id="detalheCanc" rows="2"></textarea></div>
       ${pedePin('cancelar') ? campoPinHTML() : ''}`,
-      'Cancelar pedido', () => {
+      ehMesa(p) ? 'Cancelar a conta' : 'Cancelar pedido', () => {
         const m = document.getElementById('motivoCanc').value, det = document.getElementById('detalheCanc').value.trim();
         if (!m) return 'Escolha o motivo do cancelamento.';
         if (m === '__outro' && !det) return 'Escreva o motivo do cancelamento.';
         const e = checarPin(); if (e) return e;
+        const p = buscarPor('pedidos', el.dataset.id); // pode ter mudado enquanto a janela estava aberta
+        if (!p || !podeCancelar(p)) return 'Este pedido mudou em outro computador e não pode mais ser cancelado.';
         mudarEtapa(p, 'Cancelado'); p.motivoCancelamento = m === '__outro' ? 'Outro motivo' : m; p.detalheCancelamento = det;
-        salvar(); renderizar(); avisar(`Pedido nº ${p.numero} cancelado.`);
+        if (ehMesa(p)) Mesas.avisarPreparo(p, p.itens, textoCancelamento(p));
+        salvar(); renderizar(); avisar(ehMesa(p) ? `Conta da mesa ${p.mesa} cancelada.` : `Pedido nº ${p.numero} cancelado.`);
       });
   },
   editarPedido: el => {
@@ -3646,7 +3667,7 @@ const ACOES = {
   imprimirPedido: el => {
     const p = buscarPor('pedidos', el.dataset.id); if (!p) return;
     if (ehMesa(p) && el.dataset.via !== 'cozinha') Mesas.contaPedida(p);
-    if (el.dataset.via === 'cozinha') imprimir(el.dataset.setor ? [comandaDoSetor(p, el.dataset.setor)] : comandasPreparo(p));
+    if (el.dataset.via === 'cozinha') imprimir(el.dataset.setor ? [comandaDoSetor(p, el.dataset.setor)] : comandasPreparo(ehMesa(p) ? { ...p, avisoComanda: '(REPETIDA)' } : p));
     else imprimir(Array(Math.min(3, Math.max(1, Number(db.config.comandaVias) || 1))).fill({ html: comandaHTML(p, el.dataset.via), destino: '@cliente', titulo: `Pedido ${p.numero} · Via do cliente` }));
   },
   verCarrinho: () => document.getElementById('detalhes').scrollIntoView({ behavior: 'smooth' }),

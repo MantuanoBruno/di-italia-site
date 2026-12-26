@@ -278,9 +278,13 @@ window.Nuvem = (function () {
 
   // Conta de mesa: dois aparelhos podem lançar itens nela ao mesmo tempo. Em vez de valer um dos lados, junta os dois.
   const ehContaDeMesa = (l, local) => l.tipo === 'pedidos' && !l.apagado && local && local.tipo === 'Mesa' && l.dados.tipo === 'Mesa';
-  function receberMesa(l) {
-    const { conta, sobra } = Mesas.juntarVersoes(db.pedidos.find(p => p.id === l.id), l.dados);
+  // "conferir" recebe o id das contas que mudaram de situação (fechada, reaberta...): as vendas delas são acertadas no fim.
+  function receberMesa(l, conferir, local = db.pedidos.find(p => p.id === l.id)) {
+    const situacao = p => p.status + '|' + (p.fechamentoId || ''), antes = situacao(local);
+    const { conta, sobra, avisos } = Mesas.juntarVersoes(local, l.dados);
+    if (situacao(conta) !== antes || situacao(conta) !== situacao(l.dados)) conferir.add(l.id);
     porNoDb(db, { ...l, dados: conta });
+    avisos.forEach(a => avisar(a, true));
     if (!sobra || db.pedidos.some(p => p.id === sobra.id)) return;
     db.pedidos.push({ ...sobra, numero: proximoNumeroPedido() });
     avisar(`A mesa ${sobra.mesa} foi fechada em outro computador, mas ainda havia itens novos: eles ficaram numa conta aberta.`, true);
@@ -288,6 +292,7 @@ window.Nuvem = (function () {
   // Antes de enviar uma conta que mudou aqui, busca como ela está na nuvem.
   async function juntarMesasAntesDeEnviar() {
     const ids = diferencas(db).filter(l => ehContaDeMesa(l, l.dados) && marcas.has(l._k)).map(l => l.id);
+    const conferir = new Set();
     let juntou = false;
     for (let i = 0; i < ids.length; i += 50) {
       const { data, error, status: http } = await cliente().from('registros').select('id, dados')
@@ -296,10 +301,10 @@ window.Nuvem = (function () {
       data.forEach(r => {
         const l = { tipo: 'pedidos', ...r }, m = marcaDe(r.dados);
         if (marcas.get('pedidos|' + r.id) === m || !ehContaDeMesa(l, db.pedidos.find(p => p.id === r.id))) return;
-        receberMesa(l); marcas.set('pedidos|' + r.id, m); juntou = true;
+        receberMesa(l, conferir); marcas.set('pedidos|' + r.id, m); juntou = true;
       });
     }
-    if (juntou) { guardar(); redesenhar(); }
+    if (juntou) { Mesas.depoisDeReceber(conferir); guardar(); redesenhar(); }
     return '';
   }
 
@@ -313,6 +318,7 @@ window.Nuvem = (function () {
       const la = naNuvem.get(l._k);
       return l.tipo !== 'config' && (la === undefined ? !l.apagado : la === marcas.get(l._k));
     });
+    const mesasDaqui = diferencas(db).filter(l => ehContaDeMesa(l, l.dados) && !minhas.includes(l)).map(l => l.dados); // mudaram nos dois lados
     const vivas = linhas.filter(l => !l.apagado), config = vivas.find(l => l.tipo === 'config');
     const d = dbDasLinhas(vivas);
     minhas.forEach(l => porNoDb(d, l));
@@ -321,6 +327,9 @@ window.Nuvem = (function () {
     if (config) { juntarConfig(config.dados); d.config = db.config; } // campo a campo, com o maior número de pedido
     else d.config = db.config;
     db = Object.assign(bancoVazio(), d);
+    const conferir = new Set();
+    mesasDaqui.forEach(p => { const la = db.pedidos.find(x => x.id === p.id); if (la && ehMesa(la)) receberMesa({ tipo: 'pedidos', id: p.id, dados: structuredClone(la) }, conferir, p); });
+    if (mesasDaqui.length) Mesas.depoisDeReceber(conferir);
     recuperada = false;
     if (guardar()) Guarda.recuperacaoConferida(CHAVE);
     carregar(); // completa as listas que não vieram da nuvem
@@ -444,7 +453,7 @@ window.Nuvem = (function () {
     // Enviamos algo enquanto a resposta vinha? Ela pode estar velha e desfaria a mudança: a próxima busca resolve.
     if (envios !== enviosAntes) { atualizarStatus(); return; }
     let mudouAlgo = false, juntou = false;
-    const d = db;
+    const d = db, conferir = new Set();
     data.forEach(l => {
       if (!ultimo || l.atualizado_em > ultimo) ultimo = l.atualizado_em;
       const k = l.tipo + '|' + l.id;
@@ -452,7 +461,7 @@ window.Nuvem = (function () {
       if ((marcas.get(k) || null) === m) return; // já temos essa versão
       // Mudança local ainda não enviada? A deste aparelho vale (vai ser enviada em seguida).
       const local = l.tipo === 'config' ? d.config : (d[l.tipo] || []).find(x => String(x.id) === l.id);
-      if (ehContaDeMesa(l, local)) { receberMesa(l); marcas.set(k, m); mudouAlgo = juntou = true; return; }
+      if (ehContaDeMesa(l, local)) { receberMesa(l, conferir); marcas.set(k, m); mudouAlgo = juntou = true; return; }
       const marcaLocal = local ? marcaDe(local) : null;
       if (marcaLocal !== (marcas.get(k) || null)) {
         if (l.tipo === 'config' && !l.apagado) { juntarConfig(l.dados); mudouAlgo = true; }
@@ -462,7 +471,9 @@ window.Nuvem = (function () {
       porNoDb(d, l);
       if (m) marcas.set(k, m); else marcas.delete(k);
       mudouAlgo = true;
+      if (l.tipo === 'pedidos' && !l.apagado && l.dados.tipo === 'Mesa') juntou = true; // conta nova: pode ter item repetido
     });
+    if (juntou) Mesas.depoisDeReceber(conferir);
     guardar(mudouAlgo);
     atualizarStatus();
     if (mudouAlgo) redesenhar();

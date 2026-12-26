@@ -5,7 +5,8 @@ ela já entra no caixa, no faturamento, nos relatórios e na nuvem sem código s
 
 ## Situações
 - Aberta = `status: 'Em preparo'`. Fechada = `Finalizado` (cria as vendas). Não aparece no quadro de pedidos.
-- `contaEm`: hora em que a conta foi impressa (a mesa fica dourada). Lançar outro item apaga.
+- `contaEm` e `contaTotal`: quando a conta foi impressa e com que valor. A mesa fica dourada enquanto o total for esse.
+- `data`: vira o dia em que a conta foi paga (a mesa pode abrir antes da meia-noite).
 - `juntadaEm`: a conta foi toda para outra mesa. Fica como `Cancelado`, mas não conta como cancelamento.
 
 ## Listas que só crescem
@@ -17,9 +18,18 @@ ela já entra no caixa, no faturamento, nos relatórios e na nuvem sem código s
 
 `itens` é calculado: lançamentos menos baixas (`recalcular()`). **Nunca mude `itens` direto numa mesa.**
 Como nada é apagado, dois computadores que mexeram na mesma mesa são juntados somando as listas
-(`juntarVersoes()`, chamada pelo `nuvem.js`). Dado simples (mesa, pessoas, serviço): vale o de `mudadoEm` mais
-recente. Situação e pagamento: vale o de `situacaoEm` mais recente. Se um fechou a conta e o outro tinha itens
-novos, esses itens viram outra conta aberta, com aviso.
+(`juntarVersoes()`, chamada pelo `nuvem.js`).
+
+## Dois computadores na mesma mesa
+- **Dados simples** (`GRUPOS`: mesa, pessoas, cliente, serviço, desconto): cada grupo conta quantas vezes mudou, em
+  `versoes`. Vale o lado que mudou mais vezes; a hora só desempata. Assim um relógio errado não atrapalha.
+  Mude sempre por `mudar(p, dados)`, que conta sozinho.
+- **Situação e pagamento** (`DA_SITUACAO`): dinheiro recebido vale mais que conta aberta ou cancelada. Se os dois
+  receberam, fica o recebimento de maior valor e o histórico avisa para conferir o caixa. As vendas são refeitas a
+  partir da conta que valeu (`acertarVendas()` no `app.js`).
+- **Item novo numa conta já paga** no outro computador: vai para outra conta aberta ("sobra"), com aviso.
+- **O mesmo item em duas contas** (uma foi paga e a outra o recebeu por transferência, ou os dois o transferiram):
+  `tirarRepetidos()` tira da conta de destino e escreve o motivo. Se ela já foi paga, avisa no histórico.
 
 ## Regras
 - Configurações > Mesas: quantidade (0 = não usa), taxa de serviço sugerida e motivos de estorno.
