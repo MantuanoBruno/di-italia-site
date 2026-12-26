@@ -86,8 +86,8 @@ export const apagarPasta = p => rmSync(p, { recursive: true, force: true, maxRet
 export async function abrirPrograma(banco, dados) {
   const programa = await _electron.launch({
     executablePath: process.env.CRM_EXECUTAVEL || caminhoElectron,
-    // O endereço do Supabase leva a lugar nenhum: nem o primeiro carregamento chega ao banco real.
-    args: [...(process.env.CRM_EXECUTAVEL ? [] : [PASTA]), '--user-data-dir=' + dados, '--no-proxy-server', '--host-resolver-rules=MAP * 127.0.0.1:9', ...(process.platform === 'linux' ? ['--no-sandbox'] : [])]
+    // O endereço do Supabase leva a lugar nenhum: nem o primeiro carregamento chega ao banco real (só o próprio computador fica de fora).
+    args: [...(process.env.CRM_EXECUTAVEL ? [] : [PASTA]), '--user-data-dir=' + dados, '--no-proxy-server', '--host-resolver-rules=MAP * 127.0.0.1:9, EXCLUDE 127.0.0.1', ...(process.platform === 'linux' ? ['--no-sandbox'] : [])]
   });
   const contexto = programa.context();
   await contexto.route(/^https?:/, r => banco.atender(r));

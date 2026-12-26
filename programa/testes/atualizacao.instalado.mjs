@@ -33,7 +33,7 @@ const a = await abrirPrograma(banco, dados);
 await entrar(a.tela);
 const antes = await versao(a);
 await a.tela.evaluate(() => { db.clientes.push({ id: 'antes', nome: 'Cliente de antes' }); salvar(); });
-await a.tela.waitForSelector('#avisoAtualizacao', { timeout: 120000 });
+await a.tela.waitForSelector('#avisoAtualizacao', { timeout: 120000 }).catch(async e => { throw new Error(`${e.message}\nAtualização: ${JSON.stringify(await a.tela.evaluate(() => window.programa.atualizacao.situacao()))}`); });
 console.log('Versão nova baixada. Atualizando a', antes);
 await a.tela.click('#avisoAtualizacao');
 const fechou = new Promise(r => a.programa.once('close', r));
