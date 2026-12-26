@@ -38,7 +38,7 @@ clica em "Versão nova pronta" ou aceita a pergunta ao fechar. Antes de trocar, 
 
 1. Mude o número em `version`, no `package.json` (ex.: 0.3.0 → 0.3.1), e rode `npm install` para atualizar o `package-lock.json`.
 2. No Pull Request, o GitHub testa tudo num Windows, inclusive uma atualização de verdade. Se passar, publica como versão de
-   **teste** (Pre-release). Só recebem os programas com "Receber versões de teste" ligado em **Este computador**. Enquanto a versão
+   **teste** (Pre-release). Só recebem os programas com "Receber também as versões de teste" ligado em **Este computador**. Enquanto a versão
    começa com 0, isso já vem ligado.
 3. Quando o Pull Request entra na `main`, a mesma versão vira a **oficial**. Se o código mudou depois do teste, é preciso um número novo.
 

@@ -126,6 +126,7 @@ comPrograma('links de fora não abrem dentro do programa e o e-mail aponta para 
 
 comPrograma('o programa se identifica para o servidor sem acentos, seja qual for o nome dele', async ({ abrir }) => {
   const { programa, tela } = await abrir();
+  await tela.waitForSelector('#email'); // já parou de trocar de página
   const texto = await tela.evaluate(() => navigator.userAgent);
   assert.match(texto, /^[\x20-\x7e]+$/);
   assert.match(texto, / SistemaRestaurante\/[\d.]+ Chrome\//);
