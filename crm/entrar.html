@@ -87,6 +87,15 @@
     function mensagem(el, texto, tipo) { el.textContent = texto || ''; el.className = 'msg' + (texto ? ' ' + tipo : ''); }
     const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+    // Troca para a tela do sistema. No Windows, a troca já parou no meio uma vez (vista só nos testes) e a pessoa
+    // ficaria olhando para "Entrar" sem nada acontecer: se esta página ainda estiver aqui depois de 8 segundos, tenta de novo.
+    let abrindo = false;
+    function abrirSistema() {
+      abrindo = true;
+      location.replace('index.html');
+      setTimeout(() => { console.warn('A tela do sistema não abriu. Tentando de novo.'); abrirSistema(); }, 8000);
+    }
+
     // Depois do login: decide se vai direto para o CRM ou se precisa escolher o restaurante.
     const querTrocar = new URLSearchParams(location.search).has('trocar'); // veio do botão "Trocar restaurante"
     async function seguir() {
@@ -95,8 +104,8 @@
       catch (e) { mostrarTela('formEntrar'); return mensagem($('msgEntrar'), Sessao.traduzirErro(e), 'erro'); }
       if (!lista.length) return mostrarTela('telaSemAcesso');
       const escolhida = lista.find(x => x.empresaId === Sessao.empresaEscolhida());
-      if (escolhida && !querTrocar) return location.replace('index.html');
-      if (lista.length === 1) { Sessao.escolherEmpresa(lista[0].empresaId); return location.replace('index.html'); }
+      if (escolhida && !querTrocar) return abrirSistema();
+      if (lista.length === 1) { Sessao.escolherEmpresa(lista[0].empresaId); return abrirSistema(); }
       $('olaNome').textContent = 'Olá, ' + lista[0].nome.split(' ')[0];
       $('listaRestaurantes').innerHTML = lista.map(x => `
         <button type="button" class="restaurante" data-empresa="${esc(x.empresaId)}">
@@ -109,7 +118,7 @@
 
     $('listaRestaurantes').addEventListener('click', e => {
       const b = e.target.closest('[data-empresa]');
-      if (b) { Sessao.escolherEmpresa(b.dataset.empresa); location.replace('index.html'); }
+      if (b) { Sessao.escolherEmpresa(b.dataset.empresa); abrirSistema(); }
     });
     document.querySelectorAll('[data-sair]').forEach(b => b.addEventListener('click', () => Sessao.sair()));
 
@@ -126,6 +135,7 @@
       $('btnEntrar').disabled = true; $('btnEntrar').textContent = 'Entrando...';
       try { await Sessao.entrar(email, senha, $('lembrar').checked); mensagem($('msgEntrar'), ''); await seguir(); }
       catch (err) { mensagem($('msgEntrar'), Sessao.traduzirErro(err), 'erro'); }
+      if (abrindo) return; // continua "Entrando..." até a outra tela aparecer
       $('btnEntrar').disabled = false; $('btnEntrar').textContent = 'Entrar';
     });
 

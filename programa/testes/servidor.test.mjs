@@ -69,7 +69,11 @@ comPrograma('servidor que não responde: o CRM abre mesmo assim', async ({ banco
 });
 
 comPrograma('primeira entrada com internet lenta: demora, mas abre', async ({ banco, abrir }) => {
-  const { tela } = await abrir();
+  const { tela, programa } = await abrir();
+  await programa.evaluate(({ webContents }) => {
+    const anotar = (...x) => (globalThis.passos ??= []).push([Date.now() % 1e6, ...x].join(' '));
+    for (const e of ['did-start-navigation', 'did-fail-load', 'did-fail-provisional-load', 'did-navigate']) webContents.getAllWebContents()[0].on(e, (ev, ...x) => anotar(e, ev.url ?? '', ...x));
+  });
   banco.regra = p => /user|membros/.test(p.caminho) ? pausa(3500).then(() => null) : null;
   await tela.waitForURL(/entrar\.html/);
   await tela.fill('#email', 'teste@exemplo.com');
@@ -78,10 +82,21 @@ comPrograma('primeira entrada com internet lenta: demora, mas abre', async ({ ba
   await tela.waitForURL(/index\.html/, { timeout: 30000 }).catch(async erro => {
     // Falhou uma vez no Windows sem dizer por quê: mostra o que estava na tela e o que o servidor recebeu.
     const visto = await tela.evaluate(() => [location.href, document.querySelector('#msgEntrar')?.textContent, document.querySelector('#btnEntrar')?.textContent, document.querySelector('#email')?.value]);
-    throw new Error(`${erro.message}\nTela: ${JSON.stringify(visto)}\nPedidos: ${banco.pedidosRecebidos.join(', ')}`);
+    throw new Error(`${erro.message}\nTela: ${JSON.stringify(visto)}\nPedidos: ${banco.pedidosRecebidos.join(', ')}\nNavegação: ${(await programa.evaluate(() => globalThis.passos ?? [])).join('\n')}`);
   });
   await crmAberto(tela);
   assert.deepEqual(await clientes(tela), ['Cliente da Nuvem']);
+});
+
+comPrograma('a troca para a tela do sistema para no meio: tenta de novo sozinha', async ({ abrir }) => {
+  const { tela, programa } = await abrir();
+  await tela.waitForURL(/entrar\.html/);
+  await programa.evaluate(({ webContents }) => { webContents.getAllWebContents()[0].once('will-navigate', e => { globalThis.parou = e.url; e.preventDefault(); }); });
+  await tela.fill('#email', 'teste@exemplo.com');
+  await tela.fill('#senha', 'senha-de-teste');
+  await tela.click('#btnEntrar');
+  await crmAberto(tela);
+  assert.equal(await programa.evaluate(() => globalThis.parou), 'app://crm/index.html');
 });
 
 comPrograma('uma resposta atrasada do servidor não desfaz o que acabou de ser salvo', async ({ banco, abrir }) => {
