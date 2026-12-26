@@ -75,7 +75,11 @@ comPrograma('primeira entrada com internet lenta: demora, mas abre', async ({ ba
   await tela.fill('#email', 'teste@exemplo.com');
   await tela.fill('#senha', 'senha-de-teste');
   await tela.click('#btnEntrar');
-  await tela.waitForURL(/index\.html/, { timeout: 30000 });
+  await tela.waitForURL(/index\.html/, { timeout: 30000 }).catch(async erro => {
+    // Falhou uma vez no Windows sem dizer por quê: mostra o que estava na tela e o que o servidor recebeu.
+    const visto = await tela.evaluate(() => [location.href, document.querySelector('#msgEntrar')?.textContent, document.querySelector('#btnEntrar')?.textContent, document.querySelector('#email')?.value]);
+    throw new Error(`${erro.message}\nTela: ${JSON.stringify(visto)}\nPedidos: ${banco.pedidosRecebidos.join(', ')}`);
+  });
   await crmAberto(tela);
   assert.deepEqual(await clientes(tela), ['Cliente da Nuvem']);
 });
