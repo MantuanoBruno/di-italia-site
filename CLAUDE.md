@@ -96,8 +96,7 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
   categoria com o mesmo tamanho), `regraSabores` ('media' ou 'maior'), `grupoIds`, ou `tipoProduto: 'Combo'`
   com `etapas` [{nome, categoria, min, max}]. No Novo pedido, `abrirMontador()` monta o item; o item guarda
   `tamanho`, `sabores`, `opcoes` e `combo` (texto pronto em `detalheItemLinhas()`).
-  Categorias e Complementos ficam em abas dentro do Cardápio (`abasCardapio()`), fora do menu.
-  A categoria também pode ter `grupoIds`: `gruposDe(p)` junta os da categoria + os do prato.
+  Categorias e Complementos ficam em abas do Cardápio (`abasCardapio()`). `gruposDe(p)` junta os `grupoIds` da categoria e do prato.
 - Testar: abrir `crm/index.html` no navegador (computador e celular, onde as tabelas viram cartões).
 - No Netlify, o CRM fica em `/crm/` (marcado `noindex`).
 - **Login (Supabase)**: `crm/entrar.html` (entrar, esqueci a senha, escolher restaurante) e `crm/nova-senha.html`
@@ -119,16 +118,15 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
   Sem rede, `Sessao.exigirLogin()` devolve o perfil guardado (`crm-perfil`) com `offline: true`; `Nuvem` só envia com login válido.
   As telas não podem depender da internet: fontes em `crm/fontes/`, bibliotecas em `js/vendor/`. Recurso externo novo é
   bloqueado pela regra de segurança em `programa/src/arquivos.ts`. A página fala com o computador só por `window.programa`.
-  Tela `#computador` (`js/computador.js`): impressoras por setor (`imprimir()` recebe `{html, destino, titulo}`), papéis que
-  não saíram, cópias de segurança. Se um cadastro de `VALE_O_DA_NUVEM` mudou nos dois lados, fica o da nuvem.
+  Tela `#computador` (`js/computador.js`): impressoras por setor (`imprimir()` recebe `{html, destino, titulo}`), cópias, atualização.
+  **Versão nova**: mude `version` em `programa/package.json`; o PR publica a de teste e a `main` a oficial (ver programa/README.md). Se um cadastro de `VALE_O_DA_NUVEM` mudou nos dois lados, fica o da nuvem.
 
 ### Pedidos e entregas (substitui o Saipos no delivery e balcão)
 
-- Menu "Pedidos e entregas": quadro de pedidos (`#pedidos`), novo pedido (`#novoPedido`),
-  bairros e taxas (`#bairros`), acerto de entregadores (`#acerto`) e relatório (`#relPedidos`).
-- Dados (versão 2 do banco): listas `pedidos`, `bairros` e `acertos` dentro do mesmo `db`.
-  Se faltar `bairros`, `carregar()` cria as 13 áreas iniciais (vindas do Saipos).
-- Tipos: Balcão, Retirada, Delivery, iFood e 99Food (iFood/99 lançados à mão).
+- Telas: `#rapido`, `#pedidos` (quadro), `#novoPedido`, `#bairros` (taxas), `#acerto` (entregadores), `#relPedidos`.
+- **Caixa rápido** (`js/rapido.js`): o pedido todo pelo teclado, uma pergunta por vez (`PASSOS`), usando o mesmo rascunho e as mesmas
+  regras do Novo pedido. F1 abre, F2/Esc volta; teclas trocáveis em `config.teclas`. Prato tem `codigoCurto` (4, 4/7, 2*4).
+- Dados: listas `pedidos`, `bairros` e `acertos` no `db`. Tipos: Balcão, Delivery, iFood e 99Food (Retirada é antigo).
   Etapas: Em preparo → Pronto → Saiu para entrega → Entregue → Finalizado (ou Cancelado).
 - Numeração: `config.proximoNumero` recomeça em 1 a cada dia (`config.dataNumero`).
 - Ao **finalizar**, o pedido vira uma venda por forma de pagamento (e recebível, se for o caso).
@@ -137,8 +135,8 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
 - Acerto: entregas + diárias (só Prestador, por dia trabalhado e não pago) − dinheiro em mãos.
 - Impressão: `comandaHTML()` monta a comanda de 72 mm em `#impressao` (só ela aparece no `@media print`).
 - No navegador, o limite é ~5 MB: Configurações tem "Arquivar pedidos antigos" (baixa .json e remove do app).
-- **Canais** (`db.canais`, página `#canais`): de onde veio o pedido (Telefone, WhatsApp, Site, Brendi...),
-  com `usos` e `comissao` (%) para o relatório. iFood/99Food são o próprio tipo. Pedido guarda `canal`.
+- **Canais** (`db.canais`, `#canais`): de onde veio o pedido, com `usos` e `comissao` (%). iFood/99Food são o próprio tipo. O canal já
+  vem marcado (`canalSugerido()`); à mão só os da equipe (`canaisManuais()`: balcão, telefone, WhatsApp). Os `automatico` ficam à parte.
 - **Senha do gerente** (`config.pinGerente`, 4 a 8 números): pedida para cancelar, reabrir cancelado,
   desfazer finalização e desconto acima de `descontoLivre` %. Com senha, a caixa das opções em
   Configurações fica travada (`estado.pinLiberado`). `checarPin()` bloqueia 1 min após 5 erros.

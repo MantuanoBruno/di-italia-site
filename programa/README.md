@@ -13,6 +13,7 @@ As telas são as mesmas da pasta [`crm/`](../crm/). Esta pasta só tem o que tra
 | `src/copias.ts` | Cópias de segurança automáticas e a volta para uma cópia |
 | `src/impressao.ts` | Imprime direto na impressora de cada setor |
 | `src/pin.ts` | Confere o PIN sem internet |
+| `src/atualizacao.ts` | Procura, baixa e instala a versão nova |
 | `testes/` | Abrem o programa de verdade, com um Supabase de mentira, e desligam a internet |
 | `icone/` | Ícone do programa |
 
@@ -29,7 +30,19 @@ npm run instalador   # gera o instalador do Windows na pasta instalador/
 
 As ferramentas de desenvolvedor só aparecem no programa instalado se ele for aberto com `--suporte`.
 
-O instalador também é gerado pelo GitHub em cada Pull Request (aba **Actions**, em **Artifacts**).
+## Como sai uma versão nova
+
+O programa instalado procura a versão nova ao abrir e a cada 3 horas, na página
+[Releases](https://github.com/MantuanoBruno/di-italia-site/releases). Ele baixa sem atrapalhar e só troca quando a pessoa
+clica em "Versão nova pronta" ou aceita a pergunta ao fechar. Antes de trocar, faz uma cópia de segurança dos dados.
+
+1. Mude o número em `version`, no `package.json` (ex.: 0.3.0 → 0.3.1), e rode `npm install` para atualizar o `package-lock.json`.
+2. No Pull Request, o GitHub testa tudo num Windows, inclusive uma atualização de verdade. Se passar, publica como versão de
+   **teste** (Pre-release). Só recebem os programas com "Receber versões de teste" ligado em **Este computador**. Enquanto a versão
+   começa com 0, isso já vem ligado.
+3. Quando o Pull Request entra na `main`, a mesma versão vira a **oficial**. Se o código mudou depois do teste, é preciso um número novo.
+
+A página Releases é pública, como o repositório.
 
 ## Como funciona sem internet
 
@@ -56,6 +69,7 @@ Windows, de qualquer marca, com papel de 58 ou 80 mm. Sem impressora escolhida, 
 
 ## Limites desta versão
 
+- iFood, 99Food e Brendi ainda não entram sozinhos: a integração com cada um ainda não existe.
 - Sem internet, o PIN só funciona para quem já o usou neste computador com internet. Os outros tocam no nome e entram só com
   as telas do dia a dia. Uma troca de PIN feita em outro aparelho só vale aqui depois de usada com internet.
 - Se dois aparelhos mudarem o mesmo cliente ou pedido, vale o último que enviar. No cardápio e nos preços, vale o da nuvem.
