@@ -286,7 +286,7 @@ window.Nuvem = (function () {
     porNoDb(db, { ...l, dados: conta });
     avisos.forEach(a => avisar(a, true));
     if (!sobra || db.pedidos.some(p => p.id === sobra.id)) return;
-    db.pedidos.push({ ...sobra, numero: proximoNumeroPedido() });
+    db.pedidos.push({ ...sobra, ...novaNumeracao() });
     avisar(`A mesa ${sobra.mesa} foi fechada em outro computador, mas ainda havia itens novos: eles ficaram numa conta aberta.`, true);
   }
   // Antes de enviar uma conta que mudou aqui, busca como ela está na nuvem.
@@ -482,9 +482,13 @@ window.Nuvem = (function () {
   }
 
   // Redesenha a tela, mas não no meio de uma digitação ou com uma janela aberta.
-  let redesenhoPendente = false;
+  let redesenhoPendente = false, apertando = false;
+  document.addEventListener('pointerdown', () => { apertando = true; }, true);
+  for (const fim of ['pointerup', 'pointercancel']) window.addEventListener(fim, () => { apertando = false; if (redesenhoPendente) setTimeout(redesenhar, 300); }, true);
   function redesenhar() {
-    const ocupado = (typeof janela !== 'undefined' && janela.open) || /INPUT|TEXTAREA|SELECT/.test((document.activeElement || {}).tagName || '');
+    const foco = document.activeElement || {};
+    // A busca do topo fica fora da parte redesenhada: não atrapalha. Um clique pela metade se perderia.
+    const ocupado = (typeof janela !== 'undefined' && janela.open) || apertando || (foco.id !== 'busca' && /INPUT|TEXTAREA|SELECT/.test(foco.tagName || ''));
     if (ocupado) { redesenhoPendente = true; return; }
     redesenhoPendente = false;
     if (typeof renderizar === 'function') renderizar();
@@ -662,6 +666,7 @@ window.Nuvem = (function () {
     async liberarEnvio() { acessoConferido = true; await enviar(); buscarNovidades(); },
 
     mostrarStatus: atualizarStatus,
+    redesenhar, // redesenha quando ninguém está digitando
     enviarAgora: enviar,
     buscarAgora: buscarNovidades
   };

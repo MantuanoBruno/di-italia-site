@@ -51,7 +51,7 @@ const nomeDaMesa = p => `Mesa ${p.mesa}${p.clienteId ? ' · ' + nomeCliente(p.cl
   const podeMexer = () => !window.paginaPermitida || paginaPermitida('mesas');
   function abrirConta(mesa, dados = {}) {
     const em = agora();
-    const p = { id: novoId(), numero: proximoNumeroPedido(), tipo: 'Mesa', mesa, pessoas: 1, canal: 'Salão', data: hoje(), criadoEm: em, versoes: {}, status: 'Em preparo', horarios: { 'Em preparo': em },
+    const p = { id: novoId(), ...novaNumeracao(), tipo: 'Mesa', mesa, pessoas: 1, canal: 'Salão', data: hoje(), criadoEm: em, versoes: {}, status: 'Em preparo', horarios: { 'Em preparo': em },
       lancadoPor: quemEstaUsando(), clienteId: '', nomeAvulso: '', telefoneAvulso: '', endereco: null, obs: '', prometidoPara: '', agendadoPara: '', entregadorId: '', valorEntregador: 0, acertoId: '',
       taxaEntrega: 0, taxaServicoPct: Number(db.config.taxaServicoPct) || 0, semServico: false, desconto: 0, acrescimo: 0, motivoAjuste: '', cupomCodigo: '', descontoCupom: 0, cashbackUsado: 0, caixinha: 0, acrescimoForma: 0, acrescimoPct: 0,
       contaEm: '', contaTotal: 0, pagamentos: [], trocoPara: 0, vendaIds: [], motivoCancelamento: '', itens: [], lancamentos: [], baixas: [], historico: [], ...dados };
@@ -75,25 +75,32 @@ const nomeDaMesa = p => `Mesa ${p.mesa}${p.clienteId ? ' · ' + nomeCliente(p.cl
     // "antes": como a conta estava ao abrir. Só o que a pessoa trocar aqui é gravado nela.
     return Object.assign(r, { mesa, antes: conta && { pessoas: conta.pessoas, clienteId: conta.clienteId, nomeAvulso: conta.nomeAvulso }, pessoas: conta ? conta.pessoas : '', contaId: conta ? conta.id : '', clienteId: conta ? conta.clienteId : '', nomeAvulso: conta ? conta.nomeAvulso : '' });
   }
-  // Chamado pelo confirmarRascunho() do app.js. Devolve um texto de erro, ou null quando deu certo.
-  function lancar(r) {
-    if (precisaAbrirCaixa()) return MSG_CAIXA_FECHADO;
+  // Grava os itens na conta (abre uma, se a mesa está livre). Usado pelas telas e pelo celular do garçom (rede.js).
+  // "ids" = ids já escolhidos para os lançamentos. Devolve { erro } ou { p, novos, nova, obs, por }.
+  function gravar(r, ids = []) {
+    if (precisaAbrirCaixa()) return { erro: MSG_CAIXA_FECHADO };
     const mesa = arrumarMesa(r.mesa), pessoas = Number(r.pessoas) || 1;
     let p = r.contaId ? contaAberta(r.contaId) : contaDa(mesa);
-    if (r.contaId && !p) { r.contaId = ''; return `A conta da mesa ${mesa} foi fechada enquanto você lançava. Confirme de novo para abrir outra conta.`; }
+    if (r.contaId && !p) { r.contaId = ''; return { erro: `A conta da mesa ${mesa} foi fechada enquanto você lançava. Confirme de novo para abrir outra conta.`, fechada: true }; }
     const erro = p ? '' : erroDaMesa(mesa);
-    if (erro) return erro;
-    if (!Number.isInteger(pessoas) || pessoas < 1 || pessoas > 200) return 'O número de pessoas vai de 1 a 200.';
-    if (!r.itens.length) return 'Coloque pelo menos um item.';
-    if (r.itens.some(i => !(Number(i.qtd) > 0))) return 'Há item com quantidade inválida.';
+    if (erro) return { erro };
+    if (!Number.isInteger(pessoas) || pessoas < 1 || pessoas > 200) return { erro: 'O número de pessoas vai de 1 a 200.' };
+    if (!r.itens.length) return { erro: 'Coloque pelo menos um item.' };
+    if (r.itens.some(i => !(Number(i.qtd) > 0))) return { erro: 'Há item com quantidade inválida.' };
     const nova = !p, em = agora(), por = quemEstaUsando(), obs = String(r.obs || '').trim();
     if (nova) p = abrirConta(mesa, { pessoas });
-    const novos = r.itens.map(i => ({ ...i, id: novoId(), obs: String(i.obs || '').trim(), em, por }));
+    const novos = r.itens.map((i, n) => ({ ...i, id: ids[n] || novoId(), obs: String(i.obs || '').trim(), em, por }));
     p.lancamentos.push(...novos);
     if (obs) anotar(p, `Recado para o preparo: ${obs}`);
     const antes = (r.contaId && r.antes) || { pessoas: 0, clienteId: '', nomeAvulso: '' }, clienteId = r.clienteId || '', nomeAvulso = clienteId ? '' : String(r.nomeAvulso || '').trim();
     mudar(p, { ...(clienteId !== antes.clienteId || nomeAvulso !== antes.nomeAvulso ? { clienteId, nomeAvulso } : {}), ...(Number(r.pessoas) && pessoas !== antes.pessoas ? { pessoas } : {}) });
     salvar();
+    return { p, novos, nova, obs, por };
+  }
+  // Chamado pelo confirmarRascunho() do app.js. Devolve um texto de erro, ou null quando deu certo.
+  function lancar(r) {
+    const { erro, p, novos, nova, obs, por } = gravar(r);
+    if (erro) return erro;
     if (db.config.imprimirAoConfirmar) setTimeout(() => imprimir(comandasPreparo({ ...p, itens: novos, obs, quem: por })), 50);
     estado.rascunho = novoRascunho('Balcão');
     estado.selecionado = { tipo: 'pedidos', id: p.id };
@@ -183,28 +190,35 @@ const nomeDaMesa = p => `Mesa ${p.mesa}${p.clienteId ? ' · ' + nomeCliente(p.cl
       passarItens(p, destino, p.itens.map(i => ({ id: i.id, qtd: i.qtd })));
       mudar(destino, { pessoas: Math.min(200, destino.pessoas + p.pessoas), ...(!destino.clienteId && !destino.nomeAvulso ? { clienteId: p.clienteId, nomeAvulso: p.nomeAvulso } : {}), ...(Number(p.desconto) ? { desconto: arred(Number(destino.desconto || 0) + Number(p.desconto)), motivoAjuste: [destino.motivoAjuste, p.motivoAjuste].filter(Boolean).join(' + ') } : {}) });
       if (!!p.semServico !== !!destino.semServico) { recado = ` Atenção: a taxa de serviço ficou ${destino.semServico ? 'recusada' : 'cobrada'}, como na mesa ${destino.mesa}.`; anotar(destino, `A taxa de serviço tinha sido ${p.semServico ? 'recusada' : 'cobrada'} na mesa ${antes}`); }
-      anotar(destino, `Juntou a conta da mesa ${antes} (nº ${p.numero})`); anotar(p, `Juntada na mesa ${destino.mesa} (nº ${destino.numero})`);
+      anotar(destino, `Juntou a conta da mesa ${antes} (nº ${numeroDe(p)})`); anotar(p, `Juntada na mesa ${destino.mesa} (nº ${numeroDe(destino)})`);
       encerrarJuntada(p, destino);
     }
     estado.selecionado = { tipo: 'pedidos', id: (destino || p).id };
     salvar(); renderizar(); avisar(destino ? `Mesa ${antes} juntada com a ${destino.mesa}. Total ${brl(destino.total)}.${recado}` : `A conta da mesa ${antes} agora está na mesa ${mesa}.`);
   }
   // O preparo fica sabendo do que não é mais para fazer, no mesmo papel e na mesma impressora do pedido.
+  const papelCancelar = (p, itens, motivo) => comandasPreparo({ ...p, itens, obs: motivo, avisoComanda: '*** CANCELAR ***', quem: quemEstaUsando() });
   function avisarPreparo(p, itens, motivo) {
-    if (db.config.imprimirAoConfirmar && itens.length) setTimeout(() => imprimir(comandasPreparo({ ...p, itens, obs: motivo, avisoComanda: '*** CANCELAR ***', quem: quemEstaUsando() })), 50);
+    if (db.config.imprimirAoConfirmar && itens.length) { const papeis = papelCancelar(p, itens, motivo); setTimeout(() => imprimir(papeis), 50); }
   }
-  function estornar(p, id, qtd, motivo, autorizou) {
+  // Só grava. Devolve { erro } ou { item } (o que saiu, já com a quantidade).
+  function gravarEstorno(p, id, qtd, motivo, autorizou, idBaixa = novoId()) {
     const i = p.itens.find(x => x.id === id);
-    if (!i) return 'Este item já saiu da conta.';
-    if (!(qtd > 0) || qtd > i.qtd) return `Digite de 1 a ${num(i.qtd)}.`;
-    p.baixas.push({ id: novoId(), lancId: id, qtd, tipo: 'estorno', motivo, em: agora(), por: quemEstaUsando(), autorizou });
+    if (!i) return { erro: 'Este item já saiu da conta.' };
+    if (!(qtd > 0) || qtd > i.qtd) return { erro: `Digite de 1 a ${num(i.qtd)}.` };
+    p.baixas.push({ id: idBaixa, lancId: id, qtd, tipo: 'estorno', motivo, em: agora(), por: quemEstaUsando(), autorizou });
     recalcular(p);
     salvar();
-    avisarPreparo(p, [{ ...i, qtd }], motivo + (i.deMesa ? ` (pedido na mesa ${i.deMesa})` : ''));
+    return { item: { ...i, qtd } };
+  }
+  function estornar(p, id, qtd, motivo, autorizou) {
+    const { erro, item: i } = gravarEstorno(p, id, qtd, motivo, autorizou);
+    if (erro) return erro;
+    avisarPreparo(p, [i], motivo + (i.deMesa ? ` (pedido na mesa ${i.deMesa})` : ''));
     renderizar(); avisar(`Estornado: ${num(qtd)}x ${i.nome}. Total da mesa ${p.mesa}: ${brl(p.total)}.`);
   }
   // Chamado quando a conta é impressa: a mesa muda de cor no mapa.
-  function contaPedida(p) { if (pedidoAberto(p) && !pediuConta(p)) { mudar(p, { contaEm: agora(), contaTotal: p.total }); salvar(); setTimeout(renderizar, 0); } }
+  function contaPedida(p) { if (pedidoAberto(p) && !pediuConta(p)) { mudar(p, { contaEm: agora(), contaTotal: p.total }); salvar(); setTimeout(window.pedidoDoCelular ? Nuvem.redesenhar : renderizar, 0); } }
 
   /* ---------- 4. Fechar e reabrir a conta ---------- */
   let F = null; // o fechamento aberto na janela: { id, linhas: [{ forma, valor }], recebido, desconto, motivo, semServico, visto }
@@ -298,7 +312,7 @@ const nomeDaMesa = p => `Mesa ${p.mesa}${p.clienteId ? ' · ' + nomeCliente(p.cl
     janelaPersonalizada(`Fechar a conta da mesa ${p.mesa}`, corpoFechamento(), 'Receber e fechar', () => {
       const atual = contaAberta(F.id);
       if (!atual) return FECHADA;
-      if (F.visto !== atual.total) { F.visto = atual.total; redesenharFechamento(); return `A conta mudou em outro computador: agora são ${brl(simular(F).total)}. Confira e confirme de novo.`; }
+      if (F.visto !== atual.total) { F.visto = atual.total; if (F.dividido) dividirIgual(); redesenharFechamento(); return `A conta mudou enquanto esta janela estava aberta: agora são ${brl(simular(F).total)}. Confira e confirme de novo.`; }
       const s = simular(F), erroDaConta = conferirFechamento(F);
       if (erroDaConta) return erroDaConta;
       if (descontoPedePin(s)) { // sempre: a conta pode ter diminuído depois da última autorização
@@ -313,7 +327,7 @@ const nomeDaMesa = p => `Mesa ${p.mesa}${p.clienteId ? ' · ' + nomeCliente(p.cl
     if (p.juntadaEm) return avisar('Esta conta foi juntada em outra mesa. Transfira os itens de volta pela outra conta.', true);
     if (loginSemCaixa() && p.status === 'Finalizado') return avisar('Seu acesso não mexe em pagamentos. Peça para quem está no caixa reabrir a conta.', true);
     const outra = contaDa(p.mesa, p.id);
-    if (outra) return avisar(`A mesa ${p.mesa} já tem outra conta aberta (nº ${outra.numero}). Feche ou mude de mesa essa conta antes.`, true);
+    if (outra) return avisar(`A mesa ${p.mesa} já tem outra conta aberta (nº ${numeroDe(outra)}). Feche ou mude de mesa essa conta antes.`, true);
     const erro = (podeMexer() ? '' : 'Seu acesso não mexe nas mesas.') || erroAoDesfazer(p) || (p.status === 'Finalizado' && pedidoEmCaixaFechado(p) ? 'O caixa em que esta conta foi recebida já foi fechado. Reabra esse caixa antes.' : '');
     if (erro) return avisar(erro, true);
     janelaPersonalizada(`Reabrir a conta da mesa ${p.mesa}?`, `<p class="largo" style="margin:0">${p.status === 'Finalizado' ? `O recebimento de ${brl(p.total)} sai do Faturamento e a` : 'A'} mesa volta a aceitar itens.</p>${pedePin('cancelar') ? campoPinHTML() : ''}`, 'Reabrir', () => {
@@ -363,7 +377,7 @@ const nomeDaMesa = p => `Mesa ${p.mesa}${p.clienteId ? ' · ' + nomeCliente(p.cl
     const ids = new Set(lancamentos.map(l => l.id)), em = lancamentos[0].em;
     const sobra = { ...outra, id: `${outra.id}-${lancamentos[0].id}`, lancamentos, baixas: outra.baixas.filter(b => ids.has(b.lancId)), criadoEm: em, status: 'Em preparo', horarios: { 'Em preparo': em }, versoes: {}, fechamentoId: '', caixaId: '', contaEm: '', contaTotal: 0,
       pagamentos: [], trocoPara: 0, vendaIds: [], desconto: 0, motivoAjuste: '', acrescimoForma: 0, acrescimoPct: 0, cashbackGanho: 0, cashbackVence: '',
-      historico: [{ id: 'h-' + lancamentos[0].id, em, por: '', texto: `Itens lançados enquanto a conta nº ${vale.numero} era fechada em outro computador` }] };
+      historico: [{ id: 'h-' + lancamentos[0].id, em, por: '', texto: `Itens lançados enquanto a conta nº ${numeroDe(vale)} era fechada em outro computador` }] };
     recalcular(sobra);
     return { conta, sobra: sobra.itens.length ? sobra : null, avisos };
   }
@@ -384,7 +398,7 @@ const nomeDaMesa = p => `Mesa ${p.mesa}${p.clienteId ? ' · ' + nomeCliente(p.cl
         }
       }
       if (!(demais > 0)) return;
-      const motivo = minha ? `Também saiu da mesa ${o.mesa} em outro computador` : `Já cobrado na mesa ${o.mesa} (conta nº ${o.numero})`, vivo = d.itens.find(i => i.id === l.id);
+      const motivo = minha ? `Também saiu da mesa ${o.mesa} em outro computador` : `Já cobrado na mesa ${o.mesa} (conta nº ${numeroDe(o)})`, vivo = d.itens.find(i => i.id === l.id);
       if (pedidoAberto(d) && vivo) { d.baixas.push({ id, lancId: l.id, qtd: Math.min(demais, vivo.qtd), tipo: 'estorno', motivo, em: l.em, por: '' }); recalcular(d); }
       else if (d.status !== 'Cancelado') d.historico.push({ id, em: l.em, por: '', texto: `Confira: ${num(demais)}x ${l.nome} pode ter sido cobrado duas vezes. ${motivo}.` });
       else return;
@@ -430,7 +444,7 @@ const nomeDaMesa = p => `Mesa ${p.mesa}${p.clienteId ? ' · ' + nomeCliente(p.cl
       </div>
       <div class="mapa-mesas">${mapa().map(c => c.html).join('') || '<p class="vazio">Nenhuma mesa. Diga quantas o salão tem em Configurações > Mesas.</p>'}</div>
       <div class="secao-titulo"><h2>Contas fechadas hoje</h2></div>` +
-      tabela(['Mesa', 'Fechada às', 'Pagamento', '#Total'], fechadas.map(p => `<tr class="clicavel" data-acao="detalhe" data-tipo="pedidos" data-id="${p.id}"><td><b>${esc(nomeDaMesa(p))}</b><small>conta nº ${p.numero}</small></td><td>${horaDe(p.horarios.Finalizado)}</td><td>${esc(formasDoPedido(p))}</td><td class="num"><b>${brl(p.total)}</b></td></tr>`), 'Nenhuma conta fechada hoje.');
+      tabela(['Mesa', 'Fechada às', 'Pagamento', '#Total'], fechadas.map(p => `<tr class="clicavel" data-acao="detalhe" data-tipo="pedidos" data-id="${p.id}"><td><b>${esc(nomeDaMesa(p))}</b><small>conta nº ${numeroDe(p)}</small></td><td>${horaDe(p.horarios.Finalizado)}</td><td>${esc(formasDoPedido(p))}</td><td class="num"><b>${brl(p.total)}</b></td></tr>`), 'Nenhuma conta fechada hoje.');
   };
   function detalhe(p) {
     const aberta = pedidoAberto(p), mexe = aberta && podeMexer(), dia = isoDe(new Date(p.criadoEm)), estornos = estornosDe(p), larg = 'style="width:100%;justify-content:center;margin-top:8px"';
@@ -438,7 +452,7 @@ const nomeDaMesa = p => `Mesa ${p.mesa}${p.clienteId ? ' · ' + nomeCliente(p.cl
     const botao = (acao, texto, cls = 'btn-sec', extra = larg) => `<button class="${cls}" ${extra} data-acao="${acao}" data-id="${p.id}">${texto}</button>`;
     return `<div class="detalhes-topo"><h2>Mesa ${esc(p.mesa)}</h2><button class="btn-icone" data-acao="fecharDetalhe" aria-label="Fechar detalhes">✕</button></div>
       <div class="ficha">
-        <div style="display:flex;gap:6px;margin-bottom:8px"><span class="tag-tipo tipo-mesa">Conta nº ${p.numero}</span><span class="tag ${situacao[0]}">${situacao[1]}</span></div>
+        <div style="display:flex;gap:6px;margin-bottom:8px"><span class="tag-tipo tipo-mesa">Conta nº ${numeroDe(p)}</span><span class="tag ${situacao[0]}">${situacao[1]}</span></div>
         <dl><dt>Aberta às</dt><dd>${horaDe(p.criadoEm)}${dia !== hoje() ? ' de ' + dataBR(dia) : ''}${p.lancadoPor ? ' por ' + esc(p.lancadoPor) : ''}</dd>
           ${p.clienteId || p.nomeAvulso ? `<dt>Cliente</dt><dd>${esc(p.clienteId ? nomeCliente(p.clienteId) : p.nomeAvulso)}</dd>` : ''}
           <dt>Pessoas</dt><dd>${mexe ? `<input type="number" min="1" max="200" step="1" value="${p.pessoas}" data-mesa-pessoas="${p.id}" aria-label="Pessoas na mesa" style="width:76px">` : p.pessoas}</dd>
@@ -548,5 +562,5 @@ const nomeDaMesa = p => `Mesa ${p.mesa}${p.clienteId ? ' · ' + nomeCliente(p.cl
   // Restaurante sem mesas (0 em Configurações) não vê a tela no menu.
   const desenharMenuAnterior = desenharMenu;
   desenharMenu = function () { desenharMenuAnterior(); const b = document.querySelector('#menu [data-pagina="mesas"]'); if (b && !usa()) b.remove(); };
-  window.Mesas = { usa, marcar, pediuConta, avisarPreparo, depoisDeReceber, abertas, contaDa, arrumarMesa, erroDaMesa, rascunhoDaMesa, lancar, carrinho, detalhe, simular, receber, fechamentoSimples, reabrir, contaPedida, itensAgrupados, juntarVersoes };
+  window.Mesas = { usa, marcar, pediuConta, avisarPreparo, depoisDeReceber, gravar, gravarEstorno, papelCancelar, buscarConta, estornosDe, abertas, contaDa, arrumarMesa, erroDaMesa, rascunhoDaMesa, lancar, carrinho, detalhe, simular, receber, fechamentoSimples, reabrir, contaPedida, itensAgrupados, juntarVersoes };
 })();

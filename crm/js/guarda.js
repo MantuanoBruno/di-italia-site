@@ -7,7 +7,8 @@
      protegido contra queda de energia. Cada item é uma linha; só o que mudou é gravado.
    - No navegador: no localStorage, como sempre foi.
 
-   ler/gravar/apagar   → anotações (texto)
+   ler/gravar/apagar   → anotações. O valor é sempre JSON (JSON.stringify): o programa confere isso ao abrir, e um texto
+                         solto parece arquivo estragado e faz voltar a cópia de segurança (programa/src/banco.ts)
    lerDb/gravarDb      → os dados do restaurante (o objeto "db" inteiro)
    ===================================================================== */
 window.Guarda = (function () {

@@ -13,15 +13,16 @@ import type { Banco, Mudanca } from './banco';
 import { lerCopia, type Copias } from './copias';
 import { impressorasDesligadas, type Impressao, type Papel } from './impressao';
 import type { Pins } from './pin';
+import { liberarFirewall, situacaoDoFirewall, type Perguntas, type Rede } from './rede';
 
-type Partes = { banco: Banco; copias: Copias; impressao: Impressao; pins: Pins; atualizacao: Atualizacao };
+type Partes = { banco: Banco; copias: Copias; impressao: Impressao; pins: Pins; atualizacao: Atualizacao; rede: Rede; perguntas: Perguntas };
 
 function exigirPagina(evento: IpcMainEvent | IpcMainInvokeEvent): void {
   const quadro = evento.senderFrame;
   if (!quadro || quadro.parent || !quadro.url.startsWith(ORIGEM + '/')) throw new Error('Pedido recusado');
 }
 
-export function ligarPonte({ banco, copias, impressao, pins, atualizacao }: Partes): void {
+export function ligarPonte({ banco, copias, impressao, pins, atualizacao, rede, perguntas }: Partes): void {
   // Pedidos que a página espera na hora: ao salvar, ela só continua depois de gravado no disco.
   const naHora: Record<string, (...dados: never[]) => unknown> = {
     ler: (chave: string) => banco.lerGuardado(chave),
@@ -72,6 +73,20 @@ export function ligarPonte({ banco, copias, impressao, pins, atualizacao }: Part
   atender('atualizacao:procurar', () => atualizacao.procurar());
   atender('atualizacao:escolherTeste', (_e, sim: boolean) => atualizacao.escolherTeste(sim === true));
   atender('atualizacao:instalar', () => atualizacao.instalar());
+
+  atender('rede:pronta', (_e, restaurante: string) => rede.pronta(restaurante));
+  atender('rede:situacao', () => rede.situacao());
+  atender('rede:ligar', async (_e, sim: boolean) => { await rede.ligar(sim === true); return rede.situacao(); });
+  atender('rede:escolherEndereco', (_e, endereco: string) => { rede.escolherEndereco(String(endereco)); return rede.situacao(); });
+  atender('rede:novoCodigo', () => { rede.novoCodigo(); return rede.situacao(); });
+  atender('rede:esconderCodigo', () => rede.esconderCodigo());
+  atender('rede:autorizar', (_e, id: string, nome: string) => rede.autorizar(id, nome));
+  atender('rede:remover', (_e, id: string) => rede.remover(id));
+  atender('rede:manterPessoas', (_e, pessoas: { pessoa: string; papel: string }[]) => rede.manterPessoas(pessoas));
+  atender('rede:testar', () => rede.testar());
+  atender('rede:firewall', () => situacaoDoFirewall(rede.situacao().porta));
+  atender('rede:liberarFirewall', () => liberarFirewall(rede.situacao().porta));
+  atender('rede:responder', (_e, id: number, resposta: unknown) => perguntas.responder(id, resposta));
 
   // O SQLite grava primeiro num arquivo ao lado (-wal) e depois junta: os dois contam no tamanho.
   const tamanho = () => ['', '-wal'].reduce((n, fim) => n + (statSync(banco.arquivo + fim, { throwIfNoEntry: false })?.size ?? 0), 0);

@@ -300,7 +300,7 @@
 
   /* ---------- 6. Receber e avançar pedidos ---------- */
   const abertos = () => db.pedidos.filter(pedidoNoQuadro).sort((a, b) => b.criadoEm.localeCompare(a.criadoEm));
-  const linhaPedido = p => ({ codigo: p.numero, rot: nomeDoPedido(p), sub: `${p.tipo} · ${p.status} · ${brl(p.total)} · ${formasDoPedido(p)} · ${horaDe(p.criadoEm)}`, acao: () => { ir('pedido', { pedidoId: p.id }); } });
+  const linhaPedido = p => ({ codigo: numeroDe(p), rot: nomeDoPedido(p), sub: `${p.tipo} · ${p.status} · ${brl(p.total)} · ${formasDoPedido(p)} · ${horaDe(p.criadoEm)}`, acao: () => { ir('pedido', { pedidoId: p.id }); } });
   const pedidoAtual = () => buscarPor('pedidos', P.ctx.pedidoId);
   const retrato = p => JSON.stringify([p.status, oQueSeEdita(p)]);
   // "visto" = o pedido como estava na tela quando a pessoa escolheu.
@@ -315,7 +315,7 @@
     if (pedidoAguardando(p)) { ACOES.avancarPedido({ dataset: { id: p.id } }); return; }
     if (entregadorId) p.entregadorId = entregadorId;
     mudarEtapa(p, destino); salvar();
-    avisar(`Pedido nº ${p.numero}: ${destino.toLowerCase()}.`);
+    avisar(`Pedido nº ${numeroDe(p)}: ${destino.toLowerCase()}.`);
     // Etapa mudada não volta com F2 (para isso há "Voltar" no quadro de pedidos).
     P = novo();
     if (destino !== 'Finalizado') P.ctx = { pedidoId: p.id };
@@ -373,17 +373,20 @@
     mesaEstorno: () => ({ titulo: 'Estornar qual item?', dica: pedidoAtual().itens.length ? 'O item continua na conta, marcado com o motivo' : 'A conta não tem itens', opcoes: pedidoAtual().itens.map(i => ({ rot: `${num(i.qtd)}x ${i.nome}`, sub: [...detalheItemLinhas(i), i.obs, brl(i.preco * i.qtd), horaDe(i.em)].filter(Boolean).join(' · '),
       acao: () => { const id = P.ctx.pedidoId; ir('contaMesa'); setTimeout(() => ACOES.mesaEstornar({ dataset: { id, item: i.id } }), 0); } })) }),
     mesaPagar: () => { const p = pedidoAtual(); return { titulo: `Receber ${brl(p.total)} da mesa ${p.mesa}`, dica: Number(p.taxaServico) ? `Já com ${brl(p.taxaServico)} de taxa de serviço` : '', opcoes: [
-      ...formasDoTipo('Mesa').map(x => ({ rot: x, sub: acrescimoDaForma(x) ? `acréscimo de ${num(acrescimoDaForma(x))}%` : '', acao: () => ir(ehDinheiro(x) ? 'mesaTroco' : 'mesaReceber', { formaMesa: x, recebido: '' }) })),
+      ...formasDoTipo('Mesa').map(x => ({ rot: x, sub: acrescimoDaForma(x) ? `acréscimo de ${num(acrescimoDaForma(x))}%` : '', acao: () => ir(ehDinheiro(x) ? 'mesaTroco' : 'mesaReceber', { formaMesa: x, recebido: '', visto: null }) })),
       { rot: 'Dividir, dar desconto ou tirar a taxa de serviço', acao: () => { ir('contaMesa'); setTimeout(() => ACOES.mesaFechar({ dataset: { id: p.id } }), 0); } }] }; },
     mesaTroco: () => { const t = Mesas.simular(Mesas.fechamentoSimples(pedidoAtual(), P.ctx.formaMesa)).total; return { titulo: 'Quanto o cliente deu em dinheiro?', dica: `A conta é ${brl(t)}. Enter sem digitar: valor certo`, enter: x => {
       const n = x.trim() ? numero(x) : 0;
       if (Number.isNaN(n)) return 'Digite um valor. Ex.: 100';
       if (n && n < t) return `É menos que ${brl(t)}. Para dividir o pagamento, volte com Esc.`;
-      ir('mesaReceber', { recebido: n ? String(n) : '' });
+      ir('mesaReceber', { recebido: n ? String(n) : '', visto: t });
     } }; },
-    mesaReceber: () => { const p = pedidoAtual(), fc = Mesas.fechamentoSimples(p, P.ctx.formaMesa, P.ctx.recebido), t = Mesas.simular(fc).total, troco = P.ctx.recebido ? arred(Number(P.ctx.recebido) - t) : 0; return {
+    mesaReceber: () => { const p = pedidoAtual(), fc = Mesas.fechamentoSimples(p, P.ctx.formaMesa, P.ctx.recebido), t = Mesas.simular(fc).total, troco = P.ctx.recebido ? arred(Number(P.ctx.recebido) - t) : 0;
+      P.ctx.visto ??= t; // o valor que a pessoa viu primeiro: a tela se redesenha sozinha quando um celular lança
+      return {
       titulo: `Receber ${brl(t)} em ${P.ctx.formaMesa} e fechar a mesa ${p.mesa}?`, dica: troco > 0 ? `Troco: ${brl(troco)}` : 'Enter confirma, Esc volta', padrao: 1, opcoes: [{ rot: 'Receber e fechar (Enter)', acao: () => {
-        if (Mesas.simular(fc).total !== t) return 'A conta mudou em outro computador. Confira o valor.';
+        const agora = Mesas.simular(fc).total, visto = P.ctx.visto;
+        if (agora !== visto) { P.ctx.visto = agora; return `A conta mudou: era ${brl(visto)}, agora são ${brl(agora)}. Confira e confirme de novo.`; }
         const erro = Mesas.receber(fc); if (erro) return erro;
         P = novo();
       } }] }; },
@@ -531,20 +534,20 @@
     },
 
     receber: () => ({ titulo: 'Número do pedido', dica: abertos().length ? 'Ou parte do nome do cliente' : 'Nenhum pedido em andamento', soNumeroExato: true,
-      sugestoes: t => { const s = semAcento(t).trim(); return abertos().filter(p => !s || (/^\d+$/.test(s) ? String(p.numero).startsWith(s) : semAcento(nomeDoPedido(p)).includes(s))).sort((a, b) => (String(b.numero) === s) - (String(a.numero) === s)).slice(0, 10).map(linhaPedido); },
+      sugestoes: t => { const s = semAcento(t).trim(); return abertos().filter(p => !s || (/^[a-z]?\d+$/.test(s) ? numeroDe(p).toLowerCase().startsWith(s) : semAcento(nomeDoPedido(p)).includes(s))).sort((a, b) => (String(b.numero) === s) - (String(a.numero) === s)).slice(0, 10).map(linhaPedido); },
       enter: t => (t.trim() ? 'Nenhum pedido em andamento com esse número ou nome.' : 'Digite o número do pedido.') }),
     pedido: () => {
       const p = pedidoAtual(), prox = proximaEtapa(p), visto = retrato(p);
-      return { titulo: `Pedido nº ${p.numero}: ${nomeDoPedido(p)}`, dica: `${p.status} · ${brl(p.total)} em ${formasDoPedido(p)}`, opcoes: [
+      return { titulo: `Pedido nº ${numeroDe(p)}: ${nomeDoPedido(p)}`, dica: `${p.status} · ${brl(p.total)} em ${formasDoPedido(p)}`, opcoes: [
         ...(loginSemCaixa() ? [] : [{ rot: `Receber e finalizar: ${brl(p.total)} em ${formasDoPedido(p)}`, acao: () => avancar('Finalizado', visto) }]),
         ...(prox && prox !== 'Finalizado' ? [{ rot: rotuloAvancar(prox), acao: () => avancar(prox, visto) }] : []),
         { rot: 'Trocar a forma de pagamento', acao: () => { guardado = rascunhoComecado() && !estado.rascunho.editandoId ? estado.rascunho : null; estado.rascunho = rascunhoDoPedido(pedidoAtual()); ir('pagamento'); } },
         { rot: 'Imprimir a via do cliente', acao: () => { ACOES.imprimirPedido({ dataset: { id: p.id, via: 'conta' } }); } },
         { rot: 'Outro pedido', acao: () => ir('receber') }] };
     },
-    entregador: () => ({ titulo: `Quem entrega o pedido nº ${pedidoAtual().numero}?`, dica: entregadoresAtivos().length ? '' : 'Cadastre um entregador em Funcionários e prestadores.',
+    entregador: () => ({ titulo: `Quem entrega o pedido nº ${numeroDe(pedidoAtual())}?`, dica: entregadoresAtivos().length ? '' : 'Cadastre um entregador em Funcionários e prestadores.',
       opcoes: entregadoresAtivos().map(x => ({ rot: x.nome, acao: () => avancar(P.ctx.destino, '', x.id) })) }),
-    finalizar: () => { const p = pedidoAtual(), visto = retrato(p); return { titulo: `Receber ${brl(p.total)} em ${formasDoPedido(p)}?`, dica: `Pedido nº ${p.numero}: ${nomeDoPedido(p)}. Enter confirma, Esc volta`, padrao: 1, opcoes: [{ rot: 'Receber e finalizar (Enter)', acao: () => avancar('Finalizado', visto, P.ctx.entregadorId, true) }] }; }
+    finalizar: () => { const p = pedidoAtual(), visto = retrato(p); return { titulo: `Receber ${brl(p.total)} em ${formasDoPedido(p)}?`, dica: `Pedido nº ${numeroDe(p)}: ${nomeDoPedido(p)}. Enter confirma, Esc volta`, padrao: 1, opcoes: [{ rot: 'Receber e finalizar (Enter)', acao: () => avancar('Finalizado', visto, P.ctx.entregadorId, true) }] }; }
   };
   function comecarEndereco() { const r = rasc(); r.endereco = novoRascunho().endereco; r.distanciaKm = 0; aplicarBairro(r); ir('rua'); }
 
@@ -564,7 +567,7 @@
     if (!sumiu && !pedidoSumiu) return false;
     const p = pedidoSumiu && pedidoAtual();
     P = novo();
-    if (pedidoSumiu) { P.passo = 'receber'; P.erro = p ? `O pedido nº ${p.numero} já está ${p.status.toLowerCase()}: foi mudado em outro computador ou no quadro.` : 'O pedido foi apagado em outro computador.'; }
+    if (pedidoSumiu) { P.passo = 'receber'; P.erro = p ? `O pedido nº ${numeroDe(p)} já está ${p.status.toLowerCase()}: foi mudado em outro computador ou no quadro.` : 'O pedido foi apagado em outro computador.'; }
     return true;
   }
   let atual = null, mostrada = []; // o passo e a lista que estão na tela: é ela que vale para Enter, setas e clique
@@ -606,7 +609,7 @@
     if (fechado) return detalheCaixa(fechado); // acabou de fechar: a conferência
     if (!montando()) {
       const l = abertos().slice(0, 12);
-      return `<div class="detalhes-topo"><h2>Em andamento</h2></div><div class="lista-mini">${l.map(p => `<div class="item-mini"><span class="codigo-prato">${p.numero}</span><div class="info"><b>${esc(nomeDoPedido(p))}</b><small>${esc(p.tipo)} · ${esc(p.status)}</small></div><span class="val">${brl(p.total)}</span></div>`).join('') || '<p class="vazio">Nenhum pedido em andamento.</p>'}</div>`;
+      return `<div class="detalhes-topo"><h2>Em andamento</h2></div><div class="lista-mini">${l.map(p => `<div class="item-mini"><span class="codigo-prato">${numeroDe(p)}</span><div class="info"><b>${esc(nomeDoPedido(p))}</b><small>${esc(p.tipo)} · ${esc(p.status)}</small></div><span class="val">${brl(p.total)}</span></div>`).join('') || '<p class="vazio">Nenhum pedido em andamento.</p>'}</div>`;
     }
     const r = rasc(), c = r.clienteId && buscarPor('clientes', r.clienteId), e = r.tipo === 'Delivery' ? enderecoTexto(r.endereco) : '';
     return `<div class="detalhes-topo"><h2>${ehMesa(r) ? 'Mesa ' + esc(r.mesa) : 'Pedido'}</h2></div>
@@ -653,7 +656,7 @@
     const l = mostrada, t = P.texto.trim(), usarSetas = P.setas; P.setas = false; P.duvida = false;
     if (usarSetas && l[P.marcada]) return fazer(l[P.marcada].acao);
     if (atual.sugestoes) {
-      const iguais = t ? l.filter(x => String(x.codigo) === t) : [], alvo = iguais[0] || (t && !(atual.soNumeroExato && /^\d+$/.test(t)) && l[0]);
+      const iguais = t ? l.filter(x => String(x.codigo).toLowerCase() === t.toLowerCase()) : [], alvo = iguais[0] || (t && !(atual.soNumeroExato && /^\d+$/.test(t)) && l[0]);
       const duvida = iguais.length > 1 ? `Há ${iguais.length} com o número ${t}. Escolha com as setas.` : t && atual.antes ? atual.antes(t, l) : '';
       P.duvida = !!duvida;
       return fazer(duvida ? () => duvida : alvo ? alvo.acao : () => atual.enter(P.texto));

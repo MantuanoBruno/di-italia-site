@@ -25,5 +25,13 @@ contextBridge.exposeInMainWorld('programa', {
     ...grupo('atualizacao', ['situacao', 'procurar', 'escolherTeste', 'instalar']),
     aoMudar: (fazer: (situacao: unknown) => void) => { ipcRenderer.on('atualizacao:mudou', (_e, situacao) => fazer(situacao)); },
   },
+  rede: {
+    ...grupo('rede', ['pronta', 'situacao', 'ligar', 'escolherEndereco', 'novoCodigo', 'esconderCodigo', 'autorizar', 'remover', 'manterPessoas', 'testar', 'firewall', 'liberarFirewall']),
+    aoMudar: (fazer: () => void) => { ipcRenderer.on('rede:mudou', () => fazer()); },
+    // Um celular pediu algo: a página faz e devolve a resposta.
+    atender: (fazer: (acao: string, dados: unknown, quem: unknown) => Promise<unknown>) => {
+      ipcRenderer.on('rede:pedido', async (_e, id: number, acao: string, dados: unknown, quem: unknown) => { void ipcRenderer.invoke('rede:responder', id, await fazer(acao, dados, quem)); });
+    },
+  },
   copias: grupo('copias', ['situacao', 'fazer', 'ler', 'abrirPasta', 'escolherPastaExtra', 'tirarPastaExtra', 'lerArquivo']),
 });

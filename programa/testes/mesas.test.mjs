@@ -369,6 +369,9 @@ comPrograma('mesas: nome no teclado, tecla trocada, cliente tirado, cozinha só 
   await tela.evaluate(() => { const e = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true }); window.segurou = !document.activeElement.dispatchEvent(e); });
   assert.equal(await tela.evaluate(() => segurou), true);
   await tela.keyboard.press('Escape');
+  // O fechamento da janela termina um instante depois da tecla.
+  await tela.waitForFunction(() => !janela.open);
+  await tela.waitForTimeout(200);
   // Conta fechada em outro computador enquanto a pessoa olhava: diz o que houve.
   await tela.evaluate(() => { mudarEtapa(Mesas.abertas()[0], 'Cancelado'); renderizar(); });
   assert.match(await tela.innerText('#rapidoErro'), /Varanda já não está aberta/);
@@ -390,4 +393,24 @@ comPrograma('mesas: nome no teclado, tecla trocada, cliente tirado, cozinha só 
   await tela.evaluate(() => { mudarEtapa(db.pedidos[0], 'Em preparo'); window.operadorAtual = { papel: 'cozinha', nome: 'Cida' }; estado.selecionado = { tipo: 'pedidos', id: db.pedidos[0].id }; irPara('pedidos'); });
   assert.equal(await tela.isVisible('[data-acao="mesaLancar"]'), false);
   assert.match(await tela.innerText('#detalhes'), /Mesa Varanda/);
+});
+
+comPrograma('mesas: a conta que cresce na pergunta final não é recebida sem a pessoa ver', async ({ banco, abrir }) => {
+  const { tela } = await preparar(banco, abrir);
+  const lancarPorFora = () => tela.evaluate(() => { const c = Mesas.contaDa(5); Mesas.gravar({ mesa: '5', contaId: c ? c.id : '', pessoas: 4, clienteId: '', nomeAvulso: '', obs: '', itens: [{ pratoId: 'p20', nome: 'Guaraná', preco: 8, qtd: 5, setor: 'Bar' }] }); renderizar(); });
+  await lancarPorFora();
+  await tela.evaluate(() => irPara('rapido'));
+  await tela.waitForSelector('#rapidoEntrada:focus');
+  for (const t of ['3', '5']) { await tela.keyboard.type(t); await tela.keyboard.press('Enter'); }
+  await tela.click('.rapido-lista >> text=Fechar a conta');
+  await tela.click('.rapido-lista >> text=Pix');
+  assert.match(await tela.innerText('.rapido-titulo'), /44,00/);
+  await lancarPorFora(); // um celular lança, e a tela se redesenha sozinha com o total novo
+  await tela.keyboard.press('Enter');
+  assert.match(await tela.innerText('#rapidoErro'), /era R\$\s44,00, agora são R\$\s88,00/);
+  assert.equal((await conta(tela, 5)).status, 'Em preparo');
+  await tela.keyboard.press('Enter');
+  assert.equal(await conta(tela, 5), null);
+  // Meio centavo sobe, como na conta feita à mão.
+  assert.deepEqual(await tela.evaluate(() => [arred(20.025), arred(1.005), arred(-20.025), arred(8)]), [20.03, 1.01, -20.03, 8]);
 });

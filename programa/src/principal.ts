@@ -14,6 +14,7 @@ import { Copias, copiarInteiro, listarCopias } from './copias';
 import { Impressao } from './impressao';
 import { Pins } from './pin';
 import { ligarPonte } from './ponte';
+import { Perguntas, Rede } from './rede';
 
 // No programa instalado, as telas ficam em resources/crm. Durante o desenvolvimento, na pasta crm/ do projeto.
 const PASTA_CRM = app.isPackaged ? path.join(process.resourcesPath, 'crm') : path.join(__dirname, '..', '..', 'crm');
@@ -33,6 +34,7 @@ const GRAVAR_A_CADA = 1000; // ms
 let janela: BrowserWindow | null = null;
 let fecharImpressao = (): void => {};
 let atualizacao: Atualizacao | null = null;
+let rede: Rede | null = null;
 
 // Precisa vir antes de o programa ficar pronto: faz o app:// se comportar como um site seguro
 // (é isso que dá à página um lugar próprio para guardar dados e o login).
@@ -81,6 +83,8 @@ function criarJanela(): void {
     evento.preventDefault();
     abrirFora(evento.url);
   });
+  // Recarregou ou voltou para a tela de entrar: os celulares esperam o sistema abrir de novo.
+  pagina.on('did-start-navigation', (evento) => { if (evento.isMainFrame && !evento.isSameDocument) rede?.paginaSaiu(); });
   // No navegador, o CRM pergunta "Sair do site?" quando falta enviar algo. Aqui pode fechar: o que falta
   // enviar já está gravado neste computador e segue para a nuvem na próxima vez que o programa abrir.
   pagina.on('will-prevent-unload', (evento) => evento.preventDefault());
@@ -154,11 +158,13 @@ function ligarBanco(): boolean {
   }
   const copias = new Copias(banco, pastaCopias), impressao = new Impressao(banco, () => janela?.webContents.send('impressao:mudou'));
   atualizacao = new Atualizacao(banco, () => copias.fazer(), (situacao) => janela?.webContents.send('atualizacao:mudou', situacao));
-  ligarPonte({ banco, copias, impressao, pins: new Pins(banco), atualizacao });
+  const perguntas = new Perguntas((...pergunta) => janela?.webContents.send('rede:pedido', ...pergunta));
+  rede = new Rede(banco, PASTA_CRM, perguntas.fazer, () => janela?.webContents.send('rede:mudou'));
+  ligarPonte({ banco, copias, impressao, pins: new Pins(banco), atualizacao, rede, perguntas });
   copias.vigiar();
   atualizacao.vigiar();
   fecharImpressao = () => impressao.fechar();
-  app.on('will-quit', () => banco.fechar());
+  app.on('will-quit', () => { rede?.parar(); banco.fechar(); });
   if (recuperado !== null) {
     void dialog.showMessageBox({
       type: 'warning', title: 'Dados recuperados', message: 'O arquivo de dados deste computador estava estragado.',

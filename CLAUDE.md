@@ -127,6 +127,7 @@ faltas, faturamento (dia/semana/mês) e pagamentos a receber (maquininha, iFood,
 - **Caixa rápido** (`js/rapido.js`): o pedido todo pelo teclado, uma pergunta por vez (`PASSOS`), usando o mesmo rascunho e as mesmas
   regras do Novo pedido. F1 abre, F2/Esc volta; teclas trocáveis em `config.teclas`. Prato tem `codigoCurto` (4, 4/7, 2*4).
 - **Mesas** (`js/mesas.js`, `#mesas`): a conta é um pedido tipo Mesa que recebe itens até fechar. Nunca mude `itens` direto: leia `docs/mesas.md`.
+- **Garçom no celular** (`crm/garcom/`, `js/rede.js`, `programa/src/rede.ts`): rede do restaurante, sem internet; leia `docs/rede-e-garcom.md`. Número na tela: `numeroDe(p)`.
 - Dados: listas `pedidos`, `bairros` e `acertos` no `db`. Tipos: Balcão, Delivery, Mesa, iFood e 99Food (Retirada é antigo).
   Etapas: Em preparo → Pronto → Saiu para entrega → Entregue → Finalizado (ou Cancelado).
 - Numeração: `config.proximoNumero` recomeça em 1 a cada dia (`config.dataNumero`).

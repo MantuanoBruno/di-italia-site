@@ -67,12 +67,17 @@ Em **Este computador**, escolha a impressora principal e, se quiser, uma para ca
 Windows, de qualquer marca, com papel de 58 ou 80 mm. Sem impressora escolhida, abre a janela de impressão, como no navegador.
 "Impresso" quer dizer que o Windows aceitou o papel: com a impressora desligada, ele espera na fila do Windows.
 
+## Celulares dos garçons
+
+Em **Este computador > Celulares dos garçons**: ligar, mostrar o QR Code, autorizar e tirar o acesso. O Windows pergunta uma vez se
+pode liberar a rede: responda **Sim**. Como funciona por dentro: `docs/rede-e-garcom.md`.
+
 ## Limites desta versão
 
 - iFood, 99Food e Brendi ainda não entram sozinhos: a integração com cada um ainda não existe.
 - Sem internet, o PIN só funciona para quem já o usou neste computador com internet. Os outros tocam no nome e entram só com
   as telas do dia a dia. Uma troca de PIN feita em outro aparelho só vale aqui depois de usada com internet.
 - Se dois aparelhos mudarem o mesmo cliente ou pedido, vale o último que enviar. No cardápio e nos preços, vale o da nuvem.
-- Dois aparelhos lançando pedidos, um deles sem internet, podem repetir o número do pedido (os dois pedidos ficam guardados).
+- O garçom no celular depende deste computador ligado, com o sistema aberto (ver `docs/rede-e-garcom.md`).
 - Se faltar espaço no disco, o aviso no topo diz que não está gravando; o que foi feito continua na tela e vai para a nuvem.
 - O instalador não é assinado: o Windows mostra um aviso na primeira vez.

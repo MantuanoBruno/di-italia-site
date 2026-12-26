@@ -62,6 +62,7 @@
   if (window.atualizarCartaoPerfil) atualizarCartaoPerfil();
   Nuvem.mostrarStatus();
   if (window.Computador) Computador.iniciar();
+  if (window.Rede) Rede.iniciar().catch(e => console.error('Celulares:', e));
   mostrar();
   if (quem.offline) conferirQuandoVoltar();
   // Modo balcão (js/acessos.js): pede o PIN de quem vai usar este computador.

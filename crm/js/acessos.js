@@ -106,7 +106,7 @@
     const { data, error } = await Sessao.cliente.rpc('equipe_acessos', { e: empresaId() });
     A.carregando = false;
     if (error) { A.erro = Sessao.traduzirErro(error); A.lista = []; }
-    else { A.erro = ''; A.lista = data || []; }
+    else { A.erro = ''; A.lista = data || []; Balcao.guardarPessoas(A.lista.filter(m => m.ativo && m.tem_pin)); }
     if (estado.pagina === 'acessos') renderizar();
   }
   window.carregarEquipeAcessos = carregarEquipe;
@@ -397,7 +397,7 @@
   // No programa do caixa, o PIN também pode ser conferido sem internet (programa/src/pin.ts).
   // Guardar o PIN localmente é um extra: se falhar, a pessoa só fica sem o PIN offline.
   const pinLocal = window.programa ? window.programa.pin : null;
-  const lembrarPin = (pessoa, pin) => { if (pinLocal && Balcao.config().ativo) pinLocal.guardar(empresaId(), pessoa, pin).catch(e => console.warn('PIN não guardado neste computador', e)); };
+  const lembrarPin = (pessoa, pin) => { if (pinLocal && (Balcao.config().ativo || (window.Rede && Rede.ligada))) pinLocal.guardar(empresaId(), pessoa, pin).catch(e => console.warn('PIN não guardado neste computador', e)); };
   const esquecerPin = pessoa => { if (pinLocal) pinLocal.esquecer(empresaId(), pessoa); };
 
   const Balcao = window.Balcao = {
@@ -479,6 +479,7 @@
     guardarPessoas(pessoas) {
       Guarda.gravar(this.chaveLista(), JSON.stringify(pessoas.map(m => ({ id: m.id, nome: m.nome, papel: m.papel, equipeId: m.equipe_id }))));
       if (pinLocal) pinLocal.manterSo(empresaId(), pessoas.map(m => m.id)); // esquece quem saiu ou ficou sem PIN
+      if (window.programa) programa.rede.manterPessoas(pessoas.map(m => ({ pessoa: m.id, papel: m.papel }))); // e tira dos celulares
     },
 
     // Quem entrou sem internet é conferido quando ela volta: pode ter mudado de papel ou saído da equipe.
@@ -522,7 +523,10 @@
         avisar('Modo balcão ligado, mas ninguém tem PIN ainda. Cadastre em Equipe e acessos.', true);
         return;
       }
-      this.teclado(pessoas, async (p, pin) => {
+      this.teclado(pessoas, this.conferirOnline);
+    },
+    // Devolve {ok, nome, papel, equipe_id}, {ok: false, motivo} ou null (sem internet).
+    async conferirOnline(p, pin) {
         let r, erro, http;
         try { ({ data: r, error: erro, status: http } = await Sessao.comLimite(Sessao.cliente.rpc('conferir_pin', { m: p.id, pin }), 10000)); }
         catch (e) { erro = e; }
@@ -531,7 +535,25 @@
         if (r.ok) lembrarPin(p.id, pin);
         else if (pinLocal) pinLocal.esquecerSeFor(empresaId(), p.id, pin);
         return r;
-      });
+    },
+    // Para os celulares dos garçons (rede.js): as mesmas pessoas e o mesmo PIN, com ou sem internet.
+    async pessoasDoCelular() {
+      if (navigator.onLine) {
+        try {
+          const { data, error } = await Sessao.comLimite(Sessao.cliente.rpc('equipe_acessos', { e: empresaId() }), 5000);
+          if (!error) { const l = (data || []).filter(m => m.ativo && m.tem_pin); this.guardarPessoas(l); return l; }
+        } catch (e) { /* sem internet: usa a lista guardada */ }
+      }
+      return this.pessoasGuardadas();
+    },
+    async conferirPinDoCelular(id, pin) {
+      const p = this.pessoasGuardadas().find(x => x.id === id);
+      if (!p) return { ok: false, semContar: true, motivo: 'Esta pessoa não tem PIN. Cadastre em Equipe e acessos.' };
+      const online = navigator.onLine ? await this.conferirOnline(p, pin) : null;
+      if (online) return online;
+      const r = await pinLocal.conferir(empresaId(), id, pin);
+      if (r.semPin) return { ok: false, semContar: true, motivo: 'Na primeira vez, este PIN precisa de internet no computador do caixa.' };
+      return r.ok ? { ok: true, nome: p.nome, papel: p.papel } : r;
     },
 
     // Painel com os nomes e o teclado do PIN. "conferirPin(pessoa, pin)" devolve {ok, nome, papel, equipe_id} ou

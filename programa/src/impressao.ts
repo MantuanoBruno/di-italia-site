@@ -95,6 +95,7 @@ export class Impressao {
   }
 
   private async imprimir(papel: Papel, fila: Fila): Promise<void> {
+    if (!papel.impressora) throw new Error('Nenhuma impressora escolhida. Escolha em "Este computador" e imprima de novo.');
     const pagina = (await this.abrirJanela(fila)).webContents;
     if (!(await this.listar(pagina)).some((i) => i.nome === papel.impressora)) {
       throw new Error(`A impressora "${papel.impressora}" não está instalada neste computador.`);

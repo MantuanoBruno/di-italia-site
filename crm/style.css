@@ -739,3 +739,14 @@ tr.inativo td { opacity: .55; }
 .linha-transferir { display: grid; grid-template-columns: 1fr 72px auto; gap: 8px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--linha); font-size: 13px; }
 .linha-transferir small { display: block; color: var(--tinta-3); }
 @media (max-width: 760px) { .mapa-mesas { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); } .linha-pagamento input { width: 92px; } }
+
+/* ---------- Celulares dos garçons (Este computador) ---------- */
+.rede-pedido { justify-content: space-between; }
+#caixaRede td b { overflow-wrap: anywhere; }
+.rede-qr { display: grid; grid-template-columns: 220px 1fr; gap: 6px 18px; font-size: 13.5px; }
+.rede-qr .qr { background: #fff; border: 1px solid var(--linha); border-radius: 14px; overflow: hidden; }
+.rede-qr .qr svg { display: block; width: 100%; height: auto; }
+.rede-qr ol { margin: 0; padding-left: 18px; display: grid; gap: 8px; align-content: center; }
+.rede-qr p { grid-column: 1 / -1; margin: 8px 0 0; }
+.codigo-rede { font-size: 20px; letter-spacing: 3px; font-variant-numeric: tabular-nums; }
+@media (max-width: 760px) { .rede-qr { grid-template-columns: 1fr; } }

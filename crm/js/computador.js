@@ -23,6 +23,12 @@
 
   /* ---------- 1. Impressoras ---------- */
   // { "": {impressora, largura, papelDoWindows}, "Bar": {...}, "@cliente": {...} }. O "" é a principal: vale para quem não tem a sua.
+  // Papéis pedidos por um celular: nunca abrem a janela do Windows, que travaria a tela do caixa. Sem impressora
+  // escolhida, o papel vai para a lista dos que não saíram.
+  function imprimirDireto(papeis) {
+    const c = lerConfig();
+    enviar(papeis.map(p => ({ html: p.html, titulo: p.titulo, destino: p.destino, fonteGrande: !!db.config.comandaFonteGrande, ...(impressoraDe(p.destino, c) || { impressora: '', largura: 80 }) })));
+  }
   const lerConfig = () => { try { return JSON.parse(Guarda.ler(chaveConfig()) || '{}'); } catch (e) { return {}; } };
   const gravarConfig = c => Guarda.gravar(chaveConfig(), JSON.stringify(c));
   function impressoraDe(destino, c = lerConfig()) {
@@ -147,6 +153,7 @@
         ${setores > 1 && !db.config.imprimirPorSetor && podeRestaurar() ? '<label class="check-linha"><input type="checkbox" data-config-check="imprimirPorSetor"> Ligar uma comanda por setor. Sem isso, o pedido inteiro sai na impressora principal (vale para o restaurante todo).</label>' : ''}
         <div class="botoes-tela" style="margin-top:12px"><button class="btn-sec" data-acao="atualizarComputador">↻ Procurar impressoras de novo</button></div>
       </div>
+      ${window.Rede ? Rede.caixaHTML() : ''}
       <div class="config-grade">
         <div class="caixa"><h3>Cópias de segurança</h3>
           <p style="margin-top:0;font-size:13px">${ultima ? `Última cópia: <b>${dataHora(ultima.em)}</b> (${mb(ultima.tamanho)}).` : 'Nenhuma cópia ainda. A primeira sai sozinha em instantes.'}</p>
@@ -161,7 +168,7 @@
         </div>
         ${podeRestaurar() ? `<div class="caixa"><h3>Voltar para uma cópia</h3>
           <p style="margin-top:0;color:var(--tinta-2);font-size:13px">Use só se algo importante foi apagado por engano. <b>Tudo o que foi feito depois da cópia é desfeito, aqui e na nuvem.</b> Antes, o programa guarda uma cópia de como está agora.</p>
-          ${s.copias.length ? `<div class="campo"><label for="copiaEscolhida">Cópia</label><select id="copiaEscolhida">${s.copias.map(x => `<option value="${x.nome}">${dataHora(x.em)}</option>`).join('')}</select></div>` : ''}
+          ${s.copias.length ? `<div class="campo"><label for="copiaEscolhida">Cópia</label><select id="copiaEscolhida">${s.copias.map(x => `<option value="${x.nome}" ${x.nome === T.copia ? 'selected' : ''}>${dataHora(x.em)}</option>`).join('')}</select></div>` : ''}
           <div style="display:flex;flex-direction:column;gap:8px">
             ${s.copias.length ? '<button class="btn-sec" data-acao="restaurarCopia">Voltar para esta cópia</button>' : ''}
             <button class="btn-sec" data-acao="restaurarArquivo">Usar uma cópia do pendrive...</button></div>
@@ -183,12 +190,13 @@
   };
   // Cada vez que a pessoa entra na tela, os dados são lidos de novo.
   const irParaAnterior = irPara;
-  irPara = function (pagina) { if (pagina === 'computador') T.recarregar = true; return irParaAnterior(pagina); };
+  irPara = function (pagina) { if (pagina === 'computador') { T.recarregar = true; T.copia = ''; } return irParaAnterior(pagina); };
   // No menu, logo depois do Resultado do mês.
   MENU.push(['Programa'], ['computador', 'Este computador', 'configuracoes', () => T.falhas.length || '']);
 
   document.addEventListener('change', e => {
     const el = e.target;
+    if (el.id === 'copiaEscolhida') { T.copia = el.value; return; }
     if (el.id === 'versoesDeTeste') { if (podeRestaurar()) atualizacao.escolherTeste(el.checked); return; }
     if (el.dataset.impressora === undefined) return;
     const c = lerConfig(), x = c[el.dataset.impressora] = c[el.dataset.impressora] || { largura: 80 };
@@ -197,7 +205,7 @@
   });
 
   /* ---------- 3. Restaurar ---------- */
-  function restaurar(lida) {
+  function restaurar(lida, quando = '') {
     if (!lida) return;
     if (!lida.registros.length) return avisar('Esta cópia não tem dados deste restaurante.', true);
     // Quem é caixa ou atendente não recebe tudo da nuvem. Uma cópia feita com esse acesso está incompleta:
@@ -205,7 +213,7 @@
     const papelDaCopia = JSON.parse(lida.controle || '{}').papel, meu = window.usuarioAtual && usuarioAtual.papel;
     if (papelDaCopia !== meu) return avisar(`Esta cópia foi feita com outro acesso (${papelDaCopia || 'desconhecido'}). Entre com o mesmo acesso para usá-la.`, true);
     const d = Guarda.dbDosRegistros(lida.registros), n = l => (d[l] || []).length;
-    confirmar('Voltar para esta cópia?', `Ela tem <b>${n('pedidos')}</b> pedidos, <b>${n('clientes')}</b> clientes e <b>${n('cardapio')}</b> pratos. Agora o sistema tem ${db.pedidos.length} pedidos, ${db.clientes.length} clientes e ${db.cardapio.length} pratos.<br><br>O que foi feito depois da cópia será <b>desfeito aqui e na nuvem</b>.`, 'Voltar para a cópia', async () => {
+    confirmar(quando ? `Voltar para a cópia de ${quando}?` : 'Voltar para esta cópia?', `Ela tem <b>${n('pedidos')}</b> pedidos, <b>${n('clientes')}</b> clientes e <b>${n('cardapio')}</b> pratos. Agora o sistema tem ${db.pedidos.length} pedidos, ${db.clientes.length} clientes e ${db.cardapio.length} pratos.<br><br>O que foi feito depois da cópia será <b>desfeito aqui e na nuvem</b>.`, 'Voltar para a cópia', async () => {
       try {
         await copias.fazer(); // como está agora, para poder desistir
         // A numeração dos pedidos não volta: um número já usado hoje não pode se repetir.
@@ -261,7 +269,7 @@
     abrirPastaCopias: tentar(async () => { if (podeRestaurar()) await copias.abrirPasta(); }),
     escolherPastaExtra: tentar(async () => { if (!podeRestaurar()) return; const s = await copias.escolherPastaExtra(); if (s) { await mostrarSituacao(s); avisar(s.erroExtra ? 'Não foi possível copiar para lá: ' + s.erroExtra : 'Pronto: as cópias vão também para lá.', !!s.erroExtra); } }),
     tirarPastaExtra: tentar(async () => { if (!podeRestaurar()) return; await copias.tirarPastaExtra(); await mostrarSituacao({ pastaExtra: null, erroExtra: null }); }),
-    restaurarCopia: tentar(async () => { if (podeRestaurar()) restaurar(await copias.ler(document.getElementById('copiaEscolhida').value, CHAVE)); }),
+    restaurarCopia: tentar(async () => { if (podeRestaurar()) { const el = document.getElementById('copiaEscolhida'); restaurar(await copias.ler(el.value, CHAVE), el.selectedOptions[0].text); } }),
     restaurarArquivo: tentar(async () => { if (podeRestaurar()) restaurar(await copias.lerArquivo(CHAVE)); })
   });
 
@@ -274,11 +282,11 @@
     naHora.forEach(p => { p.comandaSaiu = true; });
     salvar();
     naHora.forEach(p => imprimir(comandasPreparo(p)));
-    avisar(`Hora de preparar: pedido nº ${naHora.map(p => p.numero).join(', ')}.`);
+    avisar(`Hora de preparar: pedido nº ${naHora.map(numeroDe).join(', ')}.`);
   }
 
   window.Computador = {
-    imprimir,
+    imprimir, imprimirDireto, temImpressora: () => !!impressoraDe(''),
     iniciar() {
       atualizarFalhas(); // papéis que ficaram para trás da última vez
       impressao.aoMudar(atualizarFalhas);
