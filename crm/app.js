@@ -37,7 +37,8 @@ const nomeMes = m => { const [a, mm] = m.split('-'); return MESES[+mm - 1] + '/'
 const brl = v => Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const num = v => Number(v || 0).toLocaleString('pt-BR', { maximumFractionDigits: 2 });
 const novoId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-const arred = v => Math.round(v * 100) / 100;
+// O computador guarda 20,025 como 20,02499999...: o empurrãozinho faz o meio centavo subir, como na conta feita à mão.
+const arred = v => Math.sign(v) * Math.round(Math.abs(v) * 100 + 1e-6) / 100;
 const soma = (lista, f) => lista.reduce((t, x) => t + (Number(f(x)) || 0), 0);
 
 // Evita que um texto digitado pelo usuário "quebre" o HTML (segurança).
