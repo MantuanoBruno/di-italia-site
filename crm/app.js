@@ -108,7 +108,9 @@ const ordemCat = nome => { const i = nomesCategorias().indexOf(nome); return i <
 // Código curto: o número que a pessoa do caixa digita para lançar o prato (Caixa rápido).
 const codigoDe = p => Number(p && p.codigoCurto) || 0;
 function proximoCodigo() { const usados = new Set(db.cardapio.map(codigoDe)); let n = 1; while (usados.has(n)) n++; return n; }
-const pratosSemCodigo = () => db.cardapio.filter(p => !codigoDe(p)).sort((a, b) => ordemCat(a.categoria) - ordemCat(b.categoria) || a.nome.localeCompare(b.nome));
+// Sem código, ou com um código que outro prato já usa (dois computadores numerando ao mesmo tempo): o de id menor fica com ele.
+const codigoRepetido = p => !!codigoDe(p) && db.cardapio.some(x => x.id < p.id && codigoDe(x) === codigoDe(p));
+const pratosSemCodigo = () => db.cardapio.filter(p => !codigoDe(p) || codigoRepetido(p)).sort((a, b) => ordemCat(a.categoria) - ordemCat(b.categoria) || a.nome.localeCompare(b.nome));
 const seloCodigo = p => (codigoDe(p) ? `<span class="codigo-prato" title="Código do prato">${codigoDe(p)}</span> ` : '');
 const REGRAS_SABOR = [['media', 'Média dos sabores'], ['maior', 'Sabor mais caro']];
 const ehCombo = p => p && p.tipoProduto === 'Combo';
@@ -174,7 +176,10 @@ function formasIniciais(cfg = CONFIG_PADRAO) {
 const formaPorNome = nome => db.formas.find(x => x.nome === nome);
 // "Dinheiro" é a forma marcada como dinheiro (usada no troco, no caixa e no acerto do entregador).
 const ehDinheiro = nome => { const x = formaPorNome(nome); return x ? !!x.dinheiro : nome === 'Dinheiro'; };
-const formasAtivas = () => db.formas.filter(x => x.ativo);
+// Ordem fixa na tela: a nuvem devolve as listas fora de ordem, e no Caixa rápido "1" precisa ser sempre a mesma forma.
+const ORDEM_FORMAS = ['Dinheiro', 'Pix', 'Débito', 'Crédito', 'Vale-refeição', 'Pago online'];
+const naOrdem = (lista, conhecidos) => { const n = x => { const i = conhecidos.indexOf(x.nome); return i < 0 ? 999 : i; }; return [...lista].sort((a, b) => n(a) - n(b) || a.nome.localeCompare(b.nome)); };
+const formasAtivas = () => naOrdem(db.formas.filter(x => x.ativo), ORDEM_FORMAS);
 const acrescimoDaForma = nome => Number((formaPorNome(nome) || {}).acrescimoPct) || 0;
 const nomesFormas = () => formasAtivas().map(x => x.nome);
 const somaDinheiro = pagamentos => soma((pagamentos || []).filter(x => ehDinheiro(x.forma)), x => x.valor);
@@ -185,7 +190,10 @@ const origensRecebiveis = () => [...new Set([...db.formas.filter(x => x.recebive
 // Um caixa por vez: aberto com o troco inicial, recebe as vendas, sangrias (retiradas) e reforços,
 // e no fechamento a pessoa conta o que tem em cada forma. A diferença fica guardada no histórico.
 const caixaAberto = () => (db.caixas || []).find(c => !c.fechadoEm);
-const precisaAbrirCaixa = () => !!db.config.caixaObrigatorio && !caixaAberto();
+// Quem entrou com login próprio de atendente, cozinha ou entregador não lê nem grava caixa e vendas no banco (supabase/02-seguranca.sql).
+// Para ele o caixa não aparece, e se finalizasse um pedido a venda se perderia. No modo balcão vale o login do computador.
+const loginSemCaixa = () => !!window.usuarioAtual && ['atendente', 'cozinha', 'entregador'].includes(window.usuarioAtual.papel);
+const precisaAbrirCaixa = () => !!db.config.caixaObrigatorio && !caixaAberto() && !loginSemCaixa();
 const LIMITE_CAIXA = 100000; // trava contra erro de digitação (ex.: 10000 no lugar de 100)
 const MSG_CAIXA_FECHADO = 'O caixa está fechado. Abra o caixa (menu Caixa do dia) para continuar.';
 const vendasDoCaixa = cx => db.vendas.filter(v => v.caixaId === cx.id);
@@ -224,14 +232,14 @@ const canaisIniciais = () => CANAIS_INICIAIS.map(([nome, usos]) => ({ id: novoId
 const ehApp = t => t === 'iFood' || t === '99Food';
 function canaisDoTipo(t) {
   if (ehApp(t)) return [t];
-  const l = (db.canais || []).filter(c => c.ativo && (c.usos || []).includes(t)).map(c => c.nome);
+  const l = naOrdem((db.canais || []).filter(c => c.ativo && (c.usos || []).includes(t)), CANAIS_INICIAIS.map(c => c[0])).map(c => c.nome);
   return l.length ? l : ['Presencial'];
 }
 // Quem lança o pedido à mão só escolhe entre os canais em que alguém da equipe atendeu (balcão, WhatsApp, telefone).
 // Os outros (iFood, 99Food, Brendi, site) são automáticos: o pedido já chega com o canal certo.
-const CANAIS_ATENDIDOS = ['presencial', 'balcao', 'telefone', 'whatsapp'];
-const canalAutomatico = c => (c.automatico === undefined ? !CANAIS_ATENDIDOS.includes(semAcento(c.nome).trim()) : c.automatico);
-const canaisManuais = t => { const l = canaisDoTipo(t), m = l.filter(nome => { const c = db.canais.find(x => x.nome === nome); return !c || !canalAutomatico(c); }); return m.length ? m : l; };
+const CANAIS_ATENDIDOS = /presencial|balcao|salao|telefone|fixo|celular|ligacao|whats|zap/;
+const canalAutomatico = c => (c.automatico === undefined ? !CANAIS_ATENDIDOS.test(semAcento(c.nome)) : c.automatico);
+const canaisManuais = t => { const l = canaisDoTipo(t), m = l.filter(nome => { const c = db.canais.find(x => x.nome === nome); return !c || !canalAutomatico(c); }); return m.length ? m : [t === 'Balcão' ? 'Presencial' : 'Telefone']; };
 const rotuloCanal = nome => (nome === 'Presencial' ? 'Balcão' : nome);
 // Canal que já vem marcado: no delivery, o que o cliente usou da última vez (ou o do último delivery lançado).
 function canalSugerido(tipo, clienteId = '') {
@@ -685,6 +693,8 @@ function novoRascunho(tipo = 'Balcão') {
   };
 }
 const rasc = () => (estado.rascunho ||= novoRascunho());
+// Há um pedido novo começado (cliente ou itens) que seria perdido?
+const rascunhoComecado = () => { const r = estado.rascunho; return !!r && !!(r.itens.length || r.clienteId || r.nomeAvulso); };
 
 /* ---------- 6. Definição de cada cadastro (campos do formulário) ---------- */
 // Cada "entidade" descreve: nome, campos do formulário e regras extras.
@@ -794,7 +804,7 @@ const ENT = {
     ],
     validar(d, item) {
       if (d.codigoCurto && (!Number.isInteger(d.codigoCurto) || d.codigoCurto > 9999)) return 'O código deve ser um número inteiro de 1 a 9999.';
-      const mesmo = d.codigoCurto && db.cardapio.find(p => p.id !== item?.id && codigoDe(p) === d.codigoCurto);
+      const mesmo = d.codigoCurto && d.codigoCurto !== codigoDe(item) && db.cardapio.find(p => p.id !== item?.id && codigoDe(p) === d.codigoCurto);
       if (mesmo) return `O código ${d.codigoCurto} já é do prato "${mesmo.nome}". O próximo livre é ${proximoCodigo()}.`;
       const n = v => (v === '' || v === undefined ? NaN : Number(v));
       d.grupoIds = (d.grupoIds || []).filter(id => buscarPor('grupos', id));
@@ -985,7 +995,7 @@ const ENT = {
       if (Number(d.taxa) > 500 || d.valorEntregador > 500) return 'Valor muito alto para uma entrega. Confira.';
       if (db.bairros.some(b => b.id !== item?.id && semAcento(b.nome).trim() === semAcento(d.nome).trim())) return 'Já existe um bairro com esse nome.';
     },
-    aoExcluir(item) { db.clientes.forEach(c => (c.outrosEnderecos || []).forEach(e => { if (e.bairroId === item.id) e.bairroId = ''; })); },
+    aoExcluir(item) { db.clientes.forEach(c => [c, ...(c.outrosEnderecos || [])].forEach(e => { if (e.bairroId === item.id) e.bairroId = ''; })); },
     avisoExcluir(item) {
       const c = db.clientes.filter(x => x.bairroId === item.id || (x.outrosEnderecos || []).some(e => e.bairroId === item.id)).length, p = db.pedidos.filter(x => x.endereco && x.endereco.bairroId === item.id).length;
       return c || p ? `${c} cliente(s) e ${p} pedido(s) usam este bairro e vão ficar sem bairro. Dica: edite e desmarque "Atendemos este bairro" para só pausar.` : '';
@@ -1167,7 +1177,7 @@ const ENT = {
     texto: c => [c.nome, (c.usos || []).join(' ')].join(' ')
   },
   caixas: {
-    nome: 'abertura de caixa', artigo: 'Nova',
+    nome: 'abertura de caixa', artigo: 'Nova', foco: 'trocoInicial', // o nome já vem preenchido
     campos: [
       { k: 'responsavel', label: 'Quem está abrindo o caixa', tipo: 'text', obrig: true, largo: true },
       { k: 'trocoInicial', label: 'Troco inicial na gaveta (R$)', tipo: 'number', min: 0, step: 0.01, obrig: true, padrao: () => Number(db.config.trocoInicial) || 0, ajuda: 'Conte o dinheiro que já está na gaveta antes de começar.' }
@@ -2713,11 +2723,13 @@ function confirmarMontador() {
   avisar(`${item.nome} no pedido.`);
   return null;
 }
-// Prato sem escolhas: soma ao que já está no pedido ou entra como item novo.
+// Prato sem escolhas: soma ao que já está no pedido ou entra como item novo. Devolve a linha do pedido.
 function colocarSimples(r, p, qtd, obs = '') {
   const igual = !obs && r.itens.find(i => i.pratoId === p.id && !i.obs && !detalheItemLinhas(i).length && !i.tamanho);
-  if (igual) igual.qtd += qtd;
-  else r.itens.push({ pratoId: p.id, nome: p.nome, preco: Number(p.preco), qtd, obs, setor: setorCat(p.categoria) }); // guarda uma cópia do nome e do preço
+  if (igual) { igual.qtd += qtd; return igual; }
+  const item = { pratoId: p.id, nome: p.nome, preco: Number(p.preco), qtd, obs, setor: setorCat(p.categoria) }; // guarda uma cópia do nome e do preço
+  r.itens.push(item);
+  return item;
 }
 // Confere as escolhas e monta o item do pedido. Devolve { erro } ou { item }. Também usado pelo Caixa rápido.
 function itemMontado(m) {
@@ -2805,8 +2817,11 @@ function carrinhoHTML(r) {
 // para o dia em que a integração estiver fora do ar (ou enquanto ela não existe).
 function canaisCarrinhoHTML(r) {
   const botao = (tipo, canal, texto) => `<button type="button" class="${r.tipo === tipo && (ehApp(tipo) || r.canal === canal) ? 'ativo' : ''}" data-acao="canalPedido" data-tipo="${esc(tipo)}" data-canal="${esc(canal)}">${esc(texto)}</button>`;
+  const original = r.editandoId && (buscarPor('pedidos', r.editandoId) || {}).canal;
   const manuais = canaisManuais(r.tipo), tipoDoCanal = r.editandoId ? r.tipo : 'Delivery';
-  const apps = [...(r.editandoId ? [] : ['iFood', '99Food'].map(t => [t, t])), ...db.canais.filter(c => c.ativo && canalAutomatico(c) && (c.usos || []).includes(tipoDoCanal)).map(c => [tipoDoCanal, c.nome])];
+  const apps = [...(r.editandoId ? [] : ['iFood', '99Food'].map(t => [t, t])), ...db.canais.filter(c => c.ativo && canalAutomatico(c) && (r.editandoId ? (c.usos || []).includes(r.tipo) : (c.usos || []).some(u => USOS_CANAL.includes(u)))).map(c => [r.editandoId || !c.usos.includes('Delivery') ? r.editandoId ? r.tipo : c.usos[0] : 'Delivery', c.nome])];
+  // Editando um pedido de um canal que foi desativado: ele continua na lista.
+  if (original && !ehApp(original) && !manuais.includes(original) && !apps.some(a => a[1] === original)) manuais.push(original);
   const noApp = ehApp(r.tipo) || !manuais.includes(r.canal);
   if (r.editandoId && ehApp(r.tipo)) return '';
   return (ehApp(r.tipo) ? '' : `<div class="campo"><label>Pedido por</label><div class="canais-botoes">${manuais.map(x => botao(r.tipo, x, rotuloCanal(x))).join('')}</div></div>`) +
@@ -2898,6 +2913,7 @@ function confirmarRascunho() {
       estado.rascunho = null; renderizar();
       return 'Esse pedido não pode mais ser editado (foi finalizado, cancelado ou apagado). A edição foi descartada.';
     }
+    if (r.visto && r.visto !== oQueSeEdita(original)) return `O pedido nº ${original.numero} foi mudado em outro computador enquanto estava aberto aqui. Abra o pedido de novo para não apagar essa mudança.`;
   }
   if (!r.editandoId && precisaAbrirCaixa()) return MSG_CAIXA_FECHADO;
   if (!r.itens.length) return 'Coloque pelo menos um item no pedido.';
@@ -2968,7 +2984,7 @@ function confirmarRascunho() {
   salvar();
   const editou = !!r.editandoId;
   if (!editou && db.config.imprimirAoConfirmar && !pedidoAguardando(p)) setTimeout(() => imprimir(comandasPreparo(p)), 50);
-  estado.rascunho = novoRascunho(r.tipo);
+  estado.rascunho = (editou && window.Rapido && Rapido.pedidoGuardado()) || novoRascunho(r.tipo);
   estado.selecionado = { tipo: 'pedidos', id: p.id };
   if (estado.pagina === 'rapido') { Rapido.confirmado(p); irPara('rapido'); } // Caixa rápido: pronto para o próximo
   else irPara('pedidos');
@@ -2983,7 +2999,7 @@ function validarClienteDoRascunho(r) {
     if (porDistancia()) {
       if (!(Number(r.distanciaKm) > 0)) return 'Digite a distância da entrega em km (ela define a taxa).';
       if (Number(r.distanciaKm) > 200) return 'Distância muito alta. Confira o número de km.';
-    } else if (!r.endereco.bairroId) return 'Escolha o bairro da entrega (ele define a taxa).';
+    } else if (!r.endereco.bairroId || (!r.editandoId && !buscarPor('bairros', r.endereco.bairroId))) return 'Escolha o bairro da entrega (ele define a taxa).';
     const t = taxaBase(r);
     if (t && t.fora && !db.faixas.length) return 'Cadastre as faixas de distância em Taxas de entrega (ou volte a cobrar por bairro).';
     if (t && t.fora) return `${num(r.distanciaKm)} km está fora da área de entrega (a maior faixa é até ${num((faixasOrdenadas().pop() || { ate: 0 }).ate)} km).`;
@@ -3005,6 +3021,11 @@ function aposConfirmarRascunho(r, p) {
   // Primeiro delivery de um cliente sem endereço: guarda o endereço no cadastro dele.
   const c = p.clienteId && buscarPor('clientes', p.clienteId);
   if (c && p.tipo === 'Delivery' && !c.rua) Object.assign(c, p.endereco);
+  // Endereço que já estava no cadastro, só sem o bairro: completa, em vez de guardar repetido.
+  else if (c && p.tipo === 'Delivery' && p.endereco && p.endereco.bairroId && [c, ...(c.outrosEnderecos || [])].some(e => {
+    if (!e.rua || (e.bairroId && buscarPor('bairros', e.bairroId)) || chaveEnd({ ...e, bairroId: p.endereco.bairroId }) !== chaveEnd(p.endereco)) return false;
+    e.bairroId = p.endereco.bairroId; return true;
+  })) { /* completado */ }
   // Endereço novo para esse cliente: guarda em "Outros endereços" para a próxima vez.
   else if (c && p.tipo === 'Delivery' && p.endereco && p.endereco.rua && !enderecosDoCliente(c).some(x => chaveEnd(x) === chaveEnd(p.endereco))) {
     c.outrosEnderecos = [...(c.outrosEnderecos || []), { apelido: '', ...Object.fromEntries(CAMPOS_END.map(k => [k, p.endereco[k] || ''])) }];
@@ -3167,7 +3188,8 @@ function abrirFormulario(tipo, item, valoresIniciais = {}, depoisDeSalvar = null
   };
   janela.showModal();
   const primeiro = janela.querySelector('.janela-corpo input, .janela-corpo select, .janela-corpo textarea');
-  if (primeiro) primeiro.focus();
+  const foco = def.foco && document.getElementById('formJanela').elements[def.foco];
+  if (foco) { foco.focus(); foco.select(); } else if (primeiro) primeiro.focus();
 }
 
 // Campos que só aparecem conforme outro campo (ex.: "Etapas do combo" só quando o tipo é Combo).
@@ -3255,6 +3277,7 @@ function calcularAcertos(de, ate) {
   }).sort((a, b) => b.entregas - a.entregas || a.pessoa.nome.localeCompare(b.pessoa.nome));
 }
 function antesDeAvancar(p, prox) {
+  if (prox === 'Finalizado' && loginSemCaixa()) return 'Seu acesso não recebe pagamentos. Peça para quem está no caixa finalizar este pedido.';
   if (prox === 'Finalizado' && precisaAbrirCaixa()) return MSG_CAIXA_FECHADO;
   if (prox === 'Saiu para entrega' && !p.entregadorId) return `Escolha o entregador do pedido nº ${p.numero} no painel ao lado.`;
   return '';
@@ -3267,7 +3290,7 @@ function valorEntregadorApp(p) {
 }
 function mudarTipoRascunho(r, tipo) {
   r.tipo = tipo;
-  if (!r.canalEscolhido || !canaisDoTipo(tipo).includes(r.canal)) { r.canal = ehApp(tipo) ? tipo : canalSugerido(tipo, r.clienteId); r.canalEscolhido = false; }
+  if (!r.canalEscolhido || !(r.editandoId ? canaisDoTipo(tipo) : canaisManuais(tipo)).includes(r.canal)) { r.canal = ehApp(tipo) ? tipo : canalSugerido(tipo, r.clienteId); r.canalEscolhido = false; }
   if (!formasDoTipo(tipo).includes(r.forma)) r.forma = formasDoTipo(tipo)[0];
   if (r.forma2 && !formasDoTipo(tipo).includes(r.forma2)) { r.forma2 = ''; r.valor2 = 0; }
   aoMudarTipoRascunho(r);
@@ -3287,10 +3310,12 @@ function marcarRecebido(r, sim) {
 }
 
 // Pedido já criado de volta para a montagem (editar itens e pagamento).
+// Resumo do que a edição grava por cima: se mudar enquanto alguém edita, a edição não pode apagar a novidade.
+const oQueSeEdita = p => JSON.stringify([p.tipo, p.clienteId || '', p.canal || '', p.total, p.desconto || 0, p.obs || '', (p.endereco || {}).rua || '', (p.itens || []).map(i => [i.nome, i.qtd, i.preco, i.obs || '', detalheItemLinhas(i)]), (p.pagamentos || []).map(x => [x.forma, x.valor])]);
 function rascunhoDoPedido(p) {
   const [p1, p2] = p.pagamentos || [];
   const r = {
-    ...novoRascunho(p.tipo), tipo: p.tipo, clienteId: p.clienteId, nomeAvulso: p.nomeAvulso || '', telefoneAvulso: p.telefoneAvulso || '',
+    ...novoRascunho(p.tipo), visto: oQueSeEdita(p), tipo: p.tipo, clienteId: p.clienteId, nomeAvulso: p.nomeAvulso || '', telefoneAvulso: p.telefoneAvulso || '',
     endereco: { ...novoRascunho().endereco, ...(p.endereco || {}) }, itens: p.itens.map(i => ({ ...i })),
     taxaEntrega: p.taxaEntrega, taxaManual: true, distanciaKm: Number(p.distanciaKm) || 0, desconto: p.desconto, acrescimo: p.acrescimo, motivoAjuste: p.motivoAjuste || '', caixinha: Number(p.caixinha) || 0,
     forma: p1 ? p1.forma : formasDoTipo(p.tipo)[0], forma2: p2 ? p2.forma : '', valor2: p2 ? p2.valor : 0, trocoPara: p.trocoPara || 0, obs: p.obs || '', agendadoPara: p.agendadoPara || '', editandoId: p.id, canal: p.canal || canaisDoTipo(p.tipo)[0], canalEscolhido: true, cupomCodigo: p.cupomCodigo || '',
@@ -3349,7 +3374,7 @@ const ACOES = {
   filtro: el => { estado.filtros[el.dataset.chave] = el.dataset.valor; renderizar(); },
   numerarPratos: () => {
     const l = pratosSemCodigo();
-    confirmar('Numerar os pratos?', `${l.length} prato(s) ganham um código, na ordem do cardápio: <b>${esc(l[0].nome)}</b> será o ${proximoCodigo()}. Os que já têm código não mudam. Depois dá para trocar cada um em "Editar".`, 'Numerar', () => {
+    confirmar('Numerar os pratos?', `${l.length} prato(s) ganham um código, na ordem do cardápio: <b>${esc(l[0].nome)}</b> será o ${proximoCodigo()}. Os que já têm um código só deles não mudam. Depois dá para trocar cada um em "Editar".`, 'Numerar', () => {
       l.forEach(p => { p.codigoCurto = proximoCodigo(); });
       salvar(); renderizar(); avisar('Pratos numerados. Imprima a lista de códigos para deixar no caixa.');
     });
@@ -3524,7 +3549,7 @@ const ACOES = {
   abrirCaixa: () => {
     if (caixaAberto()) return irPara('caixa');
     const ult = [...db.caixas].sort((a, b) => b.abertoEm.localeCompare(a.abertoEm))[0];
-    abrirFormulario('caixas', null, { responsavel: ult ? ult.responsavel : '' }, cx => { estado.selecionado = null; return `Caixa aberto com ${brl(cx.trocoInicial)} de troco.`; });
+    abrirFormulario('caixas', null, { responsavel: quemEstaUsando() || (ult ? ult.responsavel : '') }, cx => { estado.selecionado = null; return `Caixa aberto com ${brl(cx.trocoInicial)} de troco.`; });
   },
   movCaixa: el => {
     const cx = caixaAberto(); if (!cx) return avisar(MSG_CAIXA_FECHADO, true);

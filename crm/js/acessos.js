@@ -424,7 +424,8 @@
       const antes = this.antes;
       this.antes = null;
       if (antes && !estado.rascunho) estado.rascunho = antes.rascunho;
-      if (antes && antes.rascunho && paginaPermitida(antes.pagina)) irPara(antes.pagina); else aplicarPapel();
+      if (antes && antes.pagina === 'rapido') Rapido.outraPessoa();
+      if (antes && (antes.rascunho || antes.pagina === 'rapido') && paginaPermitida(antes.pagina)) irPara(antes.pagina); else aplicarPapel();
       atualizarCartao();
     },
     painel(html) {

@@ -71,8 +71,7 @@ export function ligarPonte({ banco, copias, impressao, pins, atualizacao }: Part
   atender('atualizacao:situacao', () => atualizacao.situacao());
   atender('atualizacao:procurar', () => atualizacao.procurar());
   atender('atualizacao:escolherTeste', (_e, sim: boolean) => atualizacao.escolherTeste(sim === true));
-  // Antes de trocar de versão, uma cópia de segurança. Se ela falhar (disco cheio), a atualização não é feita.
-  atender('atualizacao:instalar', async () => { await copias.fazer(); atualizacao.instalar(); });
+  atender('atualizacao:instalar', () => atualizacao.instalar());
 
   // O SQLite grava primeiro num arquivo ao lado (-wal) e depois junta: os dois contam no tamanho.
   const tamanho = () => ['', '-wal'].reduce((n, fim) => n + (statSync(banco.arquivo + fim, { throwIfNoEntry: false })?.size ?? 0), 0);

@@ -70,7 +70,7 @@ function criarJanela(): void {
     },
   });
   const pagina = janela.webContents;
-  atualizacao?.protegerDesligamento(janela);
+  atualizacao?.cuidarDoFechamento(janela);
 
   pagina.setWindowOpenHandler(({ url }) => {
     abrirFora(url);
@@ -153,7 +153,7 @@ function ligarBanco(): boolean {
     return false;
   }
   const copias = new Copias(banco, pastaCopias), impressao = new Impressao(banco, () => janela?.webContents.send('impressao:mudou'));
-  atualizacao = new Atualizacao(banco, (situacao) => janela?.webContents.send('atualizacao:mudou', situacao));
+  atualizacao = new Atualizacao(banco, () => copias.fazer(), (situacao) => janela?.webContents.send('atualizacao:mudou', situacao));
   ligarPonte({ banco, copias, impressao, pins: new Pins(banco), atualizacao });
   copias.vigiar();
   atualizacao.vigiar();

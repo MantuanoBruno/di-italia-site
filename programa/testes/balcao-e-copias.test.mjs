@@ -106,6 +106,8 @@ comPrograma('quem entrou com PIN sem internet e saiu da equipe é bloqueado quan
   await a.tela.evaluate(() => { Balcao.salvarConfig({ ativo: true, minutos: 0 }); Balcao.vigiar(); Balcao.pedirPin(); });
   await digitar(a.tela, 'ana', '9731');
   await esperar(async () => await operador(a.tela) === 'dono');
+  // O PIN é embaralhado e gravado logo depois de entrar: num computador lento leva um instante.
+  await esperar(() => a.tela.evaluate(async () => (await window.programa.pin.pessoas(usuarioAtual.empresaId)).length > 0));
   await a.mudarInternet(false);
   await a.tela.evaluate(() => Balcao.pedirPin());
   await a.tela.waitForSelector('#balcaoPede:has-text("Sem internet")');

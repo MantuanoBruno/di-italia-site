@@ -85,7 +85,7 @@
     else if (!el) {
       el = document.createElement('button');
       el.id = 'avisoAtualizacao'; el.type = 'button'; el.className = 'aviso-atualizacao'; el.dataset.acao = 'instalarAtualizacao';
-      el.title = 'Clique para atualizar agora. Se preferir, ela entra sozinha quando você fechar o programa.';
+      el.title = 'Clique para atualizar agora. Se preferir, o programa pergunta de novo ao fechar.';
       el.innerHTML = '⬆<span> Versão nova pronta</span>';
       const topo = document.querySelector('.topo');
       topo.insertBefore(el, topo.querySelector('.btn-paleta'));
@@ -100,8 +100,8 @@
       parada: `O programa procura versões novas sozinho.${quando}`,
       procurando: 'Procurando versão nova...',
       baixando: `Baixando a versão ${esc(n.versao)}: ${n.porcento}%. Pode continuar trabalhando.`,
-      pronta: `<b>A versão ${esc(n.versao)} está pronta.</b> Ela entra sozinha quando você fechar o programa. <button class="btn-ver" data-acao="instalarAtualizacao">Atualizar agora</button>`,
-      erro: 'Não deu para procurar agora (sem internet?). O programa tenta de novo sozinho.'
+      pronta: `<b>A versão ${esc(n.versao)} está pronta.</b> Se não for agora, o programa pergunta de novo ao fechar. <button class="btn-ver" data-acao="instalarAtualizacao">Atualizar agora</button>`,
+      erro: (n.falha === 'download' ? 'A versão nova não terminou de baixar.' : 'Não deu para procurar versão nova agora.') + ' Confira a internet. O programa tenta de novo sozinho.'
     }[n.fase];
   }
 
@@ -225,9 +225,9 @@
   Object.assign(ACOES, {
     procurarAtualizacao: tentar(async () => {
       const s = await atualizacao.procurar();
-      avisar(s.fase === 'erro' ? 'Não deu para procurar agora. Confira a internet.' : s.fase === 'baixando' || s.fase === 'pronta' ? `Achei a versão ${s.versao}.` : 'Você já está na versão mais nova.', s.fase === 'erro');
+      avisar(s.fase === 'erro' ? 'Não deu para procurar agora. Confira a internet.' : s.fase === 'procurando' ? 'Ainda estou procurando...' : s.fase === 'baixando' || s.fase === 'pronta' ? `Achei a versão ${s.versao}.` : 'Você já está na versão mais nova.', s.fase === 'erro');
     }),
-    instalarAtualizacao: () => confirmar('Atualizar agora?', `O programa fecha, instala a versão ${esc(T.nova.versao)} e abre de novo sozinho. Leva cerca de um minuto.${estado.rascunho && estado.rascunho.itens.length ? '<br><br><b>Há um pedido sendo montado, que ainda não foi confirmado: ele será perdido.</b>' : ''}`, 'Atualizar', tentar(async () => {
+    instalarAtualizacao: () => confirmar('Atualizar agora?', `O programa fecha, instala a versão ${esc(T.nova.versao)} e abre de novo sozinho. Leva cerca de um minuto.${rascunhoComecado() ? '<br><br><b>Há um pedido sendo montado, que ainda não foi confirmado: ele será perdido.</b>' : ''}`, 'Atualizar', tentar(async () => {
       avisar('Atualizando. O programa já volta...');
       await atualizacao.instalar();
     })),

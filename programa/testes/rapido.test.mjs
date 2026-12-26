@@ -31,7 +31,7 @@ async function preparar(banco, abrir, abrirCaixa = true) {
   if (abrirCaixa) {
     await digitar('1');
     await tela.waitForSelector('#janela[open]');
-    await digitar('100');
+    await digitar('50');
     await tela.waitForSelector('.rapido-titulo:has-text("Nome ou telefone")');
     await tela.keyboard.press('F2');
   }
@@ -172,4 +172,108 @@ comPrograma('versão nova: o aviso aparece e some conforme o programa manda', as
   await tela.evaluate(() => janela.close());
   await mandar({ fase: 'parada' });
   await tela.waitForSelector('#avisoAtualizacao', { state: 'detached' });
+});
+
+comPrograma('abrir o caixa pelo teclado: o número digitado é o troco', async ({ banco, abrir }) => {
+  const { tela } = await preparar(banco, abrir);
+  assert.deepEqual(await tela.evaluate(() => [caixaAberto().trocoInicial, /\d/.test(caixaAberto().responsavel), !!caixaAberto().responsavel]), [50, false, true]);
+});
+
+comPrograma('voltar e corrigir: não duplica o cliente, e o valor errado não gruda no certo', async ({ banco, abrir }) => {
+  const { tela, digitar, pergunta, aviso, pedido } = await preparar(banco, abrir);
+  await digitar('2', '+55 21 98811-2233', 'Carla', 'Rua X', '12', '', 'itao', '');
+  assert.equal(await pergunta(), 'Código ou nome do prato');
+  await tela.keyboard.press('F2');
+  await digitar('casa azul');                      // corrige a referência
+  assert.equal(await pergunta(), 'Código ou nome do prato');
+  assert.deepEqual(await tela.evaluate(() => db.clientes.filter(c => c.nome === 'Carla').map(c => [c.telefone, c.referencia])), [['(21) 98811-2233', 'casa azul']]);
+  await digitar('0');
+  assert.match(await aviso(), /Não há prato com o código 0/);
+  await digitar('99', '4', '1', '', '');           // 99 não existe; o 4 entra no lugar, não vira 994
+  await digitar('', '1', '20', '50');              // Dinheiro: 20 é pouco para 49; 50 entra no lugar
+  assert.match(await tela.innerText('#rapidoErro'), /troco para R\$\s?50,00/);
+  await digitar('');
+  await esperar(async () => !!(await pedido()));
+  assert.deepEqual([(await pedido()).trocoPara, (await pedido()).canal], [50, 'Telefone']);
+});
+
+comPrograma('observação, desconto em % e divisão acompanham as mudanças do pedido', async ({ banco, abrir }) => {
+  const { tela, digitar, pergunta, pedido } = await preparar(banco, abrir);
+  await digitar('1', '', '20', '', '4', '1', '', '', '20', '2');
+  await tela.keyboard.press('F8'); await tela.keyboard.press('F8');
+  await digitar('bem gelado');                     // só nos 2 guaranás que acabaram de entrar
+  assert.deepEqual(await tela.evaluate(() => rasc().itens.map(i => [i.nome, i.qtd, i.obs])), [['Guaraná', 1, ''], ['Calabresa · Média', 1, ''], ['Guaraná', 2, 'bem gelado']]);
+  await tela.keyboard.press('F3');
+  await digitar('10%', 'amigo', '20', '10');       // mais 10 guaranás: o desconto continua 10%
+  assert.equal(await tela.evaluate(() => rasc().desconto), 14.4);
+  await digitar('', '3', '1', '1', '30', '');      // R$ 30 em dinheiro e o resto no Pix
+  await tela.keyboard.press('F4');
+  await digitar('1');                              // tira 11 guaranás
+  assert.match(await pergunta(), /Confirmar o pedido de R\$\s?50,40/);
+  await digitar('');
+  await esperar(async () => !!(await pedido()));
+  assert.deepEqual((await pedido()).pagamentos, [{ forma: 'Dinheiro', valor: 30 }, { forma: 'Pix', valor: 20.4 }]);
+});
+
+comPrograma('pedido mudado em outro computador não é recebido nem apagado por engano', async ({ banco, abrir }) => {
+  const { tela, digitar, pergunta, aviso } = await preparar(banco, abrir);
+  await digitar('1', 'Ana', '20', '', '', '2', '', '1', 'Bia', '20', '', '', '2', '');
+  await esperar(() => tela.evaluate(() => db.pedidos.length === 2));
+  await digitar('3', '1');
+  await tela.evaluate(() => { mudarEtapa(db.pedidos[0], 'Finalizado'); salvar(); });
+  await digitar('2');
+  assert.match(await aviso(), /já está finalizado/);
+  assert.deepEqual(await tela.evaluate(() => [db.pedidos[0].status, db.vendas.length]), ['Finalizado', 1]);
+  // Com as setas: um pedido que chega no meio não troca a linha escolhida.
+  await tela.keyboard.press('ArrowDown');
+  await tela.evaluate(() => { db.pedidos.push({ ...structuredClone(db.pedidos[1]), id: 'px', numero: 9, nomeAvulso: 'Zeca', criadoEm: new Date(Date.now() + 1000).toISOString() }); });
+  await digitar('');
+  assert.match(await pergunta(), /Bia/);
+  // Trocar o pagamento quando outro aparelho pôs um item: avisa e não grava por cima.
+  await digitar('3', '1', '');
+  await tela.evaluate(() => { const p = db.pedidos[1]; p.itens.push({ nome: 'Sobremesa', qtd: 1, preco: 20 }); p.total = 28; });
+  await digitar('');
+  assert.match(await aviso(), /mudado em outro computador/);
+  assert.equal(await tela.evaluate(() => db.pedidos[1].itens.length), 2);
+});
+
+comPrograma('continua o pedido da outra tela perguntando o que falta, e não o perde ao trocar um pagamento', async ({ banco, abrir }) => {
+  const { tela, digitar, pergunta } = await preparar(banco, abrir);
+  await digitar('1', 'Ana', '20', '', '', '2', '');
+  await esperar(() => tela.evaluate(() => db.pedidos.length === 1));
+  await tela.evaluate(() => { irPara('novoPedido'); mudarTipoRascunho(rasc(), 'Delivery'); colocarSimples(rasc(), db.cardapio.find(p => p.id === 'p20'), 1); renderizar(); });
+  await tela.keyboard.press('F1');
+  await digitar('3', '1', '3', '1', '', '');       // troca o pagamento do pedido da Ana
+  await esperar(async () => /Ana/.test(await pergunta()));
+  assert.equal(await tela.evaluate(() => db.pedidos[0].pagamentos[0].forma), 'Dinheiro');
+  await tela.keyboard.press('Escape');
+  await digitar('7');
+  assert.equal(await pergunta(), 'Telefone do cliente');
+  assert.equal(await tela.evaluate(() => rasc().itens.length), 1);
+});
+
+comPrograma('canal do balcão é sempre Balcão, a ordem das formas não muda e o atendente não perde vendas', async ({ banco, abrir }) => {
+  const { tela } = await preparar(banco, abrir);
+  const r = await tela.evaluate(() => {
+    db.canais.reverse(); db.formas.reverse();
+    const canal = canalSugerido('Balcão'), formas = formasDoTipo('Balcão');
+    const x = novoRascunho('Delivery'); Object.assign(x, { canal: 'Brendi', canalEscolhido: true }); mudarTipoRascunho(x, 'Balcão');
+    const papel = usuarioAtual.papel; usuarioAtual.papel = 'atendente';
+    const atendente = antesDeAvancar({ numero: 1 }, 'Finalizado'); usuarioAtual.papel = papel;
+    return { canal, formas, depoisDoBrendi: x.canal, atendente };
+  });
+  assert.deepEqual([r.canal, r.depoisDoBrendi, r.formas], ['Presencial', 'Presencial', ['Dinheiro', 'Pix']]);
+  assert.match(r.atendente, /não recebe pagamentos/);
+});
+
+comPrograma('bairro: nome igual vem primeiro; apagado, pergunta de novo', async ({ banco, abrir }) => {
+  banco.gravar('bairros', 'b0', { id: 'b0', nome: 'Barra de Itaocaia', taxa: 12, valorEntregador: 0, ativo: true });
+  banco.gravar('clientes', 'cb', { id: 'cb', nome: 'Davi', telefone: '21977776666', rua: 'Rua N', numeroCasa: '3', bairroId: 'sumiu' });
+  const { tela, digitar, pergunta, pedido } = await preparar(banco, abrir);
+  await digitar('2', '977776666', '');
+  assert.equal(await pergunta(), 'Bairro');
+  await digitar('itaocaia', '', '20', '', '', '2', '');
+  await esperar(async () => !!(await pedido()));
+  assert.equal((await pedido()).taxaEntrega, 9);
+  assert.deepEqual(await tela.evaluate(() => { const c = db.clientes.find(x => x.id === 'cb'); return [c.bairroId, (c.outrosEnderecos || []).length]; }), ['b1', 0]);
 });
