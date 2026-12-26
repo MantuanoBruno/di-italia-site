@@ -21,5 +21,9 @@ contextBridge.exposeInMainWorld('programa', {
     aoMudar: (fazer: () => void) => { ipcRenderer.on('impressao:mudou', () => fazer()); },
   },
   pin: grupo('pin', ['pessoas', 'guardar', 'conferir', 'manterSo', 'esquecer', 'esquecerSeFor']),
+  atualizacao: {
+    ...grupo('atualizacao', ['situacao', 'procurar', 'escolherTeste', 'instalar']),
+    aoMudar: (fazer: (situacao: unknown) => void) => { ipcRenderer.on('atualizacao:mudou', (_e, situacao) => fazer(situacao)); },
+  },
   copias: grupo('copias', ['situacao', 'fazer', 'ler', 'abrirPasta', 'escolherPastaExtra', 'tirarPastaExtra', 'lerArquivo']),
 });

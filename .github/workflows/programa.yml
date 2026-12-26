@@ -1,5 +1,4 @@
-# Testa o programa do caixa e gera o instalador num Windows de verdade, nos computadores do GitHub.
-# Roda em cada Pull Request que mexe no programa ou nas telas do CRM.
+# Testa o programa do caixa, gera o instalador num Windows de verdade (nos computadores do GitHub).
 # O instalador fica na página da execução, em "Artifacts".
 name: Programa do caixa
 
@@ -18,7 +17,7 @@ concurrency:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: programa
@@ -47,9 +46,17 @@ jobs:
         run: npm run testar
         env:
           CRM_EXECUTAVEL: ${{ github.workspace }}\programa\instalador\win-unpacked\SistemaRestaurante.exe
+      - name: Testar a atualização automática
+        run: |
+          npx electron-builder --win --x64 --publish never -c.extraMetadata.version=99.0.0 -c.directories.output=instalador-novo
+          $atual = (Get-ChildItem instalador\*.exe | Select-Object -First 1).FullName
+          node testes/atualizacao.instalado.mjs $atual "$PWD\instalador-novo"
       - uses: actions/upload-artifact@v7
         with:
           name: instalador-windows
-          path: programa/instalador/*.exe
+          path: |
+            programa/instalador/*.exe
+            programa/instalador/*.exe.blockmap
+            programa/instalador/latest.yml
           if-no-files-found: error
           retention-days: 30

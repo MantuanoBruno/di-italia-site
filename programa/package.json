@@ -12,7 +12,7 @@
     "abrir": "npm run compilar && electron .",
     "baixar-electron": "node -e \"require('electron')\"",
     "testar": "npm run compilar && npm run baixar-electron && node --test testes/*.test.mjs",
-    "instalador": "npm run compilar && electron-builder --win --x64"
+    "instalador": "npm run compilar && electron-builder --win --x64 --publish never"
   },
   "devDependencies": {
     "@types/node": "^24.19.5",
@@ -65,6 +65,13 @@
       "deleteAppDataOnUninstall": false,
       "artifactName": "Instalar-Sistema-Restaurante-${version}.${ext}"
     },
-    "publish": null
+    "publish": {
+      "provider": "github",
+      "owner": "MantuanoBruno",
+      "repo": "di-italia-site"
+    }
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }

@@ -8,14 +8,16 @@
    2. CÓPIAS DE SEGURANÇA: mostra as cópias que o programa faz sozinho, escolhe a segunda pasta
       (ex.: pendrive) e restaura.
    3. DADOS: quanto ocupam, onde estão e quantas mudanças esperam para ir à nuvem.
+   4. ATUALIZAÇÃO: o programa baixa a versão nova sozinho (programa/src/atualizacao.ts). Aqui só aparece o
+      aviso e o botão para instalar na hora; sem clicar, ela entra quando o programa for fechado.
 
    As escolhas desta tela valem só para este computador (não vão para a nuvem): outro computador
    pode ter outras impressoras.
    ===================================================================== */
 (function () {
   if (!window.programa) return;
-  const { impressao, copias } = window.programa;
-  const T = { impressoras: null, desligadas: [], falhas: [], situacao: null, carregando: false };
+  const { impressao, copias, atualizacao } = window.programa;
+  const T = { impressoras: null, desligadas: [], falhas: [], situacao: null, carregando: false, nova: { fase: 'desligada' } };
   const chaveConfig = () => CHAVE.replace('crm-nuvem-', 'crm-impressoras-');
   const podeRestaurar = () => ['dono', 'gerente'].includes(papelAtual());
 
@@ -74,6 +76,34 @@
   const listaFalhas = () => T.falhas.map(f => `<div><b>${esc(f.titulo)}</b> · ${horaDe(f.em)} · ${esc(f.impressora)}<p>${esc(f.erro)}</p>
       <div class="botoes"><button type="button" class="btn-ver" data-acao="repetirImpressao" data-id="${f.id}">Imprimir de novo</button>
       <button type="button" class="btn-sec" data-acao="descartarImpressao" data-id="${f.id}">Não precisa mais</button></div></div>`).join('') || '<p class="vazio">Tudo impresso.</p>';
+
+  /* ---------- Versão nova do programa ---------- */
+  function mostrarAtualizacao(s) {
+    T.nova = s;
+    let el = document.getElementById('avisoAtualizacao');
+    if (s.fase !== 'pronta') { if (el) el.remove(); }
+    else if (!el) {
+      el = document.createElement('button');
+      el.id = 'avisoAtualizacao'; el.type = 'button'; el.className = 'aviso-atualizacao'; el.dataset.acao = 'instalarAtualizacao';
+      el.title = 'Clique para atualizar agora. Se preferir, ela entra sozinha quando você fechar o programa.';
+      el.innerHTML = '⬆<span> Versão nova pronta</span>';
+      const topo = document.querySelector('.topo');
+      topo.insertBefore(el, topo.querySelector('.btn-paleta'));
+    }
+    const texto = document.getElementById('textoAtualizacao');
+    if (texto) texto.innerHTML = textoAtualizacao();
+  }
+  function textoAtualizacao() {
+    const n = T.nova, quando = n.procuradoEm ? ` Última busca: ${dataBR(isoDe(new Date(n.procuradoEm)))} às ${horaDe(n.procuradoEm)}.` : '';
+    return {
+      desligada: 'Este programa está em desenvolvimento e não se atualiza sozinho.',
+      parada: `O programa procura versões novas sozinho.${quando}`,
+      procurando: 'Procurando versão nova...',
+      baixando: `Baixando a versão ${esc(n.versao)}: ${n.porcento}%. Pode continuar trabalhando.`,
+      pronta: `<b>A versão ${esc(n.versao)} está pronta.</b> Ela entra sozinha quando você fechar o programa. <button class="btn-ver" data-acao="instalarAtualizacao">Atualizar agora</button>`,
+      erro: 'Não deu para procurar agora (sem internet?). O programa tenta de novo sozinho.'
+    }[n.fase];
+  }
 
   /* ---------- 2. A tela ---------- */
   async function carregarTela() {
@@ -144,6 +174,11 @@
             <div><span>Versão do programa</span><span>${esc(s.versao)}</span></div></div>
           ${podeRestaurar() ? `<p class="caminho">${esc(s.arquivo)}</p>` : ''}
         </div>
+        <div class="caixa"><h3>Atualização do programa</h3>
+          <p id="textoAtualizacao" style="margin-top:0;font-size:13px">${textoAtualizacao()}</p>
+          ${T.nova.fase === 'desligada' ? '' : `<button class="btn-sec" data-acao="procurarAtualizacao">Procurar agora</button>
+          ${podeRestaurar() ? `<label class="check-linha" style="margin-top:12px"><input type="checkbox" id="versoesDeTeste" ${T.nova.versoesDeTeste ? 'checked' : ''}> Receber também as versões de teste. Elas chegam antes, mas podem ter falhas. Desmarque no caixa do dia a dia.</label>` : ''}`}
+        </div>
       </div>`;
   };
   // Cada vez que a pessoa entra na tela, os dados são lidos de novo.
@@ -154,6 +189,7 @@
 
   document.addEventListener('change', e => {
     const el = e.target;
+    if (el.id === 'versoesDeTeste') { if (podeRestaurar()) atualizacao.escolherTeste(el.checked); return; }
     if (el.dataset.impressora === undefined) return;
     const c = lerConfig(), x = c[el.dataset.impressora] = c[el.dataset.impressora] || { largura: 80 };
     x[el.dataset.campo] = el.type === 'checkbox' ? el.checked : el.dataset.campo === 'largura' ? Number(el.value) : el.value;
@@ -187,6 +223,14 @@
   async function mostrarSituacao(s) { T.situacao = { ...T.situacao, ...s }; if (estado.pagina === 'computador') renderizar(); }
 
   Object.assign(ACOES, {
+    procurarAtualizacao: tentar(async () => {
+      const s = await atualizacao.procurar();
+      avisar(s.fase === 'erro' ? 'Não deu para procurar agora. Confira a internet.' : s.fase === 'baixando' || s.fase === 'pronta' ? `Achei a versão ${s.versao}.` : 'Você já está na versão mais nova.', s.fase === 'erro');
+    }),
+    instalarAtualizacao: () => confirmar('Atualizar agora?', `O programa fecha, instala a versão ${esc(T.nova.versao)} e abre de novo sozinho. Leva cerca de um minuto.${estado.rascunho && estado.rascunho.itens.length ? '<br><br><b>Há um pedido sendo montado, que ainda não foi confirmado: ele será perdido.</b>' : ''}`, 'Atualizar', tentar(async () => {
+      avisar('Atualizando. O programa já volta...');
+      await atualizacao.instalar();
+    })),
     atualizarComputador: () => { T.recarregar = true; renderizar(); avisar('Lista atualizada.'); },
     testarImpressora: el => {
       const destino = el.dataset.destino, nome = destinos().find(d => d[0] === destino)[1];
@@ -238,6 +282,8 @@
     iniciar() {
       atualizarFalhas(); // papéis que ficaram para trás da última vez
       impressao.aoMudar(atualizarFalhas);
+      atualizacao.aoMudar(mostrarAtualizacao);
+      atualizacao.situacao().then(mostrarAtualizacao);
       setInterval(imprimirAgendados, 20000);
     },
     async aoFecharCaixa() {

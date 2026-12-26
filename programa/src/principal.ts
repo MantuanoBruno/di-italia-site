@@ -8,6 +8,7 @@
 import { app, BrowserWindow, dialog, Menu, protocol, session, shell } from 'electron';
 import path from 'node:path';
 import { ESQUEMA, ORIGEM, responder } from './arquivos';
+import { Atualizacao } from './atualizacao';
 import { abrirOuRecuperar, type Banco } from './banco';
 import { Copias, copiarInteiro, listarCopias } from './copias';
 import { Impressao } from './impressao';
@@ -31,6 +32,7 @@ const GRAVAR_A_CADA = 1000; // ms
 
 let janela: BrowserWindow | null = null;
 let fecharImpressao = (): void => {};
+let atualizacao: Atualizacao | null = null;
 
 // Precisa vir antes de o programa ficar pronto: faz o app:// se comportar como um site seguro
 // (é isso que dá à página um lugar próprio para guardar dados e o login).
@@ -68,6 +70,7 @@ function criarJanela(): void {
     },
   });
   const pagina = janela.webContents;
+  atualizacao?.protegerDesligamento(janela);
 
   pagina.setWindowOpenHandler(({ url }) => {
     abrirFora(url);
@@ -150,8 +153,10 @@ function ligarBanco(): boolean {
     return false;
   }
   const copias = new Copias(banco, pastaCopias), impressao = new Impressao(banco, () => janela?.webContents.send('impressao:mudou'));
-  ligarPonte({ banco, copias, impressao, pins: new Pins(banco) });
+  atualizacao = new Atualizacao(banco, (situacao) => janela?.webContents.send('atualizacao:mudou', situacao));
+  ligarPonte({ banco, copias, impressao, pins: new Pins(banco), atualizacao });
   copias.vigiar();
+  atualizacao.vigiar();
   fecharImpressao = () => impressao.fechar();
   app.on('will-quit', () => banco.fechar());
   if (recuperado !== null) {

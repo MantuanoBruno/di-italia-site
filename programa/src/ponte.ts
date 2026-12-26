@@ -8,19 +8,20 @@ import { app, BrowserWindow, dialog, ipcMain, shell, type IpcMainEvent, type Ipc
 import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { ORIGEM } from './arquivos';
+import type { Atualizacao } from './atualizacao';
 import type { Banco, Mudanca } from './banco';
 import { lerCopia, type Copias } from './copias';
 import { impressorasDesligadas, type Impressao, type Papel } from './impressao';
 import type { Pins } from './pin';
 
-type Partes = { banco: Banco; copias: Copias; impressao: Impressao; pins: Pins };
+type Partes = { banco: Banco; copias: Copias; impressao: Impressao; pins: Pins; atualizacao: Atualizacao };
 
 function exigirPagina(evento: IpcMainEvent | IpcMainInvokeEvent): void {
   const quadro = evento.senderFrame;
   if (!quadro || quadro.parent || !quadro.url.startsWith(ORIGEM + '/')) throw new Error('Pedido recusado');
 }
 
-export function ligarPonte({ banco, copias, impressao, pins }: Partes): void {
+export function ligarPonte({ banco, copias, impressao, pins, atualizacao }: Partes): void {
   // Pedidos que a página espera na hora: ao salvar, ela só continua depois de gravado no disco.
   const naHora: Record<string, (...dados: never[]) => unknown> = {
     ler: (chave: string) => banco.lerGuardado(chave),
@@ -66,6 +67,12 @@ export function ligarPonte({ banco, copias, impressao, pins }: Partes): void {
   atender('pin:esquecerSeFor', (_e, restaurante: string, pessoa: string, pin: string) => pins.esquecerSeFor(restaurante, pessoa, pin));
   atender('pin:manterSo', (_e, restaurante: string, pessoas: string[]) => pins.manterSo(restaurante, pessoas));
   atender('pin:esquecer', (_e, restaurante: string, pessoa: string) => pins.esquecer(restaurante, pessoa));
+
+  atender('atualizacao:situacao', () => atualizacao.situacao());
+  atender('atualizacao:procurar', () => atualizacao.procurar());
+  atender('atualizacao:escolherTeste', (_e, sim: boolean) => atualizacao.escolherTeste(sim === true));
+  // Antes de trocar de versão, uma cópia de segurança. Se ela falhar (disco cheio), a atualização não é feita.
+  atender('atualizacao:instalar', async () => { await copias.fazer(); atualizacao.instalar(); });
 
   // O SQLite grava primeiro num arquivo ao lado (-wal) e depois junta: os dois contam no tamanho.
   const tamanho = () => ['', '-wal'].reduce((n, fim) => n + (statSync(banco.arquivo + fim, { throwIfNoEntry: false })?.size ?? 0), 0);
